@@ -864,3 +864,55 @@ class URP_query:
             json.dump(exams_by_week, f, ensure_ascii=False, indent=2)
 
         return exams_by_week
+
+    # ==================== 网上选课（不含退课） ====================
+
+    def course_selection_overview(self, *, fajhh='', xdlxdm='', tab_href='', page=None):
+        from urp.course_selection import fetch_course_selection_overview
+        return fetch_course_selection_overview(
+            self,
+            fajhh=fajhh,
+            xdlxdm=xdlxdm,
+            tab_href=tab_href,
+            page=page,
+        )
+
+    def course_selection_filter(self, *, fajhh='', xdlxdm='', tab_href='', form_values=None, page=None):
+        from urp.course_selection import filter_course_selection
+        return filter_course_selection(
+            self,
+            fajhh=fajhh,
+            xdlxdm=xdlxdm,
+            tab_href=tab_href,
+            form_values=form_values,
+            page=page,
+        )
+
+    def course_selection_submit(
+        self,
+        kc_ids,
+        *,
+        fajhh='',
+        xdlxdm='',
+        tab_href='',
+        pre_action_type='',
+        submit_action_type='',
+    ):
+        from urp.course_selection import submit_course_selection
+        return submit_course_selection(
+            self,
+            kc_ids,
+            fajhh=fajhh,
+            xdlxdm=xdlxdm,
+            tab_href=tab_href,
+            pre_action_type=pre_action_type,
+            submit_action_type=submit_action_type,
+        )
+
+    def course_selection_selected(self):
+        from urp.course_selection import fetch_selected_courses
+        return fetch_selected_courses(self)
+
+    def course_selection_drop(self, *, drop_href='', course_id=''):
+        from urp.course_selection import drop_selected_course
+        return drop_selected_course(self, drop_href=drop_href, course_id=course_id)

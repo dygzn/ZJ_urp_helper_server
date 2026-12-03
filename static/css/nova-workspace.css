@@ -38,6 +38,16 @@
     background: var(--ui-surface-soft);
     border-color: var(--ui-control-line);
 }
+:where(body.urp-app) .btn-primary.btn-danger {
+    color: var(--ui-on-accent);
+    background: var(--ui-danger);
+    border-color: var(--ui-danger);
+}
+:where(body.urp-app) .btn-primary.btn-danger:hover:not(:disabled) {
+    color: var(--ui-on-accent);
+    background: var(--ui-danger-hover);
+    border-color: var(--ui-danger-hover);
+}
 :where(body.urp-app, body.urp-admin, body.campaign-body) :is(.btn-primary, .btn-secondary):active:not(:disabled) { transform: translateY(1px); }
 /* The week selector paints its surface and focus on the outer wrapper. */
 :where(body.urp-app, body.urp-admin) :is(input:where(:not([type=checkbox]):not([type=radio])), select, textarea):where(:not(.week-select-wrap > select)) {

@@ -18,11 +18,12 @@ import * as member from './modules/member.js';
 import * as evaluation from './modules/evaluation.js';
 import * as service from './modules/service.js';
 import * as lab from './modules/lab.js?v=3';
+import * as courseSelection from './modules/course-selection.js';
 import * as ad from './modules/ad.js';
 import { initializeChatIndicators, mountChat, unmountChat } from './modules/chat.js';
 
 const domains = { auth, router, schedule: { ...scheduleGestures, ...schedule, ...scheduleEditor }, grades, home, exams, calendar, ui, navigation,
-    announcements, miniapp, feedback, member, evaluation, service, lab, ad };
+    announcements, miniapp, feedback, member, evaluation, service, lab, courseSelection, ad };
 
 // Modules communicate through imports. This bridge serves existing HTML attributes
 // and integrations; new HTML may use URP.auth.openLogin(), URP.router.switchPage(), etc.
@@ -47,6 +48,7 @@ router.registerPage('service-status', { mount: service.mountService, unmount: se
 router.registerPage('feedback', { mount: feedback.mountFeedback, unmount: feedback.unmountFeedback });
 router.registerPage('member', { mount: member.mountMember, unmount: member.unmountMember });
 router.registerPage('lab', { mount: lab.mountLab, unmount: lab.unmountLab });
+router.registerPage('course-selection', { mount: courseSelection.mountCourseSelection, unmount: courseSelection.unmountCourseSelection });
 router.registerPage('chat', { mount: mountChat, unmount: unmountChat });
 
 ui.registerModalCleanup('exams-modal', exams.unmountExams);

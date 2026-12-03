@@ -35,6 +35,11 @@
             description: '登录后即可查询实验任务并提交实验报告。',
             button: '立即登录',
         },
+        'course-selection': {
+            title: '网上选课需要登录教务账号',
+            description: '登录后即可查看当前开放的可选课程并提交选课。',
+            button: '立即登录',
+        },
         feedback: {
             title: '反馈建议需要登录教务账号',
             description: '登录后即可提交反馈、查看公开讨论与管理员回复。',

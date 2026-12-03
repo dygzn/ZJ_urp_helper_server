@@ -1096,3 +1096,166 @@ def do_evaluation(username, courses_data):
         raise
     except Exception as e:
         return False, f"评价失败: {str(e)}"
+
+
+# ==================== 网上选课（不含退课） ====================
+
+_course_selection_locks = WeakValueDictionary()
+_course_selection_guard = threading.Lock()
+_course_selection_idempotency = {}
+_COURSE_SELECTION_IDEMPOTENCY_TTL = 15
+_COURSE_SELECTION_IDEMPOTENCY_LIMIT = 512
+
+
+class CourseSelectionInProgressError(RuntimeError):
+    """同一账号已有选课提交在进行中。"""
+
+
+def _get_course_selection_lock(username, url):
+    key = _status_key(username, url)
+    with _course_selection_guard:
+        lock = _course_selection_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _course_selection_locks[key] = lock
+        return lock
+
+
+def _prune_course_selection_idempotency(now):
+    for key, entry in list(_course_selection_idempotency.items()):
+        if now - entry[0] >= _COURSE_SELECTION_IDEMPOTENCY_TTL or now < entry[0]:
+            _course_selection_idempotency.pop(key, None)
+    while len(_course_selection_idempotency) >= _COURSE_SELECTION_IDEMPOTENCY_LIMIT:
+        _course_selection_idempotency.pop(next(iter(_course_selection_idempotency)))
+
+
+def get_course_selection_overview(username, *, fajhh='', xdlxdm='', tab_href='', page=None):
+    """动态加载当前开放的网上选课默认页或指定方案/分类。"""
+    from urp import URP_query
+    urp_url = get_current_urp_url()
+    query = URP_query(urp_url, username)
+    return query.course_selection_overview(
+        fajhh=fajhh,
+        xdlxdm=xdlxdm,
+        tab_href=tab_href,
+        page=page,
+    )
+
+
+def filter_course_selection_list(username, *, fajhh='', xdlxdm='', tab_href='', form_values=None, page=None):
+    """按页面动态提供的筛选表单或页码查询可选课程。"""
+    from urp import URP_query
+    urp_url = get_current_urp_url()
+    query = URP_query(urp_url, username)
+    return query.course_selection_filter(
+        fajhh=fajhh,
+        xdlxdm=xdlxdm,
+        tab_href=tab_href,
+        form_values=form_values,
+        page=page,
+    )
+
+
+def submit_course_selection_courses(
+    username,
+    kc_ids,
+    *,
+    fajhh='',
+    xdlxdm='',
+    tab_href='',
+    pre_action_type='',
+    submit_action_type='',
+    request_id='',
+):
+    """提交选课，提供同账号并发互斥与短窗口幂等去重。"""
+    from urp import URP_query
+    urp_url = get_current_urp_url()
+    clean_req_id = str(request_id or '').strip()[:64]
+    idem_key = (_status_key(username, urp_url), 'submit', clean_req_id) if clean_req_id else None
+
+    if idem_key is not None:
+        now = time.monotonic()
+        with _course_selection_guard:
+            _prune_course_selection_idempotency(now)
+            cached = _course_selection_idempotency.get(idem_key)
+            if cached is not None:
+                return dict(cached[1])
+
+    lock = _get_course_selection_lock(username, urp_url)
+    if not lock.acquire(blocking=False):
+        raise CourseSelectionInProgressError('已有选课请求正在提交中，请等待本次结果返回。')
+
+    try:
+        if idem_key is not None:
+            now = time.monotonic()
+            with _course_selection_guard:
+                _prune_course_selection_idempotency(now)
+                cached = _course_selection_idempotency.get(idem_key)
+                if cached is not None:
+                    return dict(cached[1])
+
+        query = URP_query(urp_url, username)
+        result = query.course_selection_submit(
+            kc_ids,
+            fajhh=fajhh,
+            xdlxdm=xdlxdm,
+            tab_href=tab_href,
+            pre_action_type=pre_action_type,
+            submit_action_type=submit_action_type,
+        )
+        if idem_key is not None:
+            now = time.monotonic()
+            with _course_selection_guard:
+                _prune_course_selection_idempotency(now)
+                _course_selection_idempotency[idem_key] = (now, dict(result))
+        return result
+    finally:
+        lock.release()
+
+
+def get_selected_courses_readonly(username):
+    """查询当前已选课程、志愿课程、可退标识与总学分。"""
+    from urp import URP_query
+    urp_url = get_current_urp_url()
+    query = URP_query(urp_url, username)
+    return query.course_selection_selected()
+
+
+def drop_course_selection_course(username, *, drop_href='', course_id='', request_id=''):
+    """退选指定已选课程，提供同账号并发互斥与短窗口幂等去重。"""
+    from urp import URP_query
+    urp_url = get_current_urp_url()
+    clean_req_id = str(request_id or '').strip()[:64]
+    idem_key = (_status_key(username, urp_url), 'drop', clean_req_id) if clean_req_id else None
+
+    if idem_key is not None:
+        now = time.monotonic()
+        with _course_selection_guard:
+            _prune_course_selection_idempotency(now)
+            cached = _course_selection_idempotency.get(idem_key)
+            if cached is not None:
+                return dict(cached[1])
+
+    lock = _get_course_selection_lock(username, urp_url)
+    if not lock.acquire(blocking=False):
+        raise CourseSelectionInProgressError('已有选课或退课请求正在进行中，请等待本次结果返回。')
+
+    try:
+        if idem_key is not None:
+            now = time.monotonic()
+            with _course_selection_guard:
+                _prune_course_selection_idempotency(now)
+                cached = _course_selection_idempotency.get(idem_key)
+                if cached is not None:
+                    return dict(cached[1])
+
+        query = URP_query(urp_url, username)
+        result = query.course_selection_drop(drop_href=drop_href, course_id=course_id)
+        if idem_key is not None:
+            now = time.monotonic()
+            with _course_selection_guard:
+                _prune_course_selection_idempotency(now)
+                _course_selection_idempotency[idem_key] = (now, dict(result))
+        return result
+    finally:
+        lock.release()

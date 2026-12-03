@@ -14,6 +14,7 @@
     <link rel="stylesheet" href="{{ static_versioned('css/layers.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/style.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/lab.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/course-selection.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/taste-theme.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/ui-components.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/nova-workspace.css') }}">
@@ -52,6 +53,7 @@
             <a href="#" class="nav-item" data-page="lab"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2" />
   <path d="M6.453 15h11.094" />
   <path d="M8.5 2h7" /></svg><span>实验提交</span></a>
+            <a href="#" class="nav-item" data-page="course-selection"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#book-open-check"/></svg><span>网上选课</span></a>
             {% if chat_enabled | default(false) %}
             <a href="#page-chat" class="nav-item" data-page="chat">{{ chat_icon() }}<span>公共聊天室</span></a>
             {% endif %}
@@ -122,6 +124,7 @@
                         <a href="#" class="nav-item more-feature" data-page="lab"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2" />
   <path d="M6.453 15h11.094" />
   <path d="M8.5 2h7" /></svg><span><strong>实验提交</strong><small>查询任务与管理报告</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
+                        <a href="#" class="nav-item more-feature more-feature-wide" data-page="course-selection"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#book-open-check"/></svg><span><strong>网上选课</strong><small>查看当前开放课程并提交选课</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
                     </nav>
                 </section>
                 <section class="more-section" aria-labelledby="more-services-heading">
@@ -199,6 +202,9 @@
                     <symbol id="home-icon-warning" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
   <path d="M12 9v4" />
   <path d="M12 17h.01" /></symbol>
+                    <symbol id="home-icon-course-selection" viewBox="0 0 24 24"><path d="M12 21V7" />
+  <path d="m16 12 2 2 4-4" />
+  <path d="M22 6V4a1 1 0 0 0-1-1h-5a4 4 0 0 0-4 4 4 4 0 0 0-4-4H3a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h6a3 3 0 0 1 3 3 3 3 0 0 1 3-3h6a1 1 0 0 0 1-1v-1.3" /></symbol>
                 </defs></svg>
                 <div class="home-heading"><h2 id="home-page-heading">教务助手</h2><time id="home-today-date"></time></div>
                 <aside id="miniapp-notice" class="miniapp-notice" aria-labelledby="miniapp-notice-title" hidden>
@@ -221,7 +227,10 @@
                         <button type="button" onclick="openHomeShortcut('grades')"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-grades"/></svg></span><span class="home-shortcut-copy"><strong>查成绩</strong><span>成绩、学分与绩点</span></span></button>
                         <button type="button" onclick="openHomeShortcut('lab')"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-lab"/></svg></span><span class="home-shortcut-copy"><strong>实验助手</strong><span>实验任务查询与报告管理</span></span></button>
                     </div>
-                    <div class="home-secondary-shortcuts"><button type="button" onclick="openHomeShortcut('evaluation')"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-evaluation"/></svg></span><span class="home-shortcut-copy"><strong>去评教</strong><span>查看并完成教学评估</span></span><span class="home-shortcut-arrow" aria-hidden="true">→</span></button></div>
+                    <div class="home-secondary-shortcuts">
+                        <button type="button" onclick="openHomeShortcut('evaluation')"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-evaluation"/></svg></span><span class="home-shortcut-copy"><strong>去评教</strong><span>查看并完成教学评估</span></span><span class="home-shortcut-arrow" aria-hidden="true">→</span></button>
+                        <button type="button" onclick="openHomeShortcut('course-selection')"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-course-selection"/></svg></span><span class="home-shortcut-copy"><strong>去选课</strong><span>查看开放课程并提交选课</span></span><span class="home-shortcut-arrow" aria-hidden="true">→</span></button>
+                    </div>
                 </section>
                 <section class="home-agenda" aria-labelledby="home-agenda-title">
                     <div class="home-agenda-heading"><h2 id="home-agenda-title">今日安排</h2><button class="home-agenda-link" type="button" onclick="openHomeShortcut('schedule')">完整课表 <span aria-hidden="true">→</span></button></div>
@@ -515,6 +524,94 @@
                         <p class="lab-list-note">报告状态和文件名读取自实验站；已提交的报告仍可能允许重新提交。</p>
                         <div id="lab-list"></div>
                         <div class="lab-actions"><button id="lab-refresh" class="btn-secondary" type="button">刷新任务与状态</button><button id="lab-disconnect" class="btn-secondary" type="button" hidden>解除密码绑定</button></div>
+                    </section>
+                </div>
+            </div>
+
+            <div id="page-course-selection" class="page">
+                <div class="page-access-gate" data-page-access-gate hidden></div>
+                <div class="cs-wrap">
+                    <header class="cs-head">
+                        <div class="cs-head-copy">
+                            <h2>网上选课</h2>
+                            <p id="cs-subtitle">按教务系统当前开放内容实时展示可选课程，支持在线选课与退课。</p>
+                        </div>
+                        <div class="cs-head-actions">
+                            <div class="cs-view-switch" role="tablist" aria-label="选课视图">
+                                <button id="cs-view-available" class="cs-view-btn" type="button" role="tab" aria-selected="true">可选课程</button>
+                                <button id="cs-view-selected" class="cs-view-btn" type="button" role="tab" aria-selected="false">已选课程</button>
+                            </div>
+                            <button id="cs-refresh-btn" class="btn-secondary" type="button">刷新</button>
+                        </div>
+                    </header>
+
+                    <div id="cs-feedback" class="cs-feedback" role="status" aria-live="polite" hidden></div>
+
+                    <div id="cs-available-panel" hidden>
+                        <section id="cs-context-card" class="cs-card" aria-label="选课方案与分类" hidden>
+                            <div class="cs-context-row">
+                                <div class="cs-context-meta">
+                                    <strong id="cs-context-title"></strong>
+                                    <span id="cs-context-desc" hidden></span>
+                                </div>
+                                <div id="cs-scheme-wrap" class="cs-scheme-field" hidden>
+                                    <label for="cs-scheme-select">培养方案</label>
+                                    <select id="cs-scheme-select"></select>
+                                </div>
+                            </div>
+                            <div id="cs-tabs" class="cs-tabs" role="tablist" aria-label="选课分类" hidden></div>
+                        </section>
+
+                        <section id="cs-list-card" class="cs-card" aria-labelledby="cs-list-title">
+                            <div class="cs-local-toolbar">
+                                <div class="cs-search-field">
+                                    <label for="cs-local-search">页内查找</label>
+                                    <input id="cs-local-search" type="search" autocomplete="off" placeholder="输入课程名、课程号或教师快速筛选">
+                                </div>
+                                <div class="cs-quick-toggles">
+                                    <label class="cs-toggle-label"><input id="cs-only-remaining" type="checkbox"><span>仅看有余量</span></label>
+                                    <label class="cs-toggle-label"><input id="cs-only-selectable" type="checkbox"><span>仅看可选</span></label>
+                                </div>
+                            </div>
+
+                            <details id="cs-server-filter" class="cs-server-filter" hidden>
+                                <summary>教务条件筛选</summary>
+                                <form id="cs-server-filter-form" class="cs-server-filter-form">
+                                    <div id="cs-server-filter-grid" class="cs-server-filter-grid"></div>
+                                    <div class="cs-filter-actions">
+                                        <button type="submit" class="btn-primary">查询课程</button>
+                                        <button id="cs-filter-reset-btn" type="button" class="btn-secondary">重置条件</button>
+                                    </div>
+                                </form>
+                            </details>
+
+                            <div class="cs-list-header">
+                                <h3 id="cs-list-title">可选课程列表</h3>
+                                <p id="cs-list-summary" class="cs-list-summary"></p>
+                            </div>
+                            <div id="cs-course-list" class="cs-course-list"></div>
+                            <div id="cs-pagination" class="cs-pagination" hidden></div>
+                        </section>
+
+                        <div id="cs-submit-bar" class="cs-submit-bar" hidden>
+                            <div class="cs-submit-summary">
+                                <strong id="cs-submit-count">已勾选 0 门课程</strong>
+                                <span>提交前会再次确认，选课结果可在已选课程中查看与退选</span>
+                            </div>
+                            <div class="cs-submit-actions">
+                                <button id="cs-clear-btn" class="btn-secondary" type="button">清空勾选</button>
+                                <button id="cs-submit-btn" class="btn-primary" type="button">提交选课</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <section id="cs-selected-panel" class="cs-card" aria-labelledby="cs-selected-title" hidden>
+                        <div class="cs-list-header">
+                            <h3 id="cs-selected-title">已选课程</h3>
+                            <p id="cs-selected-credits" class="cs-list-summary"></p>
+                        </div>
+                        <p class="cs-selected-note">展示教务系统当前的已选结果，可退课程支持在线退课；退课后名额将立即释放，请谨慎操作。</p>
+                        <div id="cs-selected-content"></div>
                     </section>
                 </div>
             </div>
