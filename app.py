@@ -153,6 +153,7 @@ def index():
         ad=get_ad_config(),
         chat_enabled=chat_enabled,
         member_page_enabled=config.get('member_page_enabled', True) is not False,
+        grades_require_member=config.get('grades_require_member', True) is not False,
     )
 
 

@@ -124,14 +124,158 @@
 :where(body.urp-app) .login-status-indicator { background: transparent; color: var(--ui-muted); font-size: 12px; }
 :where(body.urp-app) .sidebar { border-right: 1px solid var(--ui-line); }
 :where(body.urp-app) .sidebar-header { border-bottom: 1px solid var(--ui-line); padding-block: 20px; }
+:where(body.urp-app) .sidebar-nav-group { display: block; padding: 12px 10px 4px; color: var(--ui-subtle); font-size: 11px; font-weight: 600; letter-spacing: .04em; }
+:where(body.urp-app) .sidebar-nav-group:first-child { padding-top: 4px; }
 :where(body.urp-app) .sidebar-footer { border-top: 1px solid var(--ui-line); }
 :where(body.urp-app) .content-wrapper { padding-block: 32px; }
 :where(body.urp-app) .site-footer { padding-block: 24px; font-size: 11px; }
-/* Home uses one information hierarchy: heading, next event, agenda and shortcuts. */
-:where(body.urp-app) :where(#page-home) .home-heading { gap: 8px 20px; padding-bottom: 8px; }
-:where(body.urp-app) :where(#page-home) .home-heading h2 { grid-column: 1; grid-row: 1; margin: 0; color: var(--ui-muted); font-size: 13px; font-weight: 500; line-height: 1.6; letter-spacing: normal; }
+/* Keep the nearest reminder first, followed by tools and calendar details. */
+:where(body.urp-app) :where(#page-home) .home-heading { gap: var(--ui-space-2) var(--ui-space-4); padding-bottom: var(--ui-space-2); border-bottom: 1px solid var(--ui-line); }
+:where(body.urp-app) :where(#page-home) .home-heading h2 { grid-column: 1; grid-row: 1; margin: 0; font-size: 22px; font-weight: 650; line-height: 1.4; }
 :where(body.urp-app) :where(#page-home) .home-heading time { min-width: 0; white-space: normal; text-align: right; font-variant-numeric: tabular-nums; }
-:where(body.urp-app) :where(#page-home) :is(.urgent-header h2, .home-agenda-heading h2, .home-welcome h2) { font-size: 15px; font-weight: 650; }
+:where(body.urp-app) :where(#page-home) :is(.urgent-header h2, .home-agenda-heading h2, .home-tool-group h2, .home-exams h2) { margin: 0; font-size: 15px; font-weight: 650; }
+:where(body.urp-app) :where(#page-home) :is(.home-columns, .home-tools, .home-calendar) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: var(--ui-space-6);
+}
+:where(body.urp-app) :where(#page-home) :is(.home-tool-group, .home-exams) > h2 { margin-bottom: var(--ui-space-2); }
+:where(body.urp-app) :where(#page-home) .home-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ui-space-3);
+    margin-bottom: var(--ui-space-2);
+}
+:where(body.urp-app) :where(#page-home) .home-group-link {
+    min-height: 44px;
+    padding: 0 10px;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-surface);
+    color: var(--ui-accent);
+    font: 550 13px/1.4 var(--ui-font);
+    cursor: pointer;
+    white-space: nowrap;
+}
+:where(body.urp-app) :where(#page-home) .home-group-link:hover { background: var(--ui-surface-soft); border-color: var(--ui-control-hover-line); }
+:where(body.urp-app) :where(#page-home) .home-feature-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+:where(body.urp-app) :where(#page-home) .home-feature-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 0;
+    min-height: 112px;
+    padding: 14px 16px;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius);
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 2%);
+    transition: background-color var(--ui-duration), border-color var(--ui-duration), transform var(--ui-duration);
+}
+:where(body.urp-app) :where(#page-home) .home-feature-card:hover { background: var(--ui-surface-soft); border-color: var(--ui-control-hover-line); }
+:where(body.urp-app) :where(#page-home) .home-feature-card:active { transform: translateY(1px); }
+:where(body.urp-app) :where(#page-home) .home-feature-top,
+:where(body.urp-app) .more-feature-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+}
+:where(body.urp-app) :where(#page-home) .home-feature-top { margin-bottom: 2px; }
+:where(body.urp-app) .more-feature-top { padding-right: 22px; }
+:where(body.urp-app) :where(#page-home) .home-feature-card strong { font-size: 15px; font-weight: 650; line-height: 1.4; color: var(--ui-ink); }
+:where(body.urp-app) :where(#page-home) .home-feature-card small { color: var(--ui-muted); font-size: 12px; font-weight: 400; line-height: 1.5; overflow-wrap: anywhere; }
+:where(body.urp-app) .home-feature-badge {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border: 1px solid color-mix(in srgb, var(--ui-accent) 26%, var(--ui-line));
+    border-radius: 999px;
+    background: var(--ui-accent-soft);
+    color: var(--ui-accent);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+:where(body.urp-app) .is-member-unlocked .home-feature-badge {
+    border-color: color-mix(in srgb, var(--ui-success) 28%, var(--ui-line));
+    background: color-mix(in srgb, var(--ui-success) 10%, var(--ui-surface));
+    color: var(--ui-success);
+}
+:where(body.urp-app) :where(#page-home) .home-shortcut-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: var(--ui-accent-soft);
+    color: var(--ui-accent);
+    flex: 0 0 auto;
+}
+:where(body.urp-app) :where(#page-home) .home-member-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 14px;
+    padding: 14px 16px;
+    border: 1px solid color-mix(in srgb, var(--ui-accent) 30%, var(--ui-line));
+    border-radius: var(--ui-radius);
+    background: var(--ui-accent-soft);
+}
+:where(body.urp-app) :where(#page-home) .home-member-banner.is-active-member {
+    border-color: var(--ui-line);
+    background: var(--ui-surface);
+}
+:where(body.urp-app) :where(#page-home) .home-member-copy {
+    display: grid;
+    gap: 3px;
+    flex: 1 1 190px;
+    min-width: 0;
+}
+:where(body.urp-app) :where(#page-home) .home-member-copy strong { font-size: 14px; font-weight: 650; line-height: 1.45; color: var(--ui-ink); }
+:where(body.urp-app) :where(#page-home) .home-member-copy span { font-size: 12px; line-height: 1.5; color: var(--ui-muted); }
+:where(body.urp-app) :where(#page-home) .home-member-cta { flex: 0 0 auto; white-space: nowrap; }
+:where(body.urp-app) :where(#page-home) .home-free-bar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+:where(body.urp-app) :where(#page-home) .home-free-btn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    min-height: 60px;
+    padding: 10px 14px;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--ui-duration), border-color var(--ui-duration);
+}
+:where(body.urp-app) :where(#page-home) .home-free-btn:hover { background: var(--ui-surface-soft); border-color: var(--ui-control-hover-line); }
+:where(body.urp-app) :where(#page-home) .home-free-btn > span:last-child { display: grid; gap: 2px; min-width: 0; }
+:where(body.urp-app) :where(#page-home) .home-free-btn strong { font-size: 14px; font-weight: 600; line-height: 1.35; color: var(--ui-ink); }
+:where(body.urp-app) :where(#page-home) .home-free-btn small { color: var(--ui-muted); font-size: 12px; line-height: 1.4; }
 :where(body.urp-app) :where(#page-home) .event-card {
     padding: var(--ui-space-6);
     border: 1px solid var(--ui-line);
@@ -147,28 +291,14 @@
 :where(body.urp-app) :where(#page-home) .home-agenda-list { padding-inline: 20px; }
 :where(body.urp-app) :where(#page-home) .home-agenda-item { min-height: 88px; }
 :where(body.urp-app) :where(#page-home) .home-agenda-item time { font-size: 12px; font-variant-numeric: tabular-nums; }
-:where(body.urp-app) :where(#page-home) .home-shortcuts { gap: 0; border: 1px solid var(--ui-line); border-radius: var(--ui-radius); overflow: hidden; background: var(--ui-surface); }
-:where(body.urp-app) :where(#page-home) .home-shortcuts button {
-    min-height: 88px;
-    padding: 14px;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
-    transform: none;
-    gap: 10px;
+:where(body.urp-app) :where(#page-home) .home-exam-item {
+    grid-template-columns: minmax(78px, 112px) minmax(0, 1fr);
+    min-height: 68px;
 }
-:where(body.urp-app) :where(#page-home) .home-shortcuts button:nth-child(odd) { border-right: 1px solid var(--ui-line); }
-:where(body.urp-app) :where(#page-home) .home-shortcuts button:nth-child(n+3) { border-top: 1px solid var(--ui-line); }
-:where(body.urp-app) :where(#page-home) .home-shortcuts button:hover { background: var(--ui-surface-soft); box-shadow: none; transform: none; }
-:where(body.urp-app) :where(#page-home) .home-shortcut-icon { width: 32px; height: 32px; color: var(--ui-muted); }
-:where(body.urp-app) :where(#page-home) .home-shortcut-copy strong { font-size: 14px; font-weight: 600; }
-:where(body.urp-app) :where(#page-home) .home-shortcut-copy > span { font-size: 12px; }
-:where(body.urp-app) :where(#page-home) .home-secondary-shortcuts button { min-height: 60px; border-color: var(--ui-line); }
 :where(body.urp-app) :where(#page-home) .home-state { min-height: 164px; padding: var(--ui-space-6); align-items: center; }
 :where(body.urp-app) :where(#page-home) .home-state-icon { color: var(--ui-muted); background: var(--ui-surface-soft); }
 :where(body.urp-app) :where(#page-home) .home-agenda-empty { padding: 28px 20px; border: 1px dashed var(--ui-control-line); border-radius: var(--ui-radius); background: var(--ui-surface); }
-:where(body.urp-app) .miniapp-notice { padding: 12px 16px; background: var(--ui-surface); border: 1px solid var(--ui-line); border-radius: var(--ui-radius-sm); }
+:where(body.urp-app) .miniapp-notice { margin: 0; padding: 12px 16px; background: var(--ui-surface); border: 1px solid var(--ui-line); border-radius: var(--ui-radius-sm); }
 .loading { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--ui-muted); font-size: 13px; }
 .loading::after { content: ""; width: 14px; height: 14px; flex: 0 0 auto; border: 2px solid var(--ui-line); border-top-color: var(--ui-accent); border-radius: 50%; margin-left: 0; animation: none; }
 @media (prefers-reduced-motion: no-preference) { .loading::after { animation: nova-spin 800ms linear infinite; } @keyframes nova-spin { to { transform: rotate(360deg); } } }
@@ -228,9 +358,62 @@
 :where(body.urp-app) .evaluation-success { padding: 40px 24px; border: 1px solid var(--ui-line); border-radius: var(--ui-radius); background: var(--ui-surface); }
 /* More is a touch-friendly settings surface, not another dashboard. */
 :where(body.urp-app) .more-heading h2 { font-weight: 680; font-size: 28px; }
-:where(body.urp-app) .more-account { padding: 20px; border-radius: var(--ui-radius); }
+:where(body.urp-app) .more-account-card {
+    overflow: hidden;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius);
+    background: var(--ui-surface);
+}
+:where(body.urp-app) .more-account-card .more-account { padding: 16px; border: 0; border-radius: 0; background: transparent; }
+:where(body.urp-app) .more-account-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-top: 4px; }
+:where(body.urp-app) .more-account-card .more-account-copy p { margin: 0; }
+:where(body.urp-app) .more-account-member {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border: 1px solid var(--ui-line);
+    border-radius: 999px;
+    background: var(--ui-surface-soft);
+    color: var(--ui-muted);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+:where(body.urp-app) .more-account-member[hidden] { display: none; }
+:where(body.urp-app) .more-account-member.is-active {
+    border-color: color-mix(in srgb, var(--ui-success) 30%, var(--ui-line));
+    background: color-mix(in srgb, var(--ui-success) 10%, var(--ui-surface));
+    color: var(--ui-success);
+}
+:where(body.urp-app) .more-account-member.is-expired {
+    border-color: color-mix(in srgb, var(--ui-warning) 35%, var(--ui-line));
+    background: color-mix(in srgb, var(--ui-warning) 10%, var(--ui-surface));
+    color: var(--ui-warning);
+}
+:where(body.urp-app) .more-account-action { flex: 0 0 auto; min-height: 44px; padding: 8px 14px; }
+:where(body.urp-app) .more-member-strip {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 60px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--ui-line);
+    border-radius: 0;
+    background: var(--ui-accent-soft);
+    color: var(--ui-ink);
+    text-decoration: none;
+    white-space: normal;
+}
+:where(body.urp-app) .more-member-strip:hover { background: color-mix(in srgb, var(--ui-accent) 14%, var(--ui-surface)); }
+:where(body.urp-app) .more-member-strip:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -3px; }
+:where(body.urp-app) .more-member-strip .nav-icon { width: 22px; height: 22px; margin: 0; color: var(--ui-accent); flex-shrink: 0; }
+:where(body.urp-app) .more-member-strip-copy { min-width: 0; flex: 1; display: grid; gap: 2px; }
+:where(body.urp-app) .more-member-strip-copy strong { font-size: 14px; font-weight: 650; line-height: 1.4; color: var(--ui-ink); }
+:where(body.urp-app) .more-member-strip-copy small { font-size: 12px; font-weight: 400; line-height: 1.45; color: var(--ui-muted); }
+:where(body.urp-app) .more-page.is-member-unlocked .more-member-strip { background: var(--ui-surface-soft); }
 :where(body.urp-app) .more-section > h3 { margin-bottom: 10px; font-size: 12px; font-weight: 550; color: var(--ui-subtle); }
-:where(body.urp-app) .more-feature-grid .more-feature { min-height: 116px; padding: 18px; border-color: var(--ui-line); border-radius: var(--ui-radius); }
+:where(body.urp-app) .more-feature-grid .more-feature { min-height: 112px; padding: 15px; gap: 12px; border-color: var(--ui-line); border-radius: var(--ui-radius); }
 :where(body.urp-app) .more-feature .nav-icon { color: var(--ui-muted); width: 22px; height: 22px; }
 :where(body.urp-app) .more-list { border-radius: var(--ui-radius); }
 :where(body.urp-app) .more-row { min-height: 60px; }
@@ -277,11 +460,38 @@
 :where(body.campaign-body) .campaign-actions { padding-top: 24px; }
 :where(body.campaign-body) .campaign-button { display: inline-flex; align-items: center; justify-content: center; gap: 10px; }
 @media (min-width: 1100px) {
-    :where(body.urp-app) .desktop-brand { display: inline-flex; margin-right: 16px; }
-    :where(body.urp-app) .header { min-height: 64px; gap: var(--ui-space-2); }
-    :where(body.urp-app) :where(#desktop-navigation) .nav-item { min-height: 38px; padding: 9px 12px; border-radius: 6px; font-size: 13px; }
+    :where(body.urp-app) .desktop-brand { display: inline-flex; margin-right: 10px; }
+    :where(body.urp-app) .header { min-height: 64px; gap: 6px; }
+    :where(body.urp-app) :where(#desktop-navigation) .sidebar-nav-group { display: none; }
+    :where(body.urp-app) :where(#desktop-navigation) .nav-item { min-height: 38px; padding: 8px 10px; border-radius: 6px; font-size: 13px; }
     :where(body.urp-app) :where(#desktop-navigation) .nav-item.active { box-shadow: none; border-bottom: 0; background: var(--ui-accent-soft); }
-    :where(body.urp-app) :where(#page-home).active { gap: 28px; grid-template-columns: minmax(0, 1.5fr) minmax(340px, 1fr); }
+    :where(body.urp-app) .desktop-menu summary { min-height: 40px; padding: 0 12px; font-size: 13px; }
+    :where(body.urp-app) .desktop-member-slot { order: 1; margin-left: auto; display: flex; align-items: center; flex: 0 0 auto; }
+    :where(body.urp-app) .desktop-member-slot:empty { display: none; }
+    :where(body.urp-app) .desktop-member-slot .nav-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 40px;
+        padding: 8px 12px;
+        border: 1px solid color-mix(in srgb, var(--ui-accent) 28%, var(--ui-line));
+        border-radius: 999px;
+        background: var(--ui-accent-soft);
+        color: var(--ui-accent);
+        font-size: 13px;
+        font-weight: 600;
+    }
+    :where(body.urp-app) .desktop-member-slot .nav-item:hover { background: color-mix(in srgb, var(--ui-accent) 16%, var(--ui-surface)); color: var(--ui-accent); }
+    :where(body.urp-app) .desktop-member-slot .nav-item .nav-icon { display: block; width: 15px; height: 15px; margin: 0; }
+    :where(body.urp-app) .desktop-member-slot .nav-item.active { background: var(--ui-accent); color: var(--ui-on-accent); border-color: var(--ui-accent); box-shadow: none; }
+    :where(body.urp-app) .header:has(#desktop-member-slot:not(:empty)) .appearance-trigger-header { margin-left: 0; }
+    :where(body.urp-app) .appearance-trigger-header { min-height: 40px; padding: 8px 12px; font-size: 13px; }
+    :where(body.urp-app) .desktop-account { max-width: 124px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 40px; padding: 8px 12px; font-size: 13px; }
+    :where(body.urp-app) .announcement-trigger { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
+    :where(body.urp-app) .header:has(.header-ad-slot:not([hidden])) { flex-wrap: wrap; padding-block: 10px; }
+    :where(body.urp-app) .header:has(.header-ad-slot:not([hidden])) .header-ad-slot { order: 10; flex: 1 0 100%; max-width: none; margin: 4px 0 0; }
+    :where(body.urp-app) :where(#page-home) .home-columns { grid-template-columns: minmax(0, 1.25fr) minmax(300px, 1fr); }
+    :where(body.urp-app) :where(#page-home) .home-group-head { min-height: var(--ui-control-height); }
     :where(body.urp-app) .content-wrapper { padding-top: 36px; }
 }
 @media (max-width: 1099px) and (min-width: 769px) {
@@ -291,9 +501,11 @@
     :where(body.urp-app) .content-wrapper { padding: 22px 16px 24px; }
     :where(body.urp-app) :where(#page-home) .event-card { padding: 18px; }
     :where(body.urp-app) :where(#page-home) .event-title { font-size: 19px; }
+    :where(body.urp-app) :where(#page-home) .home-feature-card { min-height: 100px; padding: 12px 13px; }
+    :where(body.urp-app) :where(#page-home) .home-member-banner { padding: 12px 14px; }
     :where(body.urp-app) :where(#page-home) .home-state { padding: 20px 16px; gap: var(--ui-space-3); }
-    :where(body.urp-app) :where(#page-home) .home-shortcuts button { min-height: 84px; padding: 14px 10px; }
     :where(body.urp-app) :where(#page-home) .home-agenda-list { padding-inline: 16px; }
+    :where(body.urp-app) :where(#page-home) .home-exam-item { grid-template-columns: minmax(76px, 90px) minmax(0, 1fr); }
     :where(body.urp-app) .mobile-bottom-nav { padding-bottom: max(6px, env(safe-area-inset-bottom)); border-top: 1px solid var(--ui-line); background: var(--ui-surface); box-shadow: none; }
     :where(body.urp-app) .mobile-nav-item { border-radius: 8px; }
     :where(body.urp-app) .mobile-nav-item.active { background: var(--ui-accent-soft); color: var(--ui-accent); box-shadow: none; }
@@ -306,8 +518,12 @@
     :where(body.urp-app) .site-footer { padding-bottom: 12px; }
 }
 @media (max-width: 360px) {
-    :where(body.urp-app) :where(#page-home) .home-shortcuts button { gap: 6px; padding-inline: 9px; }
-    :where(body.urp-app) :where(#page-home) .home-shortcut-icon { width: 24px; }
+    :where(body.urp-app) :where(#page-home) :is(.home-feature-grid, .home-free-bar),
+    :where(body.urp-app) .more-feature-grid { gap: 8px; }
+    :where(body.urp-app) :where(#page-home) .home-feature-card,
+    :where(body.urp-app) .more-feature-grid .more-feature { padding: 11px; }
+    :where(body.urp-app) :where(#page-home) .home-free-btn { padding: 8px 10px; gap: 8px; }
+    :where(body.urp-app) :where(#page-home) .home-member-cta { width: 100%; }
     :where(body.urp-app) :where(#login-modal) .login-intro { padding-inline: 22px; }
     :where(body.urp-app) :where(#login-modal) .login-form-panel { padding-inline: 22px; }
 }

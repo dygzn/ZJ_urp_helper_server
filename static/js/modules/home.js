@@ -1,11 +1,24 @@
 import { chinaDateTime } from './schedule-editor-model.js';
 import { pageResources } from './lifecycle.js';
-import { state } from './store.js';
+import { state, store } from './store.js';
 import { getDeviceId } from './auth.js';
 import { updateScheduleTimeline } from './schedule.js';
 const resources = pageResources('home');
+const memberPreviewResources = pageResources('home-member-preview');
+let memberPreviewInitialized = false;
+let memberPreviewUsername = null;
 
-export function mountHome() { return loadUrgentEvent(); }
+export function mountHome() {
+    if (!memberPreviewInitialized) {
+        // The account card remains available after leaving home.
+        store.subscribe((_state, key) => {
+            if (key === 'currentUsername' || key === 'isGuestMode') loadHomeMemberPreview();
+        });
+        memberPreviewInitialized = true;
+    }
+    loadHomeMemberPreview();
+    return loadUrgentEvent();
+}
 
 export function unmountHome() {
     resources.dispose();
@@ -66,6 +79,27 @@ export function renderHomeAgenda(eventData) {
         : '<div class="home-agenda-empty"><p>暂无后续课程。考试时间和考场可从「查考试」查看。</p></div>';
 }
 
+function renderHomeExams({ next, upcoming_exams } = {}) {
+    const section = document.getElementById('home-exams');
+    const list = document.getElementById('home-exams-list');
+    if (!section || !list) return;
+
+    // The nearest exam already has its own reminder above the list.
+    const exams = Array.isArray(upcoming_exams) ? upcoming_exams.filter(exam => !(next?.type === 'exam'
+        && exam.time === next.time && exam.title === next.title && exam.location === next.location)) : [];
+    section.hidden = exams.length === 0;
+    list.innerHTML = exams.map(exam => {
+        const time = exam.time || '';
+        const date = time.slice(0, 10);
+        const clock = time.slice(11);
+        const place = [exam.location, exam.seat ? `座位号 ${exam.seat}` : ''].filter(Boolean).join(' · ');
+        return `<li class="home-agenda-item home-exam-item">
+            <time>${escapeHtml(date)}${clock ? `<br>${escapeHtml(clock)}` : ''}</time>
+            <div><strong>${escapeHtml(exam.title)}</strong>${place ? `<span>${escapeHtml(place)}</span>` : ''}</div>
+        </li>`;
+    }).join('');
+}
+
 export async function loadUrgentEvent() {
     const operation = resources.capture();
     const generation = state.academicCacheGeneration;
@@ -73,6 +107,7 @@ export async function loadUrgentEvent() {
     const contentDiv = document.getElementById('urgent-content');
     const agenda = document.getElementById('home-agenda-content');
     renderHomeDate();
+    renderHomeExams();
     if (state.countdownTimer) resources.clearInterval(state.countdownTimer);
     if (state.nextCountdownTimer) resources.clearInterval(state.nextCountdownTimer);
     state.countdownTimer = state.nextCountdownTimer = null;
@@ -140,6 +175,7 @@ export function displayUrgentEvent(eventData) {
     const contentDiv = document.getElementById('urgent-content');
     renderHomeDate(eventData);
     renderHomeAgenda(eventData);
+    renderHomeExams(eventData);
 
     if (state.countdownTimer) {
         resources.clearInterval(state.countdownTimer);
@@ -188,11 +224,9 @@ export function displayUrgentEvent(eventData) {
 
     const nextDateStr = next ? parseDateStr(next.time) : null;
     const nextIsToday = nextDateStr === todayStr;
-    const noMoreToday = !current && !nextIsToday;
-
     let html = '';
 
-    if (noMoreToday && next) {
+    if (!current && next && !nextIsToday) {
         html += '<p class="rest-message">今天暂无后续安排，下面是下一项提醒。</p>';
     }
 
@@ -212,16 +246,8 @@ export function displayUrgentEvent(eventData) {
 
     // 下一个事件
     if (next) {
-        let typeText;
-        if (next.type === 'exam') {
-            typeText = '下一场考试';
-        } else if (nextIsToday && current) {
-            typeText = '下一节课';
-        } else if (nextIsToday) {
-            typeText = '下一节课';
-        } else {
-            typeText = '下一节课';
-        }
+        const isExam = next.type === 'exam';
+        const typeText = isExam ? '下一场考试' : '下一节课';
         const seatHtml = next.seat ? `<div class="event-seat">座位号： ${escapeHtml(next.seat)}</div>` : '';
         const timeLabel = getTimeLabel(next.time);
         const nextCountdownHtml = (nextIsToday && next.countdown != null)
@@ -242,22 +268,6 @@ export function displayUrgentEvent(eventData) {
         html = renderHomeState('empty');
     }
 
-    // 两周内每场考试独立显示，不被更早的课程挡住；next 中的考试只显示一次。
-    const upcomingExams = Array.isArray(eventData.upcoming_exams) ? eventData.upcoming_exams : [];
-    const additionalExams = upcomingExams.filter(exam => !(next?.type === 'exam'
-        && exam.time === next.time && exam.title === next.title && exam.location === next.location));
-    if (additionalExams.length) {
-        if (!current && !next) html = '';
-        html += additionalExams.map(exam => `
-            <div class="event-card event-card-upcoming event-card-exam">
-                <div class="event-type"><span class="home-event-icon">${homeIcon('exam')}</span><span>两周内考试</span></div>
-                <div class="event-title">${escapeHtml(exam.title)}</div>
-                <div class="event-location">${escapeHtml(exam.location || '')}</div>
-                <div class="event-time-label">${escapeHtml(exam.time)}</div>
-                ${exam.seat ? `<div class="event-seat">座位号： ${escapeHtml(exam.seat)}</div>` : ''}
-            </div>
-        `).join('');
-    }
     contentDiv.innerHTML = html;
 
     // 正在进行中的课程倒计时（按真实截止时间校准，避免后台休眠漂移）
@@ -308,6 +318,111 @@ export function displayUrgentEvent(eventData) {
     }
 }
 
+export function applyMemberPreviewUi(memberData) {
+    const isGuest = Boolean(state.isGuestMode || !state.currentUsername);
+    const active = Boolean(!isGuest && memberData?.is_member);
+    const expired = Boolean(!isGuest && !active && memberData?.is_expired && memberData?.expire_time);
+    const typeMap = { basic: '初级会员', advanced: '高级会员' };
+    const typeName = typeMap[memberData?.member_type] || '会员';
+    const expireDate = memberData?.expire_time ? String(memberData.expire_time).slice(0, 10) : '';
+
+    const banner = document.getElementById('home-member-banner');
+    const title = document.getElementById('home-member-title');
+    const desc = document.getElementById('home-member-desc');
+    const cta = document.getElementById('home-member-cta');
+    const proGroup = document.querySelector('.home-pro-group');
+    const morePage = document.getElementById('page-more');
+
+    if (banner) banner.classList.toggle('is-active-member', active);
+    if (proGroup) proGroup.classList.toggle('is-member-unlocked', active);
+    if (morePage) morePage.classList.toggle('is-member-unlocked', active);
+
+    document.querySelectorAll('.home-feature-badge').forEach(badge => {
+        badge.textContent = active ? '已解锁' : '会员';
+    });
+
+    if (title && desc && cta) {
+        if (active) {
+            title.textContent = expireDate ? `${typeName}生效中 · 有效期至 ${expireDate}` : `${typeName}生效中`;
+            desc.textContent = '会员功能已解锁，邀请同学可享返佣';
+            cta.textContent = '续费 / 返佣';
+        } else if (expired) {
+            title.textContent = `会员已于 ${expireDate} 到期`;
+            desc.textContent = '续费后可继续使用会员功能';
+            cta.textContent = '立即续费';
+        } else {
+            title.textContent = '初级会员 3 元 / 半年，解锁以上实用功能';
+            desc.textContent = '开通即用、续费顺延，邀请同学还可赚返佣';
+            cta.textContent = '开通会员';
+        }
+        cta.classList.toggle('btn-primary', !active);
+        cta.classList.toggle('btn-secondary', active);
+    }
+
+    const moreMember = document.getElementById('more-account-member');
+    const stripTitle = document.getElementById('more-member-strip-title');
+    const stripDesc = document.getElementById('more-member-strip-desc');
+    if (moreMember) {
+        moreMember.className = 'more-account-member';
+        if (active) {
+            moreMember.hidden = false;
+            moreMember.classList.add('is-active');
+            moreMember.textContent = expireDate ? `${typeName} · 至 ${expireDate}` : typeName;
+        } else if (expired) {
+            moreMember.hidden = false;
+            moreMember.classList.add('is-expired');
+            moreMember.textContent = '会员已到期';
+        } else if (!isGuest) {
+            moreMember.hidden = false;
+            moreMember.textContent = '普通用户';
+        } else {
+            moreMember.hidden = true;
+            moreMember.textContent = '';
+        }
+    }
+    if (stripTitle && stripDesc) {
+        stripDesc.dataset.defaultCopy ??= stripDesc.textContent;
+        if (active) {
+            stripTitle.textContent = '会员与邀请返佣';
+            stripDesc.textContent = '续费顺延有效期，邀请同学享返现';
+        } else {
+            stripTitle.textContent = expired ? '续费会员 · 3 元 / 半年' : '开通会员 · 3 元 / 半年';
+            stripDesc.textContent = stripDesc.dataset.defaultCopy;
+        }
+    }
+}
+
+export async function loadHomeMemberPreview() {
+    const operation = memberPreviewResources.activate();
+    const username = state.isGuestMode ? null : state.currentUsername;
+    if (memberPreviewUsername !== username) {
+        memberPreviewUsername = username;
+        state.currentMemberStatus = null;
+        applyMemberPreviewUi(null);
+    }
+    if (!username) return;
+
+    // Binding updates the account and cache generation in the same turn.
+    await Promise.resolve();
+    if (!operation.isActive()) return;
+    const generation = state.academicCacheGeneration;
+    try {
+        const response = await operation.fetch('/api/member/status', {
+            headers: { 'X-Device-ID': getDeviceId() },
+        });
+        if (!response.ok) return;
+        const payload = await response.json();
+        if (generation !== state.academicCacheGeneration || state.isGuestMode || username !== state.currentUsername) return;
+        if (payload?.success && payload.data) {
+            state.currentMemberStatus = payload.data;
+            applyMemberPreviewUi(payload.data);
+        }
+    } catch {
+        // 会员预览暂不可用时保留当前显示。
+    }
+}
+
 export function refreshUrgentEvent() {
+    loadHomeMemberPreview();
     loadUrgentEvent();
 }

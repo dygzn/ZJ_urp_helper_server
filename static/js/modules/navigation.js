@@ -48,6 +48,18 @@ export function initMobileWorkspaceLayout() {
         if (rebindBtn) {
             rebindBtn.textContent = loggedIn ? '换绑账号' : '登录账号';
         }
+        const moreRebindBtn = document.getElementById('more-account-rebind');
+        if (moreRebindBtn) {
+            moreRebindBtn.textContent = loggedIn ? '换绑' : '登录';
+            moreRebindBtn.setAttribute('aria-label', loggedIn ? '换绑教务账号' : '登录教务账号');
+        }
+        if (!loggedIn) {
+            const moreMember = document.getElementById('more-account-member');
+            if (moreMember) {
+                moreMember.hidden = true;
+                moreMember.textContent = '';
+            }
+        }
     };
     syncAccount();
     resources.addCleanup(store.subscribe((value, key) => {
@@ -61,9 +73,11 @@ export function createDesktopWorkspaceLayout(scope = resources) {
     const nav = sidebar?.querySelector('.sidebar-nav');
     const host = document.getElementById('desktop-navigation');
     const navMore = document.getElementById('desktop-nav-more');
+    const memberSlot = document.getElementById('desktop-member-slot');
     const actions = document.querySelector('.schedule-data-actions');
     const more = document.getElementById('schedule-more');
     if (!nav || !host || !navMore || !actions || !more) return () => {};
+    const navNodes = Array.from(nav.children);
     const links = Array.from(nav.querySelectorAll('.nav-item'));
     const buttons = Array.from(actions.querySelectorAll(':scope > button'));
     const menus = [navMore, more];
@@ -90,13 +104,18 @@ export function createDesktopWorkspaceLayout(scope = resources) {
         if (desktop) {
             host.append(nav);
             const menuItems = navMore.querySelector('.desktop-menu-items');
-            links.slice(5).forEach(link => {
-                if (link.dataset?.page === 'chat') menuItems.prepend(link);
-                else menuItems.append(link);
+            links.forEach(link => {
+                const slot = link.dataset?.desktopSlot || 'primary';
+                if (slot === 'more') {
+                    if (link.dataset?.page === 'chat') menuItems.prepend(link);
+                    else menuItems.append(link);
+                } else if (slot === 'member' && memberSlot) {
+                    memberSlot.append(link);
+                }
             });
             buttons.forEach(button => more.querySelector('.desktop-menu-items').append(button));
         } else {
-            links.forEach(link => nav.append(link));
+            navNodes.forEach(node => nav.append(node));
             sidebar.insertBefore(nav, sidebar.querySelector('.sidebar-footer'));
             buttons.forEach(button => actions.insertBefore(button, more));
         }

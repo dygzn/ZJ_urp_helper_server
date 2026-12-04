@@ -112,7 +112,7 @@ export function switchPage(pageName, params = {}) {
 
     const desktopMore = document.getElementById('desktop-nav-more');
     if (desktopMore) {
-        const isDesktopMorePage = ['course-selection', 'chat', 'service-status', 'feedback', 'member'].includes(selectedNavPage);
+        const isDesktopMorePage = ['chat', 'feedback'].includes(selectedNavPage);
         toggleUiClass(desktopMore, 'has-active-child', isDesktopMorePage);
     }
 
