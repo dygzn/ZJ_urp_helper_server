@@ -280,7 +280,7 @@ scroll-behavior: auto;
         letter-spacing: 0;
     }
 
-    :where(html:is([data-ui-template="paper"], [data-ui-template="garden"], [data-ui-template="clay"])) :is(.event-card, .home-feature-card, .home-member-banner, .more-account-card, .member-plan-card, .campaign-card) {
+    :where(html:is([data-ui-template="paper"], [data-ui-template="garden"], [data-ui-template="clay"])) :is(.event-card, .home-agenda, .home-exams .home-agenda-list, .home-feature-card, .home-member-banner, .more-account-card, .member-plan-card, .campaign-card) {
         box-shadow: var(--natural-panel-shadow);
     }
 

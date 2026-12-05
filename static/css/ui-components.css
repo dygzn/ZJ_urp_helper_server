@@ -4804,7 +4804,7 @@ width: 67vw;
 
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.header, .sidebar, .desktop-menu-items, .mobile-bottom-nav, .evaluation-container, .feedback-container, .member-container, .lab-card, .service-intro-card, .service-status-card, .service-offer-card, .service-process-step, .page-access-gate, .feedback-new-box, .member-plan-card, .feedback-item, .exam-card, .announcement-card, .service-contact-popover, .header-ad-detail, .header-ad-card, .gpa-info-card, .gpa-detail-card, .more-account-card),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-member) :is(.member-container, .member-plan-card, .member-status-panel, .active-pay-links, .member-orders-content, .invitation-card),
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) :is(.event-card, .home-agenda-list, .home-state, .home-feature-card, .home-member-banner, .home-free-btn),
+:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) :is(.event-card, .home-agenda-list, .home-state, .home-feature-card, .home-member-banner),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.grades-kpi-strip, .grades-table-panel, .grades-query-toolbar .grades-query-menu),
 :where(html[data-ui-template="glass"]) :where(body.urp-admin) :is(.admin-header, .tabs, .config-section, .ud-section, .ud-cards, .member-table-wrap, .request-card, .announcement-card, .wechat-binding-card, .commission-summary-card, .member-form-card, .ad-editor-fields, .ad-editor aside, .login-box),
 :where(html[data-ui-template="glass"]) :where(body.urp-admin) :is(:where(#users-list), :where(#ad-stats), :where(#announcements-list), :where(#feedback-list), :where(#withdrawals-list), :where(#commission-stats)) > :is(.loading, .empty-state),
@@ -4853,16 +4853,19 @@ padding-top: 30px;
 }
 
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) .event-card {
-padding: 24px;
+padding: 20px;
+    border-inline-start: 4px solid color-mix(in srgb, var(--ui-accent) 55%, var(--glass-edge));
 }
 
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) .event-card-current {
 background: var(--glass-light), var(--glass-current-fill);
     border-color: var(--glass-edge);
+    border-inline-start: 4px solid var(--ui-accent);
 }
 
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) .event-card-exam {
 border-color: rgb(175 57 76 / 44%);
+    border-inline-start: 4px solid var(--ui-exam-ink);
 }
 
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) .home-feature-card {
@@ -4934,8 +4937,8 @@ background: var(--glass-inset-fill);
     backdrop-filter: none;
 }
 
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.btn-secondary, .appearance-trigger, .appearance-close, .refresh-btn, .home-agenda-link, .in-page-back, .schedule-actions-close, .desktop-menu summary, .desktop-account, .announcement-trigger, .menu-btn, .rebind-btn, .grade-filter-tag, .grade-filter-select, .grades-more-queries > summary),
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) :is(.refresh-btn, .home-agenda-link),
+:where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.btn-secondary, .appearance-trigger, .appearance-close, .refresh-btn, .home-overview-btn, .home-agenda-link, .in-page-back, .schedule-actions-close, .desktop-menu summary, .desktop-account, .announcement-trigger, .menu-btn, .rebind-btn, .grade-filter-tag, .grade-filter-select, .grades-more-queries > summary),
+:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) :is(.refresh-btn, .home-overview-btn, .home-agenda-link),
 :where(html[data-ui-template="glass"]) :where(body.urp-admin) :is(.btn-secondary, .appearance-trigger, .appearance-close, .logout-btn, .icon-btn, .admin-service-status-preset),
 :where(html[data-ui-template="glass"]) :where(body.campaign-body) .campaign-nav a {
 border: 1px solid var(--glass-edge);
@@ -4962,8 +4965,8 @@ background-color: var(--ui-primary-hover-fill);
     background-image: var(--ui-primary-hover-image);
 }
 
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.btn-secondary, .appearance-trigger, .refresh-btn, .home-agenda-link, .home-group-link):hover:not(:disabled),
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) :is(.home-feature-card, .home-free-btn):where(:hover),
+:where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.btn-secondary, .appearance-trigger, .refresh-btn, .home-overview-btn, .home-agenda-link, .home-group-link):hover:not(:disabled),
+:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) .home-feature-card:where(:hover),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) .home-member-banner:where(:has(.home-member-cta:hover)),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) .more-account-card:where(:has(:is(.more-member-strip, .more-account-action):hover)),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) .grades-card-grid .grade-action-btn:hover,
@@ -5491,7 +5494,7 @@ display: none;
 }
 
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.header, .sidebar, .mobile-bottom-nav, .desktop-menu-items, .modal-content, .announcement-dialog-card),
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) :is(.event-card, .event-card-current, .home-agenda-list, .home-feature-card, .home-member-banner, .home-free-btn),
+:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) :is(.event-card, .event-card-current, .home-agenda-list, .home-feature-card, .home-member-banner),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) .more-account-card,
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-schedule) :is(.schedule-container, .course-card),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#course-detail-modal) .modal-content,

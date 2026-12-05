@@ -5,7 +5,7 @@
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
     const reducedTransparency = window.matchMedia('(prefers-reduced-transparency: reduce)');
     const hover = window.matchMedia('(hover: hover) and (pointer: fine)');
-    const surfaces = '.event-card, .home-shortcuts button, .home-secondary-shortcuts button, .grade-action-btn, .appearance-trigger, .btn-secondary, .config-section, .campaign-card';
+    const surfaces = '.event-card, .home-feature-card, .home-member-banner, .grade-action-btn, .appearance-trigger, .btn-secondary, .config-section, .campaign-card';
     let current = null;
     let frame = null;
     let pointer = null;

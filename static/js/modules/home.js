@@ -64,6 +64,69 @@ export function formatHomeCourseClock(course,includeStartDate=true) {
     return `${includeStartDate?date(start)+' ':''}${start.slice(11)} 至 ${date(end)} ${end.slice(11)}`;
 }
 
+function getBeijingDiffDays(datePart, todayStr = getCalendarChinaToday()) {
+    if (!datePart || !/^\d{4}-\d{2}-\d{2}$/.test(datePart) || !todayStr) return null;
+    const eventDate = new Date(`${datePart}T00:00:00Z`);
+    const todayDate = new Date(`${todayStr}T00:00:00Z`);
+    if (Number.isNaN(eventDate.getTime()) || Number.isNaN(todayDate.getTime())) return null;
+    return Math.round((eventDate - todayDate) / 86400000);
+}
+
+function formatRelativeDayBadge(diffDays) {
+    if (!Number.isInteger(diffDays) || diffDays < 0) return '';
+    if (diffDays === 0) return '今天';
+    if (diffDays === 1) return '明天';
+    if (diffDays === 2) return '后天';
+    return `${diffDays}天后`;
+}
+
+export function renderHomeOverviewSummary(eventData = null, mode = 'ready') {
+    const container = document.getElementById('home-overview-summary');
+    if (!container) return;
+
+    if (mode === 'guest') {
+        container.innerHTML = '<span class="overview-pill">登录后同步今日课表与考试提醒</span>';
+        return;
+    }
+    if (mode === 'loading') {
+        container.innerHTML = '<span class="overview-pill">正在读取课务安排…</span>';
+        return;
+    }
+    if (mode === 'error') {
+        container.innerHTML = '<span class="overview-pill is-warning">安排暂时未能读取</span>';
+        return;
+    }
+    if (mode === 'empty') {
+        container.innerHTML = '<span class="overview-pill">近期暂无课程或考试安排</span>';
+        return;
+    }
+
+    const pills = [];
+    if (eventData?.current) {
+        pills.push('<span class="overview-pill is-live">正在上课</span>');
+    }
+    const courses = Array.isArray(eventData?.upcoming) ? eventData.upcoming : [];
+    const label = eventData?.upcoming_label || '今日安排';
+    if (courses.length > 0) {
+        pills.push(label.includes('今日')
+            ? `<span class="overview-pill">今日剩余 ${courses.length} 节课</span>`
+            : `<span class="overview-pill">${escapeHtml(label)} ${courses.length} 节课</span>`);
+    } else if (!eventData?.current) {
+        pills.push('<span class="overview-pill">今日暂无剩余课程</span>');
+    }
+
+    const rawExams = Array.isArray(eventData?.upcoming_exams) ? eventData.upcoming_exams : [];
+    const nextExam = eventData?.next?.type === 'exam' ? eventData.next : null;
+    const hasNextInList = nextExam && rawExams.some(exam =>
+        exam.time === nextExam.time && exam.title === nextExam.title && exam.location === nextExam.location);
+    const examCount = rawExams.length + (nextExam && !hasNextInList ? 1 : 0);
+    if (examCount > 0) {
+        pills.push(`<button type="button" class="overview-pill is-exam" onclick="openHomeShortcut('exams')">近期 ${examCount} 场考试 ›</button>`);
+    }
+
+    container.innerHTML = pills.length ? pills.join('') : '<span class="overview-pill">近期暂无课程或考试安排</span>';
+}
+
 export function renderHomeAgenda(eventData) {
     const content = document.getElementById('home-agenda-content');
     const title = document.getElementById('home-agenda-title');
@@ -73,10 +136,10 @@ export function renderHomeAgenda(eventData) {
     content.innerHTML = courses.length
         ? '<ol class="home-agenda-list">' + courses.map(course => `<li class="home-agenda-item${course.status === 'current' ? ' is-current' : ''}">
             <time>${escapeHtml(formatHomeCourseClock(course) || '时间待定')}</time>
-            <div><strong>${escapeHtml(course.title || '课程')}</strong><span>${escapeHtml(course.location || '上课地点待确认')}</span></div>
+            <div><strong>${escapeHtml(course.title || '课程')}</strong><span class="home-agenda-location">${escapeHtml(course.location || '上课地点待确认')}</span></div>
             <span class="home-agenda-status">${course.status === 'current' ? '进行中' : '待上课'}</span>
         </li>`).join('') + '</ol>'
-        : '<div class="home-agenda-empty"><p>暂无后续课程。考试时间和考场可从「查考试」查看。</p></div>';
+        : '<div class="home-agenda-empty"><p>暂无后续课程。考试时间和考场可从「考试安排」查看。</p></div>';
 }
 
 function renderHomeExams({ next, upcoming_exams } = {}) {
@@ -85,6 +148,7 @@ function renderHomeExams({ next, upcoming_exams } = {}) {
     if (!section || !list) return;
 
     // The nearest exam already has its own reminder above the list.
+    const todayStr = getCalendarChinaToday();
     const exams = Array.isArray(upcoming_exams) ? upcoming_exams.filter(exam => !(next?.type === 'exam'
         && exam.time === next.time && exam.title === next.title && exam.location === next.location)) : [];
     section.hidden = exams.length === 0;
@@ -92,10 +156,12 @@ function renderHomeExams({ next, upcoming_exams } = {}) {
         const time = exam.time || '';
         const date = time.slice(0, 10);
         const clock = time.slice(11);
-        const place = [exam.location, exam.seat ? `座位号 ${exam.seat}` : ''].filter(Boolean).join(' · ');
+        const dayBadge = formatRelativeDayBadge(getBeijingDiffDays(date, todayStr));
+        const seatHtml = exam.seat ? `<span class="home-exam-seat">座位号 ${escapeHtml(exam.seat)}</span>` : '';
         return `<li class="home-agenda-item home-exam-item">
-            <time>${escapeHtml(date)}${clock ? `<br>${escapeHtml(clock)}` : ''}</time>
-            <div><strong>${escapeHtml(exam.title)}</strong>${place ? `<span>${escapeHtml(place)}</span>` : ''}</div>
+            <time>${escapeHtml(date)}${clock ? `<br>${escapeHtml(clock)}` : ''}${dayBadge ? `<span class="home-exam-days">${escapeHtml(dayBadge)}</span>` : ''}</time>
+            <div><strong>${escapeHtml(exam.title)}</strong>${exam.location ? `<span class="home-agenda-location">${escapeHtml(exam.location)}</span>` : ''}</div>
+            ${seatHtml}
         </li>`;
     }).join('');
 }
@@ -113,11 +179,13 @@ export async function loadUrgentEvent() {
     state.countdownTimer = state.nextCountdownTimer = null;
 
     if (state.isGuestMode) {
+        renderHomeOverviewSummary(null, 'guest');
         contentDiv.innerHTML = renderHomeState('guest');
         if (agenda) agenda.innerHTML = '<div class="home-agenda-empty"><p>登录后，这里会展示当天剩余课程或下一个有课日的课程。</p></div>';
         return;
     }
 
+    renderHomeOverviewSummary(null, 'loading');
     contentDiv.innerHTML = '<div class="home-events-loading" role="status" aria-label="正在读取课程和考试安排"><span></span><span></span><p>正在读取安排…</p></div>';
     if (agenda) agenda.innerHTML = '<div class="loading">正在读取课程安排…</div>';
 
@@ -147,9 +215,11 @@ export async function loadUrgentEvent() {
             }
         } else if (data.success) {
             updateScheduleTimeline(data.is_freshman);
+            renderHomeOverviewSummary(null, 'empty');
             contentDiv.innerHTML = renderHomeState('empty');
             renderHomeAgenda({});
         } else {
+            renderHomeOverviewSummary(null, 'error');
             contentDiv.innerHTML = renderHomeState('error', data.message || '查询失败，请重试。');
             if (agenda) agenda.innerHTML = '<div class="home-agenda-empty"><p class="home-query-error">课程安排未能读取。</p><button class="btn-secondary" type="button" onclick="refreshUrgentEvent()" style="margin-top:10px;">重试</button></div>';
         }
@@ -157,6 +227,7 @@ export async function loadUrgentEvent() {
         if (error?.name === 'AbortError') return;
         if (generation !== state.academicCacheGeneration || state.isGuestMode) return;
         console.error('加载紧急事件失败:', error);
+        renderHomeOverviewSummary(null, 'error');
         contentDiv.innerHTML = renderHomeState('error', '加载失败，请检查网络后重试。');
         if (agenda) agenda.innerHTML = '<div class="home-agenda-empty"><p class="home-query-error">课程安排未能读取，请检查网络后重试。</p><button class="btn-secondary" type="button" onclick="refreshUrgentEvent()" style="margin-top:10px;">重试</button></div>';
     }
@@ -176,6 +247,8 @@ export function displayUrgentEvent(eventData) {
     renderHomeDate(eventData);
     renderHomeAgenda(eventData);
     renderHomeExams(eventData);
+    const hasAnyOverview = Boolean(eventData?.current || eventData?.next || eventData?.upcoming?.length || eventData?.upcoming_exams?.length);
+    renderHomeOverviewSummary(eventData, hasAnyOverview ? 'ready' : 'empty');
 
     if (state.countdownTimer) {
         resources.clearInterval(state.countdownTimer);
@@ -207,18 +280,17 @@ export function displayUrgentEvent(eventData) {
         if (!datePart) return timeStr;
         const startTime = getStartTime(timeStr);
         const eventDate = new Date(datePart + 'T00:00:00Z');
-        const todayDate = new Date(todayStr + 'T00:00:00Z');
-        const diffDays = Math.round((eventDate - todayDate) / 86400000);
+        const diffDays = getBeijingDiffDays(datePart, todayStr);
         const dayNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
         const dayName = dayNames[eventDate.getUTCDay()];
 
         if (diffDays === 0) return `今天 ${startTime}`;
         if (diffDays === 1) return `明天 ${startTime}`;
         if (diffDays === 2) return `后天 ${startTime}`;
-        if (diffDays <= 6) return `${dayName} ${startTime}`;
-        if (diffDays <= 13) return `下周${dayName.slice(1)} ${startTime}`;
-        const m = eventDate.getMonth() + 1;
-        const d = eventDate.getDate();
+        if (diffDays != null && diffDays <= 6) return `${dayName} ${startTime}`;
+        if (diffDays != null && diffDays <= 13) return `下周${dayName.slice(1)} ${startTime}`;
+        const m = eventDate.getUTCMonth() + 1;
+        const d = eventDate.getUTCDate();
         return `${m}月${d}日 ${startTime}`;
     }
 
@@ -234,12 +306,18 @@ export function displayUrgentEvent(eventData) {
     if (current) {
         html += `
             <div class="event-card event-card-current">
-                <div class="event-type"><span class="home-event-icon">${homeIcon('calendar')}</span><span>正在上课</span></div>
-                <div class="event-title">${escapeHtml(current.title)}</div>
-                <div class="event-location">${escapeHtml(current.location)}</div>
-                <div class="event-time">${escapeHtml(formatHomeCourseClock(current))}</div>
-                <div class="countdown" id="current-remaining">${current.remaining}分钟</div>
-                <div class="countdown-label">后下课</div>
+                <div class="event-main">
+                    <div class="event-type"><span class="event-badge is-live"><span class="event-live-dot" aria-hidden="true"></span>正在上课</span></div>
+                    <div class="event-title">${escapeHtml(current.title)}</div>
+                    <div class="event-facts">
+                        <span class="event-location">${homeIcon('pin')}<span>${escapeHtml(current.location || '地点待确认')}</span></span>
+                        <span class="event-time">${homeIcon('clock')}<span>${escapeHtml(formatHomeCourseClock(current))}</span></span>
+                    </div>
+                </div>
+                <div class="event-countdown-box is-live">
+                    <div class="countdown" id="current-remaining">${current.remaining}分钟</div>
+                    <div class="countdown-label">后下课</div>
+                </div>
             </div>
         `;
     }
@@ -248,20 +326,35 @@ export function displayUrgentEvent(eventData) {
     if (next) {
         const isExam = next.type === 'exam';
         const typeText = isExam ? '下一场考试' : '下一节课';
-        const seatHtml = next.seat ? `<div class="event-seat">座位号： ${escapeHtml(next.seat)}</div>` : '';
+        const seatHtml = next.seat ? `<span class="event-seat">座位号 ${escapeHtml(next.seat)}</span>` : '';
         const timeLabel = getTimeLabel(next.time);
-        const nextCountdownHtml = (nextIsToday && next.countdown != null)
-            ? `<div class="countdown${next.countdown <= 10 ? ' countdown-urgent' : ''}" id="next-remaining">${formatMinutes(next.countdown)}</div><div class="countdown-label">${next.type === 'exam' ? '后考试' : '后上课'}</div>`
-            : '';
+        const dayBadge = formatRelativeDayBadge(getBeijingDiffDays(nextDateStr, todayStr));
+        let countdownBoxHtml = '';
+        if (nextIsToday && next.countdown != null) {
+            const urgent = next.countdown <= 10;
+            countdownBoxHtml = `<div class="event-countdown-box${isExam ? ' is-exam' : ''}${urgent ? ' is-urgent' : ''}">
+                <div class="countdown${urgent ? ' countdown-urgent' : ''}" id="next-remaining">${formatMinutes(next.countdown)}</div>
+                <div class="countdown-label">${isExam ? '后考试' : '后上课'}</div>
+            </div>`;
+        } else if (dayBadge) {
+            countdownBoxHtml = `<div class="event-countdown-box is-future${isExam ? ' is-exam' : ''}">
+                <div class="countdown">${escapeHtml(dayBadge)}</div>
+                <div class="countdown-label">${isExam ? '考试' : '上课'}</div>
+            </div>`;
+        }
 
         html += `
-            <div class="event-card${current ? ' event-card-next' : ' event-card-upcoming'}${next.type === 'exam' ? ' event-card-exam' : ''}">
-                <div class="event-type"><span class="home-event-icon">${homeIcon(next.type === 'exam' ? 'exam' : 'calendar')}</span><span>${typeText}</span></div>
-                <div class="event-title">${escapeHtml(next.title)}</div>
-                <div class="event-location">${escapeHtml(next.location)}</div>
-                <div class="event-time-label">${escapeHtml(timeLabel)}</div>
-                ${seatHtml}
-                ${nextCountdownHtml}
+            <div class="event-card${current ? ' event-card-next' : ' event-card-upcoming'}${isExam ? ' event-card-exam' : ''}">
+                <div class="event-main">
+                    <div class="event-type"><span class="event-badge${isExam ? ' is-exam' : ''}">${homeIcon(isExam ? 'exam' : 'calendar')}<span>${typeText}</span></span></div>
+                    <div class="event-title">${escapeHtml(next.title)}</div>
+                    <div class="event-facts">
+                        <span class="event-location">${homeIcon('pin')}<span>${escapeHtml(next.location || '地点待确认')}</span></span>
+                        ${seatHtml}
+                        <span class="event-time-label">${homeIcon('clock')}<span>${escapeHtml(timeLabel)}</span></span>
+                    </div>
+                </div>
+                ${countdownBoxHtml}
             </div>
         `;
     } else if (!current) {
@@ -307,6 +400,7 @@ export function displayUrgentEvent(eventData) {
             el.textContent = formatMinutes(left);
             if (left <= 10) {
                 el.classList.add('countdown-urgent');
+                el.closest('.event-countdown-box')?.classList.add('is-urgent');
             }
         };
         state.nextCountdownTimer = resources.setInterval(syncNextRemaining, 30000);

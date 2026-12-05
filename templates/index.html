@@ -214,16 +214,40 @@
                     <symbol id="home-icon-course-selection" viewBox="0 0 24 24"><path d="M12 21V7" />
   <path d="m16 12 2 2 4-4" />
   <path d="M22 6V4a1 1 0 0 0-1-1h-5a4 4 0 0 0-4 4 4 4 0 0 0-4-4H3a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h6a3 3 0 0 1 3 3 3 3 0 0 1 3-3h6a1 1 0 0 0 1-1v-1.3" /></symbol>
+                    <symbol id="home-icon-pin" viewBox="0 0 24 24"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0" />
+  <circle cx="12" cy="10" r="3" /></symbol>
+                    <symbol id="home-icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" />
+  <polyline points="12 6 12 12 16 14" /></symbol>
                 </defs></svg>
                 <div class="home-heading"><h2 id="home-page-heading">课务概览</h2><time id="home-today-date"></time></div>
-                <section class="urgent-card" aria-labelledby="home-next-title">
-                    <div class="urgent-header"><h2 id="home-next-title">接下来</h2><button class="refresh-btn" type="button" onclick="refreshUrgentEvent()" aria-label="刷新课程和考试安排"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+                <div class="home-overview-bar">
+                    <div id="home-overview-summary" class="home-overview-pills" aria-live="polite">
+                        <span class="overview-pill">正在读取课务安排…</span>
+                    </div>
+                    <div class="home-overview-actions">
+                        <button class="home-overview-btn" type="button" onclick="openHomeShortcut('schedule')">完整课表</button>
+                        <button class="home-overview-btn" type="button" onclick="openHomeShortcut('exams')">考试安排</button>
+                        <button class="refresh-btn" type="button" onclick="refreshUrgentEvent()" aria-label="刷新课程和考试安排"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
   <path d="M21 3v5h-5" />
   <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-  <path d="M8 16H3v5" /></svg><span>刷新</span></button></div>
-                    <div id="urgent-content" class="urgent-content"><div class="loading">正在读取课程和考试安排…</div></div>
-                </section>
+  <path d="M8 16H3v5" /></svg><span>刷新</span></button>
+                    </div>
+                </div>
                 <div class="home-columns">
+                    <div class="home-overview-stage">
+                        <section class="urgent-card" aria-labelledby="home-next-title">
+                            <div class="urgent-header"><h2 id="home-next-title">接下来</h2></div>
+                            <div id="urgent-content" class="urgent-content"><div class="loading">正在读取课程和考试安排…</div></div>
+                        </section>
+                        <section class="home-exams" id="home-exams" aria-labelledby="home-exams-title" hidden>
+                            <div class="home-exams-heading"><h2 id="home-exams-title">两周内考试</h2><button class="home-agenda-link" type="button" onclick="openHomeShortcut('exams')">全部考试 <span aria-hidden="true">→</span></button></div>
+                            <ol class="home-agenda-list" id="home-exams-list"></ol>
+                        </section>
+                        <section class="home-agenda" aria-labelledby="home-agenda-title">
+                            <div class="home-agenda-heading"><h2 id="home-agenda-title">今日安排</h2><button class="home-agenda-link" type="button" onclick="openHomeShortcut('schedule')">完整课表 <span aria-hidden="true">→</span></button></div>
+                            <div id="home-agenda-content"><div class="loading">正在读取课程安排…</div></div>
+                        </section>
+                    </div>
                     <div class="home-tools">
                         <section class="home-tool-group home-pro-group" aria-labelledby="home-pro-title">
                             <div class="home-group-head">
@@ -264,29 +288,6 @@
                             <button id="home-member-cta" class="btn-primary home-member-cta" type="button" onclick="openHomeShortcut('member')">开通会员</button>
                         </section>
                         {% endif %}
-                        <section class="home-tool-group home-free-group" aria-labelledby="home-free-title">
-                            <h2 id="home-free-title">日常免费查询</h2>
-                            <div class="home-free-bar">
-                                <button type="button" class="home-free-btn" onclick="openHomeShortcut('schedule')">
-                                    <span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-calendar"/></svg></span>
-                                    <span><strong>看课表</strong><small>完整周课表</small></span>
-                                </button>
-                                <button type="button" class="home-free-btn" onclick="openHomeShortcut('exams')">
-                                    <span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-exam"/></svg></span>
-                                    <span><strong>查考试</strong><small>考场与座位</small></span>
-                                </button>
-                            </div>
-                        </section>
-                    </div>
-                    <div class="home-calendar">
-                        <section class="home-agenda" aria-labelledby="home-agenda-title">
-                            <div class="home-agenda-heading"><h2 id="home-agenda-title">今日安排</h2><button class="home-agenda-link" type="button" onclick="openHomeShortcut('schedule')">完整课表 <span aria-hidden="true">→</span></button></div>
-                            <div id="home-agenda-content"><div class="loading">正在读取课程安排…</div></div>
-                        </section>
-                        <section class="home-exams" id="home-exams" aria-labelledby="home-exams-title" hidden>
-                            <h2 id="home-exams-title">两周内考试</h2>
-                            <ol class="home-agenda-list" id="home-exams-list"></ol>
-                        </section>
                     </div>
                 </div>
                 {% if chat_enabled | default(false) %}
