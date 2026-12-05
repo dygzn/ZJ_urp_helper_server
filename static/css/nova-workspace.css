@@ -133,86 +133,12 @@
 :where(body.urp-app) :where(#page-home) .home-heading { gap: var(--ui-space-2) var(--ui-space-4); padding-bottom: var(--ui-space-2); border-bottom: 1px solid var(--ui-line); }
 :where(body.urp-app) :where(#page-home) .home-heading h2 { grid-column: 1; grid-row: 1; margin: 0; font-size: 22px; font-weight: 650; line-height: 1.4; }
 :where(body.urp-app) :where(#page-home) .home-heading time { min-width: 0; white-space: normal; text-align: right; font-variant-numeric: tabular-nums; }
-:where(body.urp-app) :where(#page-home) :is(.urgent-header h2, .home-agenda-heading h2, .home-exams-heading h2, .home-tool-group h2) { margin: 0; font-size: 16px; font-weight: 650; }
+:where(body.urp-app) :where(#page-home) :is(.urgent-header h2, .home-exams-heading h2, .home-tool-group h2) { margin: 0; font-size: 16px; font-weight: 650; }
 :where(body.urp-app) :where(#page-home) :is(.home-columns, .home-overview-stage, .home-tools) {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     align-content: start;
     gap: var(--ui-space-5);
-}
-:where(body.urp-app) :where(#page-home) .home-overview-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px 14px;
-}
-:where(body.urp-app) :where(#page-home) .home-overview-pills {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-}
-:where(body.urp-app) :where(#page-home) .overview-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 32px;
-    padding: 5px 12px;
-    border: 1px solid var(--ui-line);
-    border-radius: 999px;
-    background: var(--ui-surface);
-    color: var(--ui-muted);
-    font: 550 12px/1.4 var(--ui-font);
-    white-space: nowrap;
-}
-:where(body.urp-app) :where(#page-home) .overview-pill.is-live {
-    border-color: color-mix(in srgb, var(--ui-accent) 32%, var(--ui-line));
-    background: var(--ui-accent-soft);
-    color: var(--ui-accent);
-    font-weight: 650;
-}
-:where(body.urp-app) :where(#page-home) .overview-pill.is-warning {
-    border-color: var(--ui-danger-line);
-    background: var(--ui-danger-soft);
-    color: var(--ui-danger);
-}
-:where(body.urp-app) :where(#page-home) button.overview-pill.is-exam {
-    min-height: 44px;
-    padding: 8px 14px;
-    border-color: var(--ui-danger-line);
-    background: var(--ui-exam-surface);
-    color: var(--ui-exam-ink);
-    font-weight: 650;
-    cursor: pointer;
-    transition: background-color var(--ui-duration), border-color var(--ui-duration);
-}
-:where(body.urp-app) :where(#page-home) button.overview-pill.is-exam:hover {
-    border-color: var(--ui-exam-ink);
-}
-:where(body.urp-app) :where(#page-home) .home-overview-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-}
-:where(body.urp-app) :where(#page-home) .home-overview-btn {
-    min-height: var(--ui-control-height);
-    padding: 10px 14px;
-    border: 1px solid var(--ui-line);
-    border-radius: var(--ui-radius-sm);
-    background: var(--ui-surface);
-    color: var(--ui-ink);
-    font: 550 13px/1.4 var(--ui-font);
-    cursor: pointer;
-    white-space: nowrap;
-    box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
-    transition: background-color var(--ui-duration), border-color var(--ui-duration);
-}
-:where(body.urp-app) :where(#page-home) .home-overview-btn:hover {
-    background: var(--ui-surface-soft);
-    border-color: var(--ui-control-hover-line);
 }
 :where(body.urp-app) :where(#page-home) :is(.home-tool-group, .home-exams) > h2 { margin-bottom: var(--ui-space-2); }
 :where(body.urp-app) :where(#page-home) .home-group-head {
@@ -474,31 +400,10 @@
 }
 :where(body.urp-app) :where(#page-home) .event-countdown-box.is-urgent .countdown { color: var(--ui-danger); }
 :where(body.urp-app) :where(#page-home) :is(.refresh-btn, .home-agenda-link) { border-color: var(--ui-line); color: var(--ui-muted); box-shadow: none; }
-:where(body.urp-app) :where(#page-home) .home-agenda { padding: 18px 20px; }
-:where(body.urp-app) :where(#page-home) .home-agenda-heading { margin-bottom: 10px; min-height: 44px; }
 :where(body.urp-app) :where(#page-home) .home-agenda-list { padding-inline: 16px; }
 :where(body.urp-app) :where(#page-home) .home-agenda-item { min-height: 68px; padding: 12px 0; gap: 12px; }
 :where(body.urp-app) :where(#page-home) .home-agenda-item time { font-size: 12px; font-variant-numeric: tabular-nums; }
 :where(body.urp-app) :where(#page-home) .home-agenda-location { font-size: 13px; color: var(--ui-muted); }
-:where(body.urp-app) :where(#page-home) .home-agenda-item.is-current {
-    padding-inline: 12px;
-    margin-inline: -12px;
-    border-radius: var(--ui-radius-sm);
-    background: color-mix(in srgb, var(--ui-accent-soft) 55%, var(--ui-surface));
-    border-inline-start: 3px solid var(--ui-accent);
-}
-:where(body.urp-app) :where(#page-home) .home-agenda-status {
-    padding: 3px 9px;
-    border-radius: 999px;
-    background: var(--ui-surface-soft);
-    border: 1px solid var(--ui-line);
-    font-size: 12px;
-}
-:where(body.urp-app) :where(#page-home) .home-agenda-item.is-current .home-agenda-status {
-    background: var(--ui-accent);
-    border-color: var(--ui-accent);
-    color: var(--ui-on-accent);
-}
 :where(body.urp-app) :where(#page-home) .home-exams-heading {
     display: flex;
     align-items: center;
@@ -536,7 +441,6 @@
 }
 :where(body.urp-app) :where(#page-home) .home-state { min-height: 164px; padding: var(--ui-space-6); align-items: center; }
 :where(body.urp-app) :where(#page-home) .home-state-icon { color: var(--ui-muted); background: var(--ui-surface-soft); }
-:where(body.urp-app) :where(#page-home) .home-agenda-empty { padding: 28px 20px; border: 1px dashed var(--ui-control-line); border-radius: var(--ui-radius); background: var(--ui-surface); }
 :where(body.urp-app) .miniapp-notice { margin: 0; padding: 12px 16px; background: var(--ui-surface); border: 1px solid var(--ui-line); border-radius: var(--ui-radius-sm); }
 .loading { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--ui-muted); font-size: 13px; }
 .loading::after { content: ""; width: 14px; height: 14px; flex: 0 0 auto; border: 2px solid var(--ui-line); border-top-color: var(--ui-accent); border-radius: 50%; margin-left: 0; animation: none; }
@@ -730,7 +634,7 @@
     :where(body.urp-app) .header:has(.header-ad-slot:not([hidden])) { flex-wrap: wrap; padding-block: 10px; }
     :where(body.urp-app) .header:has(.header-ad-slot:not([hidden])) .header-ad-slot { order: 10; flex: 1 0 100%; max-width: none; margin: 4px 0 0; }
     :where(body.urp-app) :where(#page-home) .home-columns { grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr); align-items: start; }
-    :where(body.urp-app) :where(#page-home) .home-group-head { min-height: var(--ui-control-height); }
+    :where(body.urp-app) :where(#page-home) :is(.urgent-header, .home-group-head) { min-height: var(--ui-control-height); }
     :where(body.urp-app) .content-wrapper { padding-top: 36px; }
 }
 @media (max-width: 1099px) and (min-width: 769px) {
@@ -738,9 +642,6 @@
 }
 @media (max-width: 768px) {
     :where(body.urp-app) .content-wrapper { padding: 22px 16px 24px; }
-    :where(body.urp-app) :where(#page-home) .home-overview-bar { gap: 8px 10px; }
-    :where(body.urp-app) :where(#page-home) .home-overview-actions { width: 100%; }
-    :where(body.urp-app) :where(#page-home) .home-overview-actions .home-overview-btn { flex: 1 1 auto; }
     :where(body.urp-app) :where(#page-home) .event-card { padding: 16px; gap: 10px 12px; }
     :where(body.urp-app) :where(#page-home) .event-title { font-size: 20px; }
     :where(body.urp-app) :where(#page-home) .event-countdown-box { min-width: 84px; padding: 8px 12px; }
@@ -748,7 +649,6 @@
     :where(body.urp-app) :where(#page-home) .home-feature-card { min-height: 100px; padding: 12px 13px; }
     :where(body.urp-app) :where(#page-home) .home-member-banner { padding: 12px 14px; }
     :where(body.urp-app) :where(#page-home) .home-state { padding: 20px 16px; gap: var(--ui-space-3); }
-    :where(body.urp-app) :where(#page-home) .home-agenda { padding: 16px; }
     :where(body.urp-app) :where(#page-home) .home-agenda-list { padding-inline: 14px; }
     :where(body.urp-app) :where(#page-home) .home-exam-item { grid-template-columns: minmax(76px, 90px) minmax(0, 1fr) auto; }
     :where(body.urp-app) .mobile-bottom-nav { padding-bottom: max(6px, env(safe-area-inset-bottom)); border-top: 1px solid var(--ui-line); background: var(--ui-surface); box-shadow: none; }
@@ -770,8 +670,6 @@
     :where(body.urp-app) .more-feature-grid { gap: 8px; }
     :where(body.urp-app) :where(#page-home) .home-feature-card,
     :where(body.urp-app) .more-feature-grid .more-feature { padding: 11px; }
-    :where(body.urp-app) :where(#page-home) .home-overview-btn,
-    :where(body.urp-app) :where(#page-home) .refresh-btn { padding-inline: 10px; }
     :where(body.urp-app) :where(#page-home) .home-exam-item { grid-template-columns: 74px minmax(0, 1fr); }
     :where(body.urp-app) :where(#page-home) .home-exam-seat { grid-column: 2; justify-self: start; }
     :where(body.urp-app) :where(#page-home) .home-member-cta { width: 100%; }

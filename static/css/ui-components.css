@@ -4937,8 +4937,8 @@ background: var(--glass-inset-fill);
     backdrop-filter: none;
 }
 
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.btn-secondary, .appearance-trigger, .appearance-close, .refresh-btn, .home-overview-btn, .home-agenda-link, .in-page-back, .schedule-actions-close, .desktop-menu summary, .desktop-account, .announcement-trigger, .menu-btn, .rebind-btn, .grade-filter-tag, .grade-filter-select, .grades-more-queries > summary),
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) :is(.refresh-btn, .home-overview-btn, .home-agenda-link),
+:where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.btn-secondary, .appearance-trigger, .appearance-close, .refresh-btn, .home-agenda-link, .in-page-back, .schedule-actions-close, .desktop-menu summary, .desktop-account, .announcement-trigger, .menu-btn, .rebind-btn, .grade-filter-tag, .grade-filter-select, .grades-more-queries > summary),
+:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) :is(.refresh-btn, .home-agenda-link),
 :where(html[data-ui-template="glass"]) :where(body.urp-admin) :is(.btn-secondary, .appearance-trigger, .appearance-close, .logout-btn, .icon-btn, .admin-service-status-preset),
 :where(html[data-ui-template="glass"]) :where(body.campaign-body) .campaign-nav a {
 border: 1px solid var(--glass-edge);
@@ -4965,7 +4965,7 @@ background-color: var(--ui-primary-hover-fill);
     background-image: var(--ui-primary-hover-image);
 }
 
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.btn-secondary, .appearance-trigger, .refresh-btn, .home-overview-btn, .home-agenda-link, .home-group-link):hover:not(:disabled),
+:where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.btn-secondary, .appearance-trigger, .refresh-btn, .home-agenda-link, .home-group-link):hover:not(:disabled),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) .home-feature-card:where(:hover),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) .home-member-banner:where(:has(.home-member-cta:hover)),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) .more-account-card:where(:has(:is(.more-member-strip, .more-account-action):hover)),
