@@ -451,7 +451,10 @@ def api_personal_schedule(user, event_id=None):
         action = {'POST':'create','PATCH':'update','DELETE':'delete'}[request.method]
     try:
         config = get_config()
-        result = mutate_schedule(user,action,payload,read_raw_schedule(user['username'],config),config,get_schedule_period_times(user['username']))
+        raw = read_raw_schedule(user['username'], config)
+        result = mutate_schedule(user, action, payload, raw, config, get_schedule_period_times(user['username']))
+        if not any(raw.values()):
+            result['notices'] = []
         message = '已撤销刚才的修改' if action=='undo' else '课程已保存' if action not in ('delete','restore') else '课表已更新'
         return jsonify({'success':True,'message':message,'data':result})
     except ScheduleError as exc:

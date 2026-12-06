@@ -26,6 +26,7 @@
     <text>第 {{week}} 周暂无课程</text>
   </view>
   <block wx:else>
+    <view wx:if="{{referenceLabel}}" class="state">{{referenceLabel}}</view>
     <view wx:for="{{groups}}" wx:key="day" class="day-card">
       <view class="day-heading">
         <text class="day-label">{{item.label}}</text>

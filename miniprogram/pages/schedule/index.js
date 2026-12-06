@@ -3,6 +3,17 @@ const auth = require('../../utils/auth.js');
 const request = require('../../utils/request.js');
 const format = require('../../utils/format.js');
 
+function scheduleForWeek(data, week) {
+  const reference = data.schedule_reference;
+  const courses = (data.schedule || {})[String(week)] || [];
+  const label = reference?.label || reference?.semester || '最新一期';
+  const note = reference?.reason === 'different_semester' ? '来源为其他学期' : '上课周次未提供';
+  return {
+    groups: format.groupSchedule({ [week]: courses.concat(reference?.courses || []) }),
+    referenceLabel: reference ? `${label} 历年课表参考（${note}）` : '',
+  };
+}
+
 Page({
   data: {
     loading: true,
@@ -11,6 +22,7 @@ Page({
     week: 1,
     semesterStart: '',
     groups: [],
+    referenceLabel: '',
     errorMessage: '',
   },
 
@@ -25,7 +37,7 @@ Page({
 
   clearAccountData() {
     this.hasLoaded = false;
-    this.setData({ loading: false, bound: false, errorMessage: '', updating: false, week: 1, semesterStart: '', groups: [] });
+    this.setData({ loading: false, bound: false, errorMessage: '', updating: false, week: 1, semesterStart: '', groups: [], referenceLabel: '' });
   },
 
   onPullDownRefresh() {
@@ -42,7 +54,7 @@ Page({
       .then(binding => {
         if (!app.acceptAccountResponse(this, context, binding)) return null;
         if (!binding.bound) {
-          this.setData({ loading: false, bound: false, groups: [] });
+          this.setData({ loading: false, bound: false, groups: [], referenceLabel: '' });
           return null;
         }
         this.setData({ bound: true, loading: true });
@@ -59,9 +71,7 @@ Page({
           loading: false,
           semesterStart,
           week,
-          groups: format.groupSchedule({
-            [String(week)]: (scheduleData.schedule || {})[String(week)] || [],
-          }),
+          ...scheduleForWeek(scheduleData, week),
         });
         return response;
       })
@@ -86,7 +96,7 @@ Page({
         const scheduleData = response.data || {};
         this.setData({
           loading: false,
-          groups: format.groupSchedule(scheduleData.schedule || {}),
+          ...scheduleForWeek(scheduleData, targetWeek),
         });
         return response;
       })

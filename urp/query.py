@@ -2,6 +2,7 @@ import json
 import os
 import re
 from collections import defaultdict
+from datetime import date
 
 import requests
 import urllib3
@@ -19,7 +20,7 @@ from urp.login import (
     start_vpn_keepalive,
 )
 from services.temporary_session_service import user_data_file, current_temporary_session
-from services.config_service import normalize_urp_url
+from services.config_service import normalize_urp_url, save_json_file
 from urp.session_store import load_user_cookies
 
 # 共享请求头（评教相关）
@@ -400,7 +401,61 @@ class URP_query:
     # ==================== 课表查询 ====================
 
     def schedule_cx(self):
-        """使用原课表接口获取当前学期课表并写入缓存。"""
+        """优先更新按周课表，原入口空白时查询最新历年课表。"""
+        schedule = self._fetch_current_schedule()
+        if not schedule:
+            return self._update_schedule_from_history()
+
+        save_json_file(user_data_file(self.account, 'schedule.json'), schedule)
+        return schedule
+
+    def _update_schedule_from_history(self):
+        from services.urp_service import get_config, read_raw_schedule
+
+        history = self.historical_schedule_cx(include_details=True)
+        schedule = history.get('weekly_schedule', {})
+        config = get_config()
+        cached = read_raw_schedule(self.account, config)
+        semester = history['semester']
+        different_semester = self._historical_semester_differs(semester, config.get('semester_start'))
+        courses = [course for week in schedule.values() for course in week]
+        has_slots = bool(courses) and all(
+            course['星期'] in {'1', '2', '3', '4', '5', '6', '7'}
+            and course['节次'].isdecimal() and int(course['节次']) > 0
+            and course['节数'].isdecimal() and int(course['节数']) > 0
+            for course in courses
+        )
+        # 缺少标识字段的明细可能使现有调课无法匹配原课程。
+        has_identity = all(course['课程号'] and course['教师'] for course in courses)
+        if has_slots and not different_semester and (has_identity or not any(cached.values())):
+            save_json_file(user_data_file(self.account, 'schedule.json'), schedule)
+            return schedule
+
+        grid = history['courses']
+        if not grid and has_slots:
+            grid = list({tuple(course.items()): course for course in courses}.values())
+        if not grid:
+            raise ValueError('未查到可用的课程表，请稍后重试')
+        label = next((entry['label'] for entry in history['semesters'] if entry['value'] == semester), semester)
+        reference = {'semester': semester, 'label': label, 'courses': grid}
+        if different_semester:
+            reference['reason'] = 'different_semester'
+        save_json_file(user_data_file(self.account, 'schedule_reference.json'), reference)
+        return cached
+
+    @staticmethod
+    def _historical_semester_differs(semester, semester_start):
+        match = re.fullmatch(r'(\d{4})-(\d{4})-([12])-1', semester)
+        if not match:
+            return False
+        try:
+            start = date.fromisoformat(semester_start or '')
+        except (ValueError, TypeError):
+            return False
+        year = int(match.group(int(match[3])))
+        return start.year != year or (start.month >= 7) != (match[3] == '1')
+
+    def _fetch_current_schedule(self):
         headers = {
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
             'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6',
@@ -416,40 +471,26 @@ class URP_query:
             params={'actionType': '6', 'yzxh': self.account},
             verify=False,
         )
-        soup = BeautifulSoup(response.text, 'html.parser')
+        return self._parse_weekly_schedule(BeautifulSoup(response.text, 'html.parser'))
 
-        course_table = next(
-            (table for table in soup.find_all('table')
-             if any(
-                 re.sub(r'\s+', '', cell.get_text(' ', strip=True)) == '课程名'
-                 for cell in table.find_all(['th', 'td'], class_='sortable')
-             )),
-            None,
-        )
-        if not course_table:
-            course_table = next(
-                (table for table in soup.find_all('table')
-                 if table.find('th', class_='sortable')),
-                None,
-            )
-        if not course_table:
-            raise Exception("未找到课表数据，学校可能暂未开放课表查询")
-
+    def _parse_weekly_schedule(self, soup):
         def normalize_header(value):
             return re.sub(r'\s+', '', value or '')
 
-        header_names = []
-        for header_row in course_table.find_all('tr'):
-            if header_row.find_parent('thead') is None:
-                continue
+        for header_row in soup.select('thead tr'):
             header_cells = header_row.find_all(['th', 'td'], recursive=False)
-            candidate = [
+            header_names = [
                 normalize_header(cell.get_text(' ', strip=True))
                 for cell in header_cells
             ]
-            if '课程名' in candidate:
-                header_names = candidate
+            if all(set(header_names).intersection(names) for names in (
+                ('课程名', '课程名称'), ('周次', '上课周次'),
+                ('星期', '上课星期'), ('节次', '上课节次'),
+            )):
+                course_table = header_row.find_parent('table')
                 break
+        else:
+            return {}
 
         header_indexes = {name: index for index, name in enumerate(header_names)}
 
@@ -481,7 +522,7 @@ class URP_query:
             if is_full_course_row:
                 current_course_info = {
                     '课程号': cell_text(tds, '课程号', '课程代码'),
-                    '课程名': cell_text(tds, '课程名'),
+                    '课程名': cell_text(tds, '课程名', '课程名称'),
                     '学分': cell_text(tds, '学分'),
                     '课程属性': cell_text(tds, '课程属性'),
                     '考试类型': cell_text(tds, '考试类型'),
@@ -532,32 +573,25 @@ class URP_query:
                     '位置': location,
                 })
 
-        schedule_data = {str(week): courses for week, courses in schedule_by_week.items()}
-        user_dir = os.path.dirname(user_data_file(self.account, 'schedule.json'))
-        os.makedirs(user_dir, exist_ok=True)
-        with open(os.path.join(user_dir, 'schedule.json'), 'w', encoding='utf-8') as f:
-            json.dump(schedule_data, f, ensure_ascii=False, indent=2)
+        return {str(week): courses for week, courses in schedule_by_week.items()}
 
-        return schedule_data
-
-    def historical_schedule_cx(self, semester=None):
+    def historical_schedule_cx(self, semester=None, *, include_details=False):
         """查询历年学期课表；未指定学期时自动选择页面中的最新学期。"""
         requested = (semester or '').strip()
         if requested:
-            return self._fetch_historical_schedule(requested)
+            return self._fetch_historical_schedule(requested, include_details=include_details)
 
-        initial = self._fetch_historical_schedule('')
+        initial = self._fetch_historical_schedule('', include_details=include_details)
         latest = self._select_latest_historical_semester(
             initial.get('semesters', [])
         )
         if not latest:
             return initial
-        if initial.get('semester') == latest['value']:
-            initial['semester'] = latest['value']
+        if initial['semester'] == latest['value'] and (initial['courses'] or initial.get('weekly_schedule')):
             return initial
-        return self._fetch_historical_schedule(latest['value'])
+        return self._fetch_historical_schedule(latest['value'], include_details=include_details)
 
-    def _fetch_historical_schedule(self, semester):
+    def _fetch_historical_schedule(self, semester, *, include_details=False):
         """请求并解析一个指定学期的历年课表页面。"""
         base_url = self.url.rstrip('/')
         schedule_url = f'{base_url}/lnkbcxAction.do'
@@ -591,21 +625,31 @@ class URP_query:
         soup = BeautifulSoup(response.text, 'html.parser')
 
         semesters = []
+        selected_semester = ''
         for option in soup.select('select[name="zxjxjhh"] option'):
             value = option.get('value', '').strip()
             label = option.get_text(' ', strip=True)
             if value:
                 semesters.append({'value': value, 'label': label})
+                if option.has_attr('selected'):
+                    selected_semester = value
 
         grid_table = self._find_historical_grid(soup)
-        if not grid_table:
+        if not grid_table and not include_details and (semester or not semesters):
             raise Exception("未找到历年课表网格，学校可能暂未开放课表查询")
 
-        return {
-            'semester': semester,
+        result = {
+            'semester': semester or selected_semester,
             'semesters': semesters,
-            'courses': self._parse_historical_grid(grid_table),
+            'courses': self._parse_historical_grid(grid_table) if grid_table else [],
         }
+        if include_details:
+            try:
+                result['weekly_schedule'] = self._parse_weekly_schedule(soup)
+            except ValueError:
+                # 周次无法解析时保留原始网格作为参考。
+                result['weekly_schedule'] = {}
+        return result
 
     @staticmethod
     def _select_latest_historical_semester(semesters):

@@ -34,6 +34,7 @@ Thumbs.db
 /docs/
 /scripts/
 /tests/*
+!/tests/test_schedule_update_fallback.py
 !/tests/test_chat_database.py
 !/tests/test_chat_routes.py
 !/tests/test_chat_ui.js

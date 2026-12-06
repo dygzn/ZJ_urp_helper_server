@@ -11,6 +11,7 @@ const initialState = {
     loginStatusPromise: null,
     loginStatusResult: null,
     cachedSchedule: null,
+    scheduleReference: null,
     currentScheduleMap: new Map(),
     scheduleCourseId: 0,
     scheduleRevision: 0,

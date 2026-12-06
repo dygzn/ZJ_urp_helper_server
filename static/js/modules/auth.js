@@ -188,6 +188,7 @@ export function rememberBoundUsername(username, { syncStorage = true } = {}) {
         state._examSessions = null;
         if (state.calendarExportKind) closeCalendarExport();
         state.cachedSchedule = null;
+        state.scheduleReference = null;
         state.scheduleRevision = 0;
         state.scheduleSemesterKey = null;
         state.scheduleOwnerToken = null;

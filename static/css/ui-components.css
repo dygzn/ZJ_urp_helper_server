@@ -3248,7 +3248,11 @@ width: calc((100% - 8px) / var(--schedule-event-lanes, 1) - 3px);
     container-name: schedule-event;
 }
 
-:where(body.urp-app) :where(#page-schedule) .course-card:hover {
+:where(body.urp-app) :where(#page-schedule) .course-card.is-reference {
+    cursor: default;
+}
+
+:where(body.urp-app) :where(#page-schedule) .course-card:not(:where(.is-reference)):hover {
 transform: none;
     outline: 1px solid currentColor;
     outline-offset: -1px;

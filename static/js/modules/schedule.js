@@ -229,7 +229,13 @@ export async function loadSchedule(week = null, autoFetched = false) {
         const weekStr = String(w);
         const weekData = allSchedule[weekStr] ? { [weekStr]: allSchedule[weekStr] } : {};
         const hasExams = state.cachedScheduleExams.some(exam => Number(exam.week) === Number(w));
-        if (Object.keys(weekData).length > 0 || hasExams) {
+        if (state.scheduleReference) {
+            displaySchedule(weekData);
+            const { label, semester, reason } = state.scheduleReference;
+            const term = label || semester;
+            const note = reason === 'different_semester' ? '来源为其他学期' : '上课周次未提供';
+            showMessage(`${term ? term + ' ' : ''}历年课表参考（${note}）${state.scheduleExamsStale ? '，考试安排待更新。' : ''}`);
+        } else if (Object.keys(weekData).length > 0 || hasExams) {
             hideMessage();
             displaySchedule(weekData);
             if (!currentSemesterStartValue()) {
@@ -270,7 +276,12 @@ export async function loadSchedule(week = null, autoFetched = false) {
             if (state.scheduleSemesterKey && state.scheduleSemesterKey !== data.data.semester_key) resetScheduleEditor();
             state.scheduleSemesterKey = data.data.semester_key;
         }
-        if (data.success && data.data?.cache_stale && !Object.values(data.data.schedule || {}).some(courses => courses.some(course => course.source === 'custom'))) {
+        if (data.success) {
+            const reference = data.data?.schedule_reference;
+            state.scheduleReference = reference?.courses?.length ? reference : null;
+            state.personalScheduleNotices = data.data?.personal_schedule_notices || [];
+        }
+        if (data.success && data.data?.cache_stale && !state.scheduleReference && !Object.values(data.data.schedule || {}).some(courses => courses.some(course => course.source === 'custom'))) {
             resetScheduleDisplay();
             resetScheduleEditor();
             state.cachedSchedule = null;
@@ -284,7 +295,6 @@ export async function loadSchedule(week = null, autoFetched = false) {
         if (data.success && data.data) {
             const schedule = data.data.schedule || {};
             state.scheduleRevision = data.data.revision || 0;
-            state.personalScheduleNotices = data.data.personal_schedule_notices || [];
             const hasData = Object.keys(schedule).length > 0;
             state.scheduleExamsStale = !!data.data.exams_cache_stale;
             state.cachedScheduleExams = !state.scheduleExamsStale && Array.isArray(data.data.exams) ? data.data.exams : [];
@@ -304,7 +314,7 @@ export async function loadSchedule(week = null, autoFetched = false) {
             }
 
             const scheduleCached = data.data.schedule_cached;
-            const hasCachedSchedule = hasData
+            const hasCachedSchedule = hasData || !!state.scheduleReference
                 || scheduleCached === true
                 || (scheduleCached !== false && state.cachedScheduleExams.length > 0);
             if (hasCachedSchedule || autoFetched) {
@@ -360,6 +370,13 @@ export function renderScheduleWeek(schedule, panel, courseColorMap = buildSchedu
     const week = Number(panel.dataset.week) || state.currentWeek;
     const times = state.userIsFreshman ? PERIOD_TIMES_FRESHMAN : PERIOD_TIMES_DEFAULT;
     const unplacedCourses = [];
+    for (const raw of state.scheduleReference?.courses || []) {
+        const day = Number(raw['星期']);
+        const course = buildScheduleCourseCardData(raw, day);
+        if (!daysCourses[day] || !Number.isInteger(course.section) || course.section < 1) continue;
+        if (course.section + course.duration - 1 >= 9) hasEvening = true;
+        daysCourses[day].push({ ...course, kind: 'reference' });
+    }
     Object.values(schedule).forEach(weekCourses => {
         if (!Array.isArray(weekCourses)) return;
         weekCourses.forEach(course => {
@@ -407,15 +424,22 @@ export function renderScheduleWeek(schedule, panel, courseColorMap = buildSchedu
             const cardName = isExam && !course.name.endsWith('考试') ? course.name + '考试' : course.name;
             const seatLabel = isExam && course.seat.trim() ? `座位号 ${course.seat.trim()}` : '';
             const color = courseColorMap.get(getScheduleCourseColorKey(course)) || '#2563eb';
-            course.conflict = !isExam && hasCourseTimeConflict(course, daysCourses[day], slotDate(week, day, currentSemesterStartValue()), times);
+            const contents = `
+                <span class="course-card-name">${escapeHtml(cardName)}</span>
+                ${course.location ? `<span class="course-card-location">${escapeHtml(course.location)}</span>` : ''}
+                ${seatLabel ? `<span class="course-card-location">${escapeHtml(seatLabel)}</span>` : ''}`;
+            if (course.kind === 'reference') {
+                html += `<article class="course-card is-reference" style="${position} --course-color: ${color};"
+                    title="${escapeHtml([cardName, course.location].filter(Boolean).join(' · '))}">${contents}</article>`;
+                return;
+            }
+            course.conflict = !isExam && hasCourseTimeConflict(course, daysCourses[day].filter(card => card.kind !== 'reference'), slotDate(week, day, currentSemesterStartValue()), times);
             const courseId = registerCourse(course, day);
             html += `<button type="button" class="course-card${isExam ? ' schedule-exam-card' : ''}${course.duration === 1 ? ' is-single-period' : ''}"
                 style="${position} --course-color: ${isExam ? 'var(--ui-exam-ink)' : color};"
                 title="${escapeHtml([cardName, course.location, seatLabel].filter(Boolean).join(' · '))}"
                 data-course-id="${escapeHtml(courseId)}" data-event-id="${escapeHtml(course.raw?.event_id || '')}" data-day="${day}" tabindex="${panel.getAttribute?.('aria-hidden') === 'true' ? -1 : 0}" onclick="showCourseDetail(this)">
-                <span class="course-card-name">${escapeHtml(cardName)}</span>
-                ${course.location ? `<span class="course-card-location">${escapeHtml(course.location)}</span>` : ''}
-                ${seatLabel ? `<span class="course-card-location">${escapeHtml(seatLabel)}</span>` : ''}
+                ${contents}
             </button>`;
         });
         html += '</div>';
@@ -435,7 +459,7 @@ export function displaySchedule(schedule) {
     state.currentScheduleMap.clear();
     resetScheduleSwipeGesture();
     const source = getScheduleDataSource(schedule);
-    const courseColorMap = buildScheduleCourseColorMap(source);
+    const courseColorMap = buildScheduleCourseColorMap({ ...source, reference: state.scheduleReference?.courses });
     const swipe = ensureScheduleSwipePanels();
     if (!swipe) {
         renderScheduleWeek(schedule, document.querySelector?.('.schedule-week-panel'), courseColorMap);

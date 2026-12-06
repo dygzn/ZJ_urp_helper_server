@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from services.personal_schedule_service import effective_schedule, context_user, parse_time, CHINA
 from database import get_db
-from services.config_service import get_config, get_current_urp_url, normalize_urp_url, urp_url_fingerprint
+from services.config_service import get_config, get_current_urp_url, load_json_file, normalize_urp_url, urp_url_fingerprint
 from services.temporary_session_service import current_temporary_session, user_data_file
 from urp.session_store import VPN_COOKIE_PREFIX, delete_user_cookies, user_cookie_exists
 from urp.login import URPSessionExpiredError, _is_vpn_url, _with_login_budget
@@ -682,13 +682,6 @@ def _perform_auto_update(username, password, url=None):
         return False, f'自动更新失败: {str(e)}'
 
 
-def has_schedule_cache(username, config=None):
-    config = config if config is not None else get_config()
-    if is_calendar_cache_stale(username, 'schedule', config):
-        return False
-    return os.path.isfile(user_data_file(username, 'schedule.json'))
-
-
 def read_raw_schedule(username, config=None):
     config = config if config is not None else get_config()
     if is_calendar_cache_stale(username, 'schedule', config): return {}
@@ -701,17 +694,22 @@ def read_raw_schedule(username, config=None):
 
 def get_schedule(username, week=None, config=None):
     config = config if config is not None else get_config()
-    result = effective_schedule(context_user(username), read_raw_schedule(username,config), config, get_schedule_period_times(username))
+    raw = read_raw_schedule(username, config)
+    cached = any(raw.values())
+    reference = None
+    if not cached and not is_calendar_cache_stale(username, 'schedule_reference', config):
+        reference = load_json_file(user_data_file(username, 'schedule_reference.json')) or None
+    result = effective_schedule(context_user(username), raw, config, get_schedule_period_times(username))
     schedule = result['schedule']
     if week is not None: schedule = {str(week):schedule[str(week)]} if str(week) in schedule else {}
-    return {'week':week, 'schedule':schedule, 'schedule_cached':has_schedule_cache(username, config),
+    return {'week':week, 'schedule':schedule, 'schedule_cached':cached, 'schedule_reference':reference,
         'semester_start':config.get('semester_start','2026-03-02'),
-        'is_freshman':_is_freshman(username), 'revision':result['revision'], 'personal_schedule_notices':result['notices'], 'semester_key':result['semester_key'], 'owner_token':result['owner_token']}
+        'is_freshman':_is_freshman(username), 'revision':result['revision'], 'personal_schedule_notices':result['notices'] if cached else [], 'semester_key':result['semester_key'], 'owner_token':result['owner_token']}
 
 
 def is_calendar_cache_stale(username, kind, config=None):
     """管理员切换学期后，阻止把旧缓存按新日期解释。"""
-    if kind not in ('schedule', 'exams'):
+    if kind not in ('schedule', 'schedule_reference', 'exams'):
         raise ValueError('未知的教务缓存类型')
     marker = (config if config is not None else get_config()).get('semester_cache_reset_at_ns')
     try:
