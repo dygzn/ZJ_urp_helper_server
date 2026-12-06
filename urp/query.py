@@ -401,7 +401,7 @@ class URP_query:
     # ==================== 课表查询 ====================
 
     def schedule_cx(self):
-        """优先更新按周课表，原入口空白时查询最新历年课表。"""
+        """优先更新按周课表，原入口空白时查询最近一期有课的历年课表。"""
         schedule = self._fetch_current_schedule()
         if not schedule:
             return self._update_schedule_from_history()
@@ -419,20 +419,14 @@ class URP_query:
         semester = history['semester']
         different_semester = self._historical_semester_differs(semester, config.get('semester_start'))
         courses = [course for week in schedule.values() for course in week]
-        has_slots = bool(courses) and all(
-            course['星期'] in {'1', '2', '3', '4', '5', '6', '7'}
-            and course['节次'].isdecimal() and int(course['节次']) > 0
-            and course['节数'].isdecimal() and int(course['节数']) > 0
-            for course in courses
-        )
         # 缺少标识字段的明细可能使现有调课无法匹配原课程。
         has_identity = all(course['课程号'] and course['教师'] for course in courses)
-        if has_slots and not different_semester and (has_identity or not any(cached.values())):
+        if schedule and not different_semester and (has_identity or not any(cached.values())):
             save_json_file(user_data_file(self.account, 'schedule.json'), schedule)
             return schedule
 
         grid = history['courses']
-        if not grid and has_slots:
+        if not grid and schedule:
             grid = list({tuple(course.items()): course for course in courses}.values())
         if not grid:
             raise ValueError('未查到可用的课程表，请稍后重试')
@@ -576,22 +570,26 @@ class URP_query:
         return {str(week): courses for week, courses in schedule_by_week.items()}
 
     def historical_schedule_cx(self, semester=None, *, include_details=False):
-        """查询历年学期课表；未指定学期时自动选择页面中的最新学期。"""
+        """查询指定学期；默认从新到旧选择第一期有课的课表。"""
         requested = (semester or '').strip()
         if requested:
             return self._fetch_historical_schedule(requested, include_details=include_details)
 
         initial = self._fetch_historical_schedule('', include_details=include_details)
-        latest = self._select_latest_historical_semester(
-            initial.get('semesters', [])
-        )
-        if not latest:
-            return initial
-        if initial['semester'] == latest['value'] and (initial['courses'] or initial.get('weekly_schedule')):
-            return initial
-        return self._fetch_historical_schedule(latest['value'], include_details=include_details)
+        semesters = initial['semesters']
+        newest = None
+        for value in self._historical_semesters_newest_first(semesters):
+            if initial['semester'] == value and (initial['courses'] or initial.get('weekly_schedule')):
+                return initial
+            result = self._fetch_historical_schedule(value, include_details=include_details, allow_empty=True)
+            result['semesters'] = semesters
+            if result['courses'] or result.get('weekly_schedule'):
+                return result
+            if newest is None:
+                newest = result
+        return newest or initial
 
-    def _fetch_historical_schedule(self, semester, *, include_details=False):
+    def _fetch_historical_schedule(self, semester, *, include_details=False, allow_empty=False):
         """请求并解析一个指定学期的历年课表页面。"""
         base_url = self.url.rstrip('/')
         schedule_url = f'{base_url}/lnkbcxAction.do'
@@ -635,7 +633,7 @@ class URP_query:
                     selected_semester = value
 
         grid_table = self._find_historical_grid(soup)
-        if not grid_table and not include_details and (semester or not semesters):
+        if not grid_table and not (allow_empty or include_details) and (semester or not semesters):
             raise Exception("未找到历年课表网格，学校可能暂未开放课表查询")
 
         result = {
@@ -645,15 +643,22 @@ class URP_query:
         }
         if include_details:
             try:
-                result['weekly_schedule'] = self._parse_weekly_schedule(soup)
+                weekly = self._parse_weekly_schedule(soup)
             except ValueError:
                 # 周次无法解析时保留原始网格作为参考。
-                result['weekly_schedule'] = {}
+                weekly = {}
+            has_valid_slots = all(
+                course['星期'] in {'1', '2', '3', '4', '5', '6', '7'}
+                and course['节次'].isdecimal() and int(course['节次']) > 0
+                and course['节数'].isdecimal() and int(course['节数']) > 0
+                for courses in weekly.values() for course in courses
+            )
+            result['weekly_schedule'] = weekly if has_valid_slots else {}
         return result
 
     @staticmethod
-    def _select_latest_historical_semester(semesters):
-        """从 URP 学期选项中选择学年和学期最晚的一项。"""
+    def _historical_semesters_newest_first(semesters):
+        """按学年和学期排序；无法识别日期的选项放在最后。"""
         candidates = []
         for index, option in enumerate(semesters or []):
             if not isinstance(option, dict):
@@ -671,10 +676,7 @@ class URP_query:
                 years = re.findall(
                     r'(?<!\d)(?:19|20)\d{2}(?!\d)', label
                 )
-            if len(years) < 2:
-                continue
-
-            term = None
+            term = 0
             term_match = re.search(r'-(1|2)(?:-|$)', value)
             if term_match:
                 term = int(term_match.group(1))
@@ -682,17 +684,10 @@ class URP_query:
                 term = 2
             elif '上' in label or '秋' in label:
                 term = 1
-            if term is None:
-                continue
+            year = int(years[1]) if len(years) >= 2 and term else 0
+            candidates.append((year, term if year else 0, -index, value))
 
-            normalized = dict(option)
-            normalized['value'] = value
-            normalized['label'] = label
-            candidates.append((int(years[1]), term, index, normalized))
-
-        if not candidates:
-            return None
-        return max(candidates, key=lambda item: item[:3])[-1]
+        return list(dict.fromkeys(value for _, _, _, value in sorted(candidates, reverse=True)))
 
     @staticmethod
     def _find_historical_grid(soup):
@@ -808,7 +803,9 @@ class URP_query:
             course_name = text.strip()
             class_no = ''
             location = ''
-        if not course_name:
+        if not course_name or re.sub(r'\s+', '', course_name).rstrip('。') in {
+            '暂无课程', '暂无数据', '暂无课表', '没有课程', '无课程', '无数据', '无', '--',
+        }:
             return None
 
         campus = ''

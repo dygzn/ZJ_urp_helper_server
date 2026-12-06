@@ -19,7 +19,10 @@ EMPTY_TABLE = f'<table>{DETAIL_HEADER}<tbody><tr><td colspan="11">暂无数据</
 DETAIL_ROW = ('M1', '机械制造基础C', '3', '张老师', '第2,14-15周', '1', '第一节', '2', '仙林校区', '实C', '501')
 DETAIL_TABLE = f'<table>{DETAIL_HEADER}<tbody><tr>' + ''.join(f'<td>{value}</td>' for value in DETAIL_ROW) + '</tr></tbody></table>'
 LATEST = '2026-2027-1-1'
+FUTURE = '2026-2027-2-1'
+OLDER = '2025-2026-2-1'
 OPTIONS = f'<select name="zxjxjhh"><option value="{LATEST}">2026-2027学年秋</option><option value="2025-2026-2-1" selected>2025-2026学年春</option></select>'
+UNSORTED_OPTIONS = OPTIONS.replace('</select>', f'<option value="{FUTURE}">2026-2027学年春</option></select>')
 GRID_HEADER = '<thead><tr>' + '<td class="sortable"></td>' * 9 + '</tr></thead>'
 GRID = f'<span id="dayin"><table class="displayTag">{GRID_HEADER}<tbody><tr><td>第一节</td><td>机械制造基础C_01(仙林校区实C501)</td>' + '<td></td>' * 6 + '</tr></tbody></table></span>'
 
@@ -41,8 +44,8 @@ class ScheduleUpdateFallbackTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def update(self, primary, latest):
-        responses = iter([primary, OPTIONS, latest])
+    def mock_school(self, *pages):
+        responses = iter(pages)
         calls = []
 
         def request(method, url, **kwargs):
@@ -50,7 +53,43 @@ class ScheduleUpdateFallbackTests(unittest.TestCase):
             return SimpleNamespace(text=next(responses))
 
         self.query._request = request
+        return calls
+
+    def update(self, primary, latest):
+        calls = self.mock_school(primary, OPTIONS, latest, OPTIONS)
         return self.query.schedule_cx(), calls
+
+    def test_update_skips_empty_future_semester_and_uses_current_weekly_details(self):
+        placeholder = GRID.replace('机械制造基础C_01(仙林校区实C501)', '暂无课程')
+        calls = self.mock_school(EMPTY_TABLE, UNSORTED_OPTIONS, UNSORTED_OPTIONS + placeholder,
+                                 UNSORTED_OPTIONS + DETAIL_TABLE)
+        data = self.query.schedule_cx()
+        self.assertEqual([call[2]['data']['zxjxjhh'] for call in calls[1:]], ['', FUTURE, LATEST])
+        self.assertEqual(list(data), ['2', '14', '15'])
+
+    def test_default_history_walks_past_multiple_empty_semesters_to_first_with_courses(self):
+        calls = self.mock_school(UNSORTED_OPTIONS + GRID, UNSORTED_OPTIONS, UNSORTED_OPTIONS)
+        data = self.query.historical_schedule_cx()
+        self.assertEqual([call[2]['data']['zxjxjhh'] for call in calls], ['', FUTURE, LATEST])
+        self.assertEqual(data['semester'], OLDER)
+        self.assertEqual(data['courses'][0]['课程名'], '机械制造基础C')
+
+    def test_explicit_empty_semester_stays_selected(self):
+        blank_grid = GRID.replace('机械制造基础C_01(仙林校区实C501)', '')
+        calls = self.mock_school(UNSORTED_OPTIONS + blank_grid)
+        data = self.query.historical_schedule_cx(FUTURE)
+        self.assertEqual([call[2]['data']['zxjxjhh'] for call in calls], [FUTURE])
+        self.assertEqual(data['semester'], FUTURE)
+        self.assertEqual(data['courses'], [])
+
+    def test_all_empty_semesters_are_checked_once_and_current_cache_survives(self):
+        original, _ = self.update(DETAIL_TABLE, '')
+        calls = self.mock_school(EMPTY_TABLE, UNSORTED_OPTIONS, UNSORTED_OPTIONS,
+                                 UNSORTED_OPTIONS, UNSORTED_OPTIONS)
+        with self.assertRaisesRegex(ValueError, '未查到可用的课程表'):
+            self.query.schedule_cx()
+        self.assertEqual([call[2]['data']['zxjxjhh'] for call in calls[1:]], ['', FUTURE, LATEST, OLDER])
+        self.assertEqual(json.loads(self.cache.read_text()), original)
 
     def view(self, adjustments=()):
         with patch('services.personal_schedule_service.read_personal_schedule', return_value=(adjustments, 1)):
