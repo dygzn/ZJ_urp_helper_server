@@ -227,25 +227,22 @@ export async function loadSchedule(week = null, autoFetched = false) {
         updateScheduleDates(w);
 
         const weekStr = String(w);
-        const weekData = allSchedule[weekStr] ? { [weekStr]: allSchedule[weekStr] } : {};
+        const courses = allSchedule[weekStr];
+        const weekData = courses?.length ? { [weekStr]: courses } : {};
         const hasExams = state.cachedScheduleExams.some(exam => Number(exam.week) === Number(w));
+        hideMessage();
+        displaySchedule(weekData);
         if (state.scheduleReference) {
-            displaySchedule(weekData);
             const { label, semester, reason } = state.scheduleReference;
             const term = label || semester;
             const note = reason === 'different_semester' ? '来源为其他学期' : '上课周次未提供';
             showMessage(`${term ? term + ' ' : ''}历年课表参考（${note}）${state.scheduleExamsStale ? '，考试安排待更新。' : ''}`);
-        } else if (Object.keys(weekData).length > 0 || hasExams) {
-            hideMessage();
-            displaySchedule(weekData);
+        } else if (courses?.length || hasExams) {
             if (!currentSemesterStartValue()) {
                 showMessage('学期起始日期待核对，请管理员在后台设置后刷新显示。');
             } else if (state.scheduleExamsStale) {
                 showMessage('考试缓存属于旧学期，请到“考试安排”更新后查看。');
             }
-        } else {
-            displaySchedule({});
-            showMessage(`第${w}周没有课程或考试${state.scheduleExamsStale ? '；考试缓存属于旧学期，请到“考试安排”更新。' : ''}`);
         }
     }
 
