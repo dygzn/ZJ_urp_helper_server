@@ -34,7 +34,12 @@ Thumbs.db
 /docs/
 /scripts/
 /tests/*
+!/tests/test_app_error_handling.py
+!/tests/test_course_selection_ui.js
+!/tests/test_home_events.js
+!/tests/test_schedule_navigation.js
 !/tests/test_schedule_update_fallback.py
+!/tests/test_temporary_login.py
 !/tests/test_chat_database.py
 !/tests/test_chat_routes.py
 !/tests/test_chat_ui.js
@@ -48,6 +53,7 @@ Thumbs.db
 !/tests/helpers/
 /tests/helpers/*
 !/tests/helpers/app-source.js
+!/tests/helpers/browser-api.js
 
 # Keep reports and development notes local; track deployment and design guides
 /*.md
