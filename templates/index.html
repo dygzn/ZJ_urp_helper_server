@@ -2,10 +2,10 @@
 <svg class="nav-icon chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#message-square"/></svg>
 {%- endmacro %}
 {% macro member_tool_benefits(grades_included) -%}
-    <li>网上选课与退课，按余量快速筛选</li>
-    <li>实验报告提交，免实验站反复登录</li>
-    <li>一键教学评估，快速查询并完成评教</li>
-    {% if grades_included %}<li>成绩与绩点查询，含本学期成绩和补考记录</li>{% endif %}
+    <li><strong>网上选课</strong><span>按余量筛选，在线选课与退课</span></li>
+    <li><strong>实验提交</strong><span>直接上传 PDF 实验报告</span></li>
+    <li><strong>一键评教</strong><span>查询待评课程，快速完成评教</span></li>
+    {% if grades_included %}<li><strong>成绩与绩点</strong><span>查本学期成绩、补考和绩点</span></li>{% endif %}
 {%- endmacro %}
 <!DOCTYPE html>
 <html lang="zh-CN" class="urp-root">
@@ -270,6 +270,7 @@
                         <section id="home-member-banner" class="home-member-banner" aria-labelledby="home-member-title">
                             <div class="home-member-copy">
                                 <strong id="home-member-title">初级会员 3 元 / 半年，解锁以上实用功能</strong>
+                                <time id="home-member-expiry" hidden></time>
                                 <span id="home-member-desc">开通即用、续费顺延，邀请同学还可赚返佣</span>
                             </div>
                             <button id="home-member-cta" class="btn-primary home-member-cta" type="button" onclick="openHomeShortcut('member')">开通会员</button>
@@ -665,61 +666,60 @@
             {% if member_page_enabled | default(true) %}
             <div id="page-member" class="page">
                 <div class="page-access-gate" data-page-access-gate hidden></div>
-                <div class="member-container">
-                    <div class="member-page-head">
-                        <h2>会员购买</h2>
-                        <p class="page-section-desc">续费会自动叠加到原到期日之后，不会覆盖剩余天数。</p>
-                    </div>
-
-                    <div id="member-status-card" class="member-status-card member-status-panel">
-                        <div class="loading">加载中...</div>
-                    </div>
-
-                    <div class="member-plans" aria-label="会员套餐">
-                        <div class="member-plan-card">
-                            <div class="member-plan-kicker">功能会员</div>
-                            <div class="member-plan-title-row">
-                                <div>
-                                    <h3>初级会员</h3>
-                                    <p class="member-plan-desc">开通后可使用以下教务工具。</p>
-                                </div>
-                                <p class="member-plan-price">3 元<span>/ 半年</span></p>
-                            </div>
-                            <ul class="member-plan-list">
-                                {{ member_tool_benefits(grades_require_member | default(true)) }}
-                                <li>到期前续费会自动顺延有效期</li>
-                            </ul>
-                            <button class="btn-primary btn-full" type="button" onclick="showPayDialog('basic')">开通初级会员</button>
+                <div class="member-container member-dashboard">
+                    <header class="member-overview">
+                        <h2>会员权益</h2>
+                        <div id="member-status-card" class="member-status-card member-status-panel" aria-live="polite">
+                            <div class="loading">正在读取会员状态…</div>
                         </div>
+                    </header>
 
-                        <div class="member-plan-card member-plan-advanced">
-                            <div class="member-plan-kicker">支持会员</div>
-                            <div class="member-plan-title-row">
-                                <div>
-                                    <h3>高级会员</h3>
-                                    <p class="member-plan-desc">包含初级会员全部实用功能，主要用于支持项目持续维护。</p>
-                                </div>
-                                <p class="member-plan-price">5 元<span>/ 半年</span></p>
+                    <div class="member-offers">
+                        <section class="member-offer" aria-labelledby="member-basic-title">
+                            <div class="member-offer-head">
+                                <h3 id="member-basic-title">基础会员</h3>
+                                <p class="member-offer-price"><strong>¥3</strong><span>/ 半年</span></p>
                             </div>
-                            <ul class="member-plan-list">
-                                {{ member_tool_benefits(grades_require_member | default(true)) }}
-                                <li>到期前续费会自动顺延有效期</li>
-                            </ul>
-                            <button class="btn-primary btn-full" type="button" onclick="showPayDialog('advanced')">开通高级会员</button>
+                            <div class="member-offer-body">
+                                <ul class="member-benefits" role="list">
+                                    {{ member_tool_benefits(grades_require_member | default(true)) }}
+                                </ul>
+                                <div class="member-offer-action">
+                                    <button class="btn-primary" type="button" onclick="showPayDialog('basic')">开通基础会员</button>
+                                    <p>到期前续费，有效期自动顺延</p>
+                                </div>
+                            </div>
+                        </section>
+
+                        <div class="member-offer-side">
+                            <section class="member-support" aria-labelledby="member-support-title">
+                                <div class="member-support-head">
+                                    <h3 id="member-support-title">支持项目维护</h3>
+                                    <p class="member-offer-price"><strong>¥5</strong><span>/ 半年</span></p>
+                                </div>
+                                <p class="member-support-note">你什么也不会额外得到，但是会让管理员很开心</p>
+                                <div class="member-support-action">
+                                    <span>含相同的基础会员权益</span>
+                                    <button class="btn-secondary" type="button" onclick="showPayDialog('advanced')">支持维护</button>
+                                </div>
+                            </section>
+                            <section class="member-activity" aria-labelledby="member-orders-title">
+                                <h3 id="member-orders-title">支付记录</h3>
+                                <div id="active-pay-links" class="active-pay-links"></div>
+                                <div id="member-orders-content" class="member-orders-content" aria-live="polite"></div>
+                            </section>
                         </div>
                     </div>
 
-                    <div id="active-pay-links" class="active-pay-links"></div>
-                    <div id="member-orders-content" class="member-orders-content"></div>
-                    <div id="invitation-card" class="invitation-card">
-                        <h3>邀请与返佣</h3>
+                    <section id="invitation-card" class="invitation-card" aria-labelledby="member-referral-title">
+                        <h3 id="member-referral-title">邀请与返佣</h3>
                         <div id="invitation-link-content" class="invitation-link-content">
                             <div class="loading">加载中...</div>
                         </div>
                         <div id="invitation-earnings-content">
                             <div class="loading">加载中...</div>
                         </div>
-                    </div>
+                    </section>
                 </div>
             </div>
             {% endif %}

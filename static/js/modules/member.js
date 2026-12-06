@@ -4,6 +4,7 @@ import { getDeviceId } from './auth.js';
 import { renderRetryState } from './feedback.js';
 import { closeUiModal, openUiModal, requestUiConfirmation, showUiToast } from './ui.js';
 const resources = pageResources('member');
+const memberPlanNames = { basic: '基础会员', advanced: '基础会员（支持项目）' };
 
 export function mountMember() { return loadMemberPage(); }
 export function unmountMember() { resources.dispose(); }
@@ -36,17 +37,15 @@ export async function loadMemberStatus(targetId = 'member-status-card') {
         state.currentMemberStatus = d || null;
         if (!d.is_member) {
             if (d.expire_time && d.is_expired) {
-                const typeMap = { basic: '初级会员', advanced: '高级会员' };
-                card.innerHTML = `<div class="member-status-expired"><span>您的${typeMap[d.member_type] || '会员'}已于 ${d.expire_time.slice(0, 10)} 到期</span><span>，请续费继续享受会员服务。</span></div>`;
+                card.innerHTML = `<div class="member-status-expired"><span>您的${memberPlanNames[d.member_type] || '会员'}已于 ${d.expire_time.slice(0, 10)} 到期</span><span>，请续费继续享受会员服务。</span></div>`;
             } else {
                 card.innerHTML = `<div class="member-status-none">您当前没有会员，开通会员解锁更多功能。</div>`;
             }
         } else {
-            const typeMap = { basic: '初级会员', advanced: '高级会员' };
             const badgeClass = d.member_type === 'advanced' ? 'member-badge-advanced' : 'member-badge-basic';
             card.innerHTML = `
                 <div class="member-status-active">
-                    <span class="member-badge ${badgeClass}">${typeMap[d.member_type] || '会员'}</span>
+                    <span class="member-badge ${badgeClass}">${memberPlanNames[d.member_type] || '会员'}</span>
                     <span class="member-expire">有效期至：${d.expire_time ? d.expire_time.slice(0, 10) : '未知'}</span>
                 </div>`;
         }
@@ -312,13 +311,12 @@ export async function loadMemberOrders() {
         // 检查是否有有效支付链接
         const activeOrders = data.data.filter(o => o.active_pay_url);
         if (activeOrders.length > 0 && payLinksDiv) {
-            const typeMap = { basic: '初级会员', advanced: '高级会员' };
             let linksHtml = '<div class="member-pay-links-title">有效期内的支付链接</div>';
             for (const order of activeOrders) {
                 const expireMin = Math.ceil(order.expire_seconds / 60);
                 linksHtml += `
                     <div class="member-pay-link-row">
-                        <span>${typeMap[order.member_type]} ¥${order.amount} · <span class="member-order-error">剩余${expireMin}分钟</span></span>
+                        <span>${memberPlanNames[order.member_type]} ¥${order.amount} · <span class="member-order-error">剩余${expireMin}分钟</span></span>
                         <button type="button" data-member-type="${escapeHtml(order.member_type)}" data-pay-type="${escapeHtml(order.pay_type || 'alipay')}" onclick="resumeMemberPay(this)" class="btn-primary member-order-pay">立即支付</button>
                     </div>`;
             }
@@ -326,7 +324,6 @@ export async function loadMemberOrders() {
             payLinksDiv.style.display = 'block';
         }
 
-        const typeMap = { basic: '初级会员', advanced: '高级会员' };
         const statusMap = { pending: '待支付', paid: '已支付', failed: '失败' };
         let html = '<div class="orders-list">';
         for (const order of data.data) {
@@ -334,7 +331,7 @@ export async function loadMemberOrders() {
             html += `
                 <div class="order-item">
                     <div class="order-info">
-                        <span class="order-type">${typeMap[order.member_type] || order.member_type}</span>
+                        <span class="order-type">${memberPlanNames[order.member_type] || order.member_type}</span>
                         <span class="order-amount">¥${order.amount}</span>
                         <span class="order-status order-status-${order.status}">${statusMap[order.status] || order.status}${payLinkHtml}</span>
                     </div>
@@ -359,11 +356,11 @@ export function updatePayTypeUI() {
 export function showPayDialog(memberType) {
     state._currentPayMemberType = memberType;
     const prices = { basic: '3', advanced: '5' };
-    const typeNames = { basic: '初级会员', advanced: '高级会员' };
+    const dialogTitles = { basic: '开通基础会员', advanced: '支持项目维护' };
     const defaultPay = document.getElementById('pay-type-alipay');
     if (defaultPay) defaultPay.checked = true;
     updatePayTypeUI();
-    document.getElementById('pay-modal-title').textContent = `开通${typeNames[memberType]}`;
+    document.getElementById('pay-modal-title').textContent = dialogTitles[memberType];
     document.getElementById('pay-modal-desc').textContent = `价格：¥${prices[memberType]}/半年，续费会自动叠加到原到期日后`;
     document.getElementById('pay-error').textContent = '';
     document.getElementById('pay-confirm-btn').disabled = false;

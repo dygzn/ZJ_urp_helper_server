@@ -249,7 +249,8 @@
     min-width: 0;
 }
 :where(body.urp-app) :where(#page-home) .home-member-copy strong { font-size: 14px; font-weight: 650; line-height: 1.45; color: var(--ui-ink); }
-:where(body.urp-app) :where(#page-home) .home-member-copy span { font-size: 12px; line-height: 1.5; color: var(--ui-muted); }
+:where(body.urp-app) :where(#page-home) .home-member-copy :is(time, span) { font-size: 12px; line-height: 1.5; color: var(--ui-muted); }
+:where(body.urp-app) :where(#page-home) .home-member-copy time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 :where(body.urp-app) :where(#page-home) .home-member-cta { flex: 0 0 auto; white-space: nowrap; }
 :where(body.urp-app) :where(#page-home) .event-card {
     display: flex;
@@ -488,6 +489,144 @@
 :where(body.urp-app) .member-plan-list { border: 0; background: transparent; padding: 0 0 16px; }
 :where(body.urp-app) .member-plan-list li::before { color: var(--ui-subtle); }
 :where(body.urp-app) .member-plan-list li::marker { color: var(--ui-subtle); }
+
+:where(#page-member) .member-dashboard { display: grid; gap: clamp(16px, 2.5vw, 24px); }
+:where(#page-member) .member-overview {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 24px;
+}
+:where(#page-member) .member-overview h2 {
+    margin: 0;
+    font-size: clamp(26px, 3vw, 38px);
+    font-weight: 720;
+}
+:where(#page-member) .member-overview .member-status-panel {
+    margin: 0;
+    padding: 9px 12px;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-surface);
+    box-shadow: none;
+    font-size: 13px;
+}
+:where(#page-member) .member-offers {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    align-items: start;
+    gap: clamp(14px, 2.2vw, 24px);
+}
+:where(#page-member) .member-offer-side { display: grid; gap: 14px; min-width: 0; }
+:where(#page-member) :is(.member-offer, .member-support, .member-activity, .member-dashboard .invitation-card) {
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius);
+    background: var(--ui-surface);
+    box-shadow: none;
+    min-width: 0;
+}
+:where(#page-member) .member-offer { overflow: hidden; }
+:where(#page-member) :is(.member-offer-head, .member-support-head, .member-support-action) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+}
+:where(#page-member) :is(.member-offer-head, .member-offer-body, .member-support, .member-activity, .member-dashboard .invitation-card) {
+    padding: clamp(16px, 2.6vw, 26px);
+}
+:where(#page-member) .member-offer-head {
+    background: var(--ui-accent-soft);
+    color: var(--ui-accent);
+    border-bottom: 1px solid var(--ui-line);
+}
+:where(#page-member) :is(.member-offer, .member-support, .member-activity, .invitation-card) h3 {
+    margin: 0;
+    font-size: 17px;
+    line-height: 1.35;
+    font-weight: 680;
+}
+:where(#page-member) .member-offer-head h3 { font-size: clamp(22px, 3vw, 30px); }
+:where(#page-member) .member-offer-price {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: baseline;
+    gap: 5px;
+    white-space: nowrap;
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+}
+:where(#page-member) .member-offer-price strong { font-size: 22px; line-height: 1; letter-spacing: -.04em; }
+:where(#page-member) .member-offer-head .member-offer-price strong { font-size: clamp(32px, 4vw, 48px); }
+:where(#page-member) .member-offer-price span { color: var(--ui-muted); font-size: 12px; }
+:where(#page-member) .member-benefits {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+:where(#page-member) .member-benefits li { position: relative; padding-inline-start: 18px; }
+:where(#page-member) .member-benefits li::before {
+    content: "";
+    position: absolute;
+    inset: 4px auto auto 2px;
+    width: 6px;
+    height: 10px;
+    border: solid var(--ui-accent);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+}
+:where(#page-member) .member-benefits strong { display: block; color: var(--ui-ink); font-size: 14px; }
+:where(#page-member) .member-benefits span { display: block; color: var(--ui-muted); font-size: 12px; line-height: 1.55; }
+:where(#page-member) .member-offer-action { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--ui-line); }
+:where(#page-member) .member-offer-action .btn-primary { width: 100%; }
+:where(#page-member) .member-offer-action p { margin: 6px 0 0; font-size: 12px; text-align: center; color: var(--ui-muted); }
+:where(#page-member) .member-support { background: var(--ui-surface-soft); }
+:where(#page-member) .member-support-note { margin: 10px 0 14px; color: var(--ui-ink); font-size: 14px; }
+:where(#page-member) .member-support-action { flex-wrap: wrap; border-top: 1px solid var(--ui-line); padding-top: 12px; }
+:where(#page-member) .member-support-action span { font-size: 12px; color: var(--ui-muted); }
+:where(#page-member) .member-support-action .btn-secondary { flex: 0 0 auto; }
+:where(#page-member) .member-activity :is(.member-orders-content, .active-pay-links) {
+    margin: 10px 0 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
+:where(#page-member) .member-activity .member-orders-empty { padding: 0; margin: 0; color: var(--ui-muted); text-align: left; }
+:where(#page-member) .member-dashboard .invitation-card { margin: 0; }
+:where(#page-member) .member-dashboard .invitation-card h3 { margin-bottom: 12px; }
+:where(#page-member) .member-dashboard .earnings-summary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 18px;
+    background: var(--ui-surface-soft);
+    border: 1px solid var(--ui-line);
+}
+:where(#page-member) .member-dashboard :is(.earnings-row, .order-item, .member-pay-link-row) { gap: 8px; flex-wrap: wrap; }
+:where(#page-member) .member-dashboard .earnings-row-total { border: 0; margin: 0; padding: 5px 0; }
+:where(#page-member) .member-dashboard .earnings-amount { font-variant-numeric: tabular-nums; }
+:where(#page-member) .member-dashboard .earnings-total {
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-block: 12px;
+}
+:where(#page-member) .member-dashboard .earnings-total .btn-withdraw { margin-inline-start: auto; min-height: var(--ui-control-height); }
+:where(#page-member) .member-dashboard .invite-hint { background: var(--ui-surface-soft); color: var(--ui-muted); text-align: start; }
+:where(#page-member) .member-dashboard .order-info { flex-wrap: wrap; }
+:where(#page-member) .member-dashboard .invitation-link-input { min-width: 0; }
+@media (max-width: 760px) {
+    :where(#page-member) .member-overview .member-status-panel { width: 100%; }
+    :where(#page-member) .member-offers { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 380px) {
+    :where(#page-member) .member-dashboard .earnings-summary { grid-template-columns: minmax(0, 1fr); }
+}
+
 :where(body.urp-app) .service-status-text { font-size: 26px; font-weight: 650; line-height: 1.45; }
 :where(body.urp-app) .service-status-card { padding: 28px; }
 :where(body.urp-app) .service-contact-trigger { border-radius: var(--ui-radius-sm); box-shadow: none; }
@@ -642,6 +781,7 @@
 }
 @media (max-width: 768px) {
     :where(body.urp-app) .content-wrapper { padding: 22px 16px 24px; }
+    :where(body.urp-app) .content-wrapper:has(> #page-member.active) { padding-block-start: max(22px, env(safe-area-inset-top)); }
     :where(body.urp-app) :where(#page-home) .event-card { padding: 16px; gap: 10px 12px; }
     :where(body.urp-app) :where(#page-home) .event-title { font-size: 20px; }
     :where(body.urp-app) :where(#page-home) .event-countdown-box { min-width: 84px; padding: 8px 12px; }

@@ -346,6 +346,7 @@ export function applyMemberPreviewUi(memberData) {
 
     const banner = document.getElementById('home-member-banner');
     const title = document.getElementById('home-member-title');
+    const expiry = document.getElementById('home-member-expiry');
     const desc = document.getElementById('home-member-desc');
     const cta = document.getElementById('home-member-cta');
     const proGroup = document.querySelector('.home-pro-group');
@@ -359,9 +360,16 @@ export function applyMemberPreviewUi(memberData) {
         badge.textContent = active ? '已解锁' : '会员';
     });
 
+    if (expiry) {
+        const activeExpiry = active ? expireDate : '';
+        expiry.hidden = !activeExpiry;
+        expiry.dateTime = activeExpiry;
+        expiry.textContent = activeExpiry ? `有效期至 ${activeExpiry}` : '';
+    }
+
     if (title && desc && cta) {
         if (active) {
-            title.textContent = expireDate ? `${typeName}生效中 · 有效期至 ${expireDate}` : `${typeName}生效中`;
+            title.textContent = `${typeName}生效中`;
             desc.textContent = '会员功能已解锁，邀请同学可享返佣';
             cta.textContent = '续费 / 返佣';
         } else if (expired) {

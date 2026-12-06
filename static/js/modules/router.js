@@ -85,7 +85,7 @@ export function switchPage(pageName, params = {}) {
         'lab': '实验提交',
         'course-selection': '网上选课',
         'chat': '公共聊天室',
-        'member': '会员购买',
+        'member': '会员权益',
     };
     const pageTitle = titles[pageName] || '首页';
     document.getElementById('page-title').textContent = pageTitle;

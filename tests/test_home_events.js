@@ -63,6 +63,31 @@ test('home highlights the next class and its teaching day', () => {
     assert.doesNotMatch(content.innerHTML, /程序设计/);
 });
 
+test('home displays the membership expiry separately and clears it when there is no active expiry', () => {
+    const { context } = homeContext();
+    const title = {};
+    const expiry = { hidden: true };
+    const cta = { classList: { toggle() {} } };
+    context.document.getElementById = id => ({
+        'home-member-title': title, 'home-member-expiry': expiry,
+        'home-member-desc': {}, 'home-member-cta': cta,
+    }[id] || null);
+    context.document.querySelector = () => null;
+    context.document.querySelectorAll = () => [];
+    vm.runInContext("currentUsername = 'student'; isGuestMode = false;", context);
+
+    context.applyMemberPreviewUi({ is_member: true, member_type: 'advanced', expire_time: '4765-08-19 12:00:00' });
+    assert.equal(title.textContent, '高级会员生效中');
+    assert.equal(expiry.textContent, '有效期至 4765-08-19');
+    assert.equal(expiry.dateTime, '4765-08-19');
+    assert.equal(expiry.hidden, false);
+
+    context.applyMemberPreviewUi({ is_expired: true, expire_time: '2026-10-01 12:00:00' });
+    assert.equal(title.textContent, '会员已于 2026-10-01 到期');
+    assert.equal(expiry.hidden, true);
+    assert.equal(expiry.textContent, '');
+});
+
 test('home exam reminders retain the end time and label the countdown as an exam', () => {
     const { context, content } = homeContext();
     context.displayUrgentEvent({ current: null, next: { type: 'exam', title: '软件工程',
