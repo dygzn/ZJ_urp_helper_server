@@ -269,6 +269,8 @@ log_format urp '$remote_addr [$time_local] "$request_method $urp_log_uri $server
 
 ### 实验报告提交
 
+实验站登录成功后，服务按学号和设备将 Cookie 保存在 `data/lab-cookies/`。服务重启或列表缓存到期后，会先用 Cookie 读取实验列表。实验站确认会话过期后，已绑定密码的账号会自动重新登录，其他账号需要输入密码。解除实验站密码绑定会清理该学号的 Cookie。十分钟临时登录的实验站 Cookie 仅保存在内存中。
+
 生成并配置独立的 `LAB_CREDENTIAL_KEY`，格式与 `URP_CREDENTIAL_KEY` 相同。确认服务器可以访问目标实验站，并适配 `services/lab_service.py` 中的固定地址、安全跳转校验及 WebForms 流程。实验系统独立于 URP，各学校需分别核对；仅修改教务 URL 无法完成实验站适配。
 
 ### 会员支付

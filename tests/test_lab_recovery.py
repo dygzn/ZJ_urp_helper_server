@@ -1,6 +1,8 @@
 """实验会话恢复的离线回归；不向真实实验站提交文件。"""
 import time
 import unittest
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -32,9 +34,84 @@ def state(page=None, expired=False):
 class LabRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.key = ('student', 'device')
+        directory = tempfile.TemporaryDirectory(dir='.')
+        self.addCleanup(directory.cleanup)
+        root = patch.object(lab, 'COOKIE_ROOT', Path(directory.name))
+        root.start()
+        self.addCleanup(root.stop)
         self.states = patch.dict(lab._states, {}, clear=True)
         self.states.start()
         self.addCleanup(self.states.stop)
+
+    def authenticated_state(self, key):
+        live = lab._new_state()
+        live.update(page=listing(), list_url=URL)
+        live['session'].cookies.set('sid', 'first', domain='192.168.16.235', path='/student')
+        lab._put(key, live)
+        return live
+
+    def test_query_reuses_cookie_after_restart_without_a_bound_password(self):
+        self.authenticated_state(self.key)
+        def upstream(session, method, url):
+            self.assertEqual((method, url), ('GET', URL))
+            self.assertEqual(session.cookies.get('sid'), 'first')
+            session.cookies.set('sid', 'renewed', domain='192.168.16.235', path='/student')
+            return listing()
+
+        with patch.object(lab, '_request', side_effect=upstream), patch.object(lab, 'login_and_list') as login, \
+             patch.object(lab, 'read_credential') as password:
+            self.assertEqual(lab.query_list(self.key)['semester'], 'spring')
+            lab._states.clear()
+            self.assertIsNone(lab.restore_listing(('student', 'another-device')))
+            with patch.object(lab, '_request', return_value=listing()) as request:
+                self.assertEqual(lab.query_list(self.key)['semester'], 'spring')
+            cookie = next(iter(request.call_args.args[0].cookies))
+            self.assertEqual((cookie.value, cookie.path), ('renewed', '/student'))
+            password.assert_not_called()
+            login.assert_not_called()
+
+    def test_confirmed_expiry_discards_cookie_and_uses_saved_password_once(self):
+        self.authenticated_state(self.key)
+        lab.session_snapshot(self.key)
+        lab._states.clear()
+        with patch.object(lab, '_request', return_value=LOGIN_PAGE), \
+             patch.object(lab, 'read_credential', return_value='saved') as password, \
+             patch.object(lab, 'login_and_list', return_value={'items': []}) as login:
+            self.assertEqual(lab.query_list(self.key), {'items': []})
+            self.assertIsNone(lab.restore_listing(self.key))
+        password.assert_called_once_with('student')
+        login.assert_called_once_with(self.key, 'student', 'saved')
+
+    def test_network_failure_keeps_cookie_for_next_attempt(self):
+        self.authenticated_state(self.key)
+        lab.session_snapshot(self.key)
+        lab._states.clear()
+        with patch.object(lab, '_request', side_effect=[lab.LabError('连接超时'), listing()]), \
+             patch.object(lab, 'login_and_list') as login, patch.object(lab, 'read_credential') as password:
+            with self.assertRaisesRegex(lab.LabError, '连接超时'):
+                lab.query_list(self.key)
+            self.assertEqual(lab.query_list(self.key)['semester'], 'spring')
+            login.assert_not_called()
+            password.assert_not_called()
+
+    def test_temporary_cookie_cannot_be_restored_by_a_persistent_login(self):
+        key = ('student', ('temporary', 'device'))
+        self.authenticated_state(key)
+        with patch.object(lab, '_request', return_value=listing()) as upstream:
+            self.assertEqual(lab.query_list(key)['semester'], 'spring')
+            lab.forget_temporary_lab_session(*self.key)
+            self.assertIsNone(lab.restore_listing(key))
+            self.assertIsNone(lab.restore_listing(self.key))
+            upstream.assert_called_once()
+
+    def test_binding_password_requires_successful_upstream_verification(self):
+        self.authenticated_state(self.key)
+        with patch.object(lab, 'login_and_list', side_effect=lab.LabError('密码错误')) as login, \
+             patch.object(lab, 'save_credential') as save:
+            with self.assertRaisesRegex(lab.LabError, '密码错误'):
+                lab.query_list(self.key, 'wrong', bind_password=True)
+            login.assert_called_once_with(self.key, 'student', 'wrong')
+            save.assert_not_called()
 
     def run_upload(self, old, fresh, first_expired=False, **context):
         lab._states[self.key] = old

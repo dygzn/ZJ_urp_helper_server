@@ -5,6 +5,7 @@ import os
 import tempfile
 from contextlib import nullcontext
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from cryptography.fernet import Fernet
@@ -52,7 +53,52 @@ EMPTY_PROJECT_HTML = '''<form><select name="ddlxq"><option selected="selected" v
 <select name="ddlBaoGaoType"><option selected="selected" value="按实验项目">按实验项目</option></select></form>'''
 
 
+def setUpModule():
+    directory = tempfile.TemporaryDirectory(dir='.')
+    unittest.addModuleCleanup(directory.cleanup)
+    root = patch.object(lab, 'COOKIE_ROOT', Path(directory.name))
+    root.start()
+    unittest.addModuleCleanup(root.stop)
+
+
 class LabServiceTests(unittest.TestCase):
+    def test_login_cookie_restores_status_and_unbinding_revokes_it(self):
+        from routes.lab_routes import query, status
+        app = Flask(__name__)
+        key = ('cookie-test-student', 'cookie-test-device')
+        headers = {'X-Device-ID': key[1]}
+        account = {'username': key[0]}
+        url = lab.BASE + '/student/xkkebiaoForKC.aspx?sid=1'
+
+        def upstream(session, method, target, **kwargs):
+            if target == lab.LOGIN and method == 'GET':
+                return SimpleNamespace(text='<form></form>')
+            if target == lab.CAPTCHA:
+                return SimpleNamespace(content=b'GIF89a-test-image')
+            if target == lab.LOGIN and method == 'POST':
+                session.cookies.set('sid', 'valid', domain='192.168.16.235', path='/')
+                return SimpleNamespace(url=lab.BASE + '/Main/Main.aspx', text=f'<a href="{url}">实验</a>')
+            self.assertEqual((method, target, session.cookies.get('sid')), ('GET', url, 'valid'))
+            return SimpleNamespace(url=url, text=HTML)
+
+        with patch.dict(lab._states, {}, clear=True), patch.object(lab, '_request', side_effect=upstream) as request, \
+             patch('ddddocr.DdddOcr', return_value=SimpleNamespace(classification=lambda _: 'AB12')), \
+             patch.object(lab, 'read_credential') as password, patch.object(lab, 'credential_status', return_value=False):
+            with app.test_request_context('/api/lab/query', method='POST', json={'password': 'test'}, headers=headers):
+                self.assertTrue(query.__wrapped__(account).json['success'])
+            lab._states.clear()
+            request.reset_mock()
+            with app.test_request_context('/api/lab/status', headers=headers):
+                result = status.__wrapped__(account).json
+            self.assertTrue(result['logged_in'])
+            self.assertEqual(result['data']['semester'], '2026-1')
+            request.assert_called_once()
+            password.assert_not_called()
+            with patch.object(lab, 'get_db', return_value=nullcontext(Mock())):
+                lab.remove_credential(key[0])
+            self.assertIsNone(lab.restore_listing(key))
+            request.assert_called_once()
+
     def test_project_query_status_and_upload_restore_the_selected_course(self):
         url = lab.BASE + '/student/xkkebiaoForKC.aspx'
         course_page = SimpleNamespace(url=url, text=COURSE_HTML)

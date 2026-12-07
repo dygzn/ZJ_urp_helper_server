@@ -9,11 +9,13 @@ import threading
 import time
 import weakref
 from functools import wraps
+from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
 from database import get_db
+from services.config_service import save_json_file
 
 
 BASE = 'http://192.168.16.235'
@@ -28,30 +30,40 @@ UPLOAD_SIZE_ERRORS = {
     500: r'maximum request length exceeded|超过了?最大请求长度',
 }
 SESSION_TTL = 30 * 60
+COOKIE_ROOT = Path('data/lab-cookies')
 _states = {}
 _states_lock = threading.RLock()
 _operation_locks = weakref.WeakValueDictionary()
 _logger = logging.getLogger(__name__)
 
 
+def _account_lock(username):
+    with _states_lock:
+        lock = _operation_locks.get(username)
+        if lock is None:
+            lock = threading.RLock()
+            _operation_locks[username] = lock
+        return lock
+
+
 def _serialized(action):
-    """同一设备的 WebForms 查看与上传串行，避免报告页面上下文相互覆盖。"""
+    """同一账号的查询、上传及解绑串行，避免解绑后写回旧 Cookie。"""
     @wraps(action)
     def run(key, *args, **kwargs):
-        with _states_lock:
-            lock = _operation_locks.get(key)
-            if lock is None:
-                lock = threading.RLock()
-                _operation_locks[key] = lock
-        with lock:
-            return action(key, *args, **kwargs)
+        with _account_lock(key[0]):
+            result = action(key, *args, **kwargs)
+            with _states_lock:
+                state = _states.get(key)
+            if state and state.get('list_url'):
+                _save_cookies(key, state)
+            return result
     return run
 
 
 def forget_temporary_lab_session(username, device_id):
     """临时登录结束时，仅清掉这次设备的实验站会话。"""
-    with _states_lock:
-        _states.pop((username, device_id), None)
+    with _account_lock(username), _states_lock:
+        _states.pop((username, ('temporary', device_id)), None)
 
 
 class LabError(Exception):
@@ -136,12 +148,55 @@ def read_credential(username):
 
 
 def remove_credential(username):
-    with get_db() as conn:
-        conn.execute('DELETE FROM lab_credentials WHERE username = ?', (username,))
+    with _account_lock(username):
+        with get_db() as conn:
+            conn.execute('DELETE FROM lab_credentials WHERE username = ?', (username,))
+        with _states_lock:
+            for key in list(_states):
+                if key[0] == username:
+                    _states.pop(key, None)
+        for path in _cookie_directory(username).glob('*.json'):
+            path.unlink(missing_ok=True)
+
+
+def _cookie_directory(username):
+    return COOKIE_ROOT / hashlib.sha256(username.encode()).hexdigest()
+
+
+def _cookie_path(key):
+    username, device = key
+    if isinstance(device, tuple):  # 十分钟临时登录仅使用内存。
+        return None
+    return _cookie_directory(username) / (hashlib.sha256(device.encode()).hexdigest() + '.json')
+
+
+def _save_cookies(key, state):
+    jar = getattr(state.get('session'), 'cookies', None)
+    if not isinstance(jar, requests.cookies.RequestsCookieJar):
+        return
+    path = _cookie_path(key)
+    if path is None:
+        return
+    cookies = [{field: getattr(cookie, field) for field in ('name', 'value', 'domain', 'path', 'secure', 'expires')}
+               for cookie in jar if not cookie.is_expired()]
+    if cookies == state.get('saved_cookies'):
+        return
+    try:
+        if cookies:
+            save_json_file(path, {'list_url': state['list_url'], 'cookies': cookies})
+        else:
+            path.unlink(missing_ok=True)
+        state['saved_cookies'] = cookies
+    except OSError:
+        _logger.warning('无法保存实验站 Cookie')
+
+
+def _discard_session(key):
     with _states_lock:
-        for key in list(_states):
-            if key[0] == username:
-                _states.pop(key, None)
+        _states.pop(key, None)
+        path = _cookie_path(key)
+        if path:
+            path.unlink(missing_ok=True)
 
 
 def _safe_url(url):
@@ -199,14 +254,80 @@ def _put(key, state):
         _states[key] = state
 
 
-def _get(key):
+def _get(key, *, pending_login=False):
     with _states_lock:
         state = _states.get(key)
-        if not state or time.monotonic() - state['at'] > SESSION_TTL:
-            _states.pop(key, None)
-            raise LabSessionExpired('实验站会话已过期，请重新登录查询')
-        state['at'] = time.monotonic()
-        return state
+        if (state and (pending_login or 'login_html' not in state)
+                and time.monotonic() - state['at'] <= SESSION_TTL):
+            state['at'] = time.monotonic()
+            return state
+    if restore_listing(key) is not None:
+        with _states_lock:
+            state = _states.get(key)
+            if state:
+                return state
+    raise LabSessionExpired('实验站会话已过期，请重新登录查询')
+
+
+@_serialized
+def restore_listing(key):
+    """用当前设备的 Cookie 重新获取列表及其 WebForms 字段。"""
+    state = _new_state()
+    with _states_lock:
+        old = _states.get(key) or {}
+        jar = getattr(old.get('session'), 'cookies', None)
+        if old.get('list_url') and isinstance(jar, requests.cookies.RequestsCookieJar) and jar:
+            state['session'].cookies.update(jar)
+            state['list_url'] = old['list_url']
+            state['saved_cookies'] = old.get('saved_cookies')
+    if not state['list_url']:
+        path = _cookie_path(key)
+        if path is None:
+            return None
+        try:
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            state['list_url'] = _safe_url(saved['list_url'])
+            for cookie in saved['cookies']:
+                state['session'].cookies.set(**cookie)
+            state['saved_cookies'] = saved['cookies']
+        except FileNotFoundError:
+            return None
+        except (ValueError, TypeError, KeyError, LabError):
+            _discard_session(key)
+            return None
+        except OSError as exc:
+            raise LabError('实验站会话缓存暂时无法读取，请稍后重试') from exc
+    state['session'].cookies.clear_expired_cookies()
+    if not state['session'].cookies:
+        _discard_session(key)
+        return None
+    try:
+        state['page'] = _request(state['session'], 'GET', state['list_url'])
+        listing = parse_list(state)
+    except LabSessionExpired:
+        _discard_session(key)
+        return None
+    except LabHttpError as exc:
+        if exc.status_code != 401:
+            raise
+        _discard_session(key)
+        return None
+    _put(key, state)
+    return listing
+
+
+@_serialized
+def query_list(key, password=None, bind_password=False):
+    # 绑定一个新输入的密码前，必须先让实验站验证它。
+    if not (bind_password and password):
+        listing = restore_listing(key)
+        if listing is not None:
+            return listing
+    password = password or read_credential(key[0])
+    listing = login_and_list(key, key[0], password)
+    if bind_password:
+        save_credential(key[0], password)
+    return listing
 
 
 def new_captcha(key):
@@ -282,7 +403,7 @@ def login_and_list(key, username, password):
             raise LabError('实验站验证码识别失败，请稍后重试') from exc
         if len(captcha) != 4:
             continue
-        state = _get(key)
+        state = _get(key, pending_login=True)
         soup = BeautifulSoup(state['login_html'], 'html.parser')
         fields = _fields(soup)
         fields.update({'UserName': username, 'PassWord': password, 'txtIdentifyingCode': captcha})
@@ -310,10 +431,12 @@ def login_and_list(key, username, password):
     link = _find_list_link(BeautifulSoup(response.text, 'html.parser'))
     if not link:
         raise LabError('已登录，但未找到实验列表入口；请检查实验站页面是否改版')
-    state['list_url'] = link
     state['page'] = _request(state['session'], 'GET', link)
+    listing = parse_list(state)
+    state['list_url'] = link
+    state.pop('login_html', None)
     _put(key, state)
-    return parse_list(state)
+    return listing
 
 
 def parse_list(state):
@@ -392,19 +515,19 @@ def _with_relogin(key, action):
     try:
         return action()
     except LabSessionExpired:
-        forget_temporary_lab_session(*key)
+        _discard_session(key)
         if not credential_status(key[0]):
             raise
     try:
         password = read_credential(key[0])
         login_and_list(key, key[0], password)
     except LabError as exc:
-        forget_temporary_lab_session(*key)
+        _discard_session(key)
         raise LabSessionExpired(f'自动重新登录失败：{exc}。请重新输入实验站密码查询，无需解绑') from exc
     try:
         return action()
     except LabSessionExpired:
-        forget_temporary_lab_session(*key)
+        _discard_session(key)
         raise
 
 
@@ -643,7 +766,7 @@ def upload(key, item_id, kind, filename, data, semester=None, task_key=None, mod
     try:
         _check_session(result)
     except LabSessionExpired as exc:
-        forget_temporary_lab_session(*key)
+        _discard_session(key)
         if web:
             raise LabUploadUnverified(UNVERIFIED_UPLOAD) from exc
         raise LabSessionExpired('实验站登录已过期，未确认上传成功，请重新登录查询')

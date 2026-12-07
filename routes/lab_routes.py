@@ -19,9 +19,9 @@ def _key(user):
             raise lab.LabError('微信登录已失效，请重新登录')
         return local_upload.session_key(user['username'], session['openid'])
     device = request.headers.get('X-Device-ID', '').strip()
-    if not device or len(device) > 128:
+    if not device or len(device) > 128 or device.startswith('wechat-lab:'):
         raise lab.LabError('请使用已绑定的设备访问')
-    return user['username'], device
+    return user['username'], ('temporary', device) if user.get('temporary') else device
 
 
 def _result(action):
@@ -44,7 +44,7 @@ def _result(action):
 def status(user):
     def run():
         key = _key(user)
-        data = lab.session_snapshot(key)
+        data = lab.session_snapshot(key) or lab.restore_listing(key)
         return jsonify({'success': True, 'student_id': key[0],
                         'password_bound': lab.credential_status(user['username']),
                         'logged_in': data is not None, 'data': data})
@@ -56,12 +56,10 @@ def status(user):
 def query(user):
     def run():
         payload = request.get_json(silent=True) or {}
-        password = payload.get('password') or lab.read_credential(user['username'])
-        if not isinstance(password, str):
+        password = payload.get('password')
+        if password is not None and not isinstance(password, str):
             raise lab.LabError('参数格式不正确')
-        result = lab.login_and_list(_key(user), user['username'], password)
-        if payload.get('bind_password') is True:
-            lab.save_credential(user['username'], password)
+        result = lab.query_list(_key(user), password, payload.get('bind_password') is True)
         return jsonify({'success': True, 'data': result})
     return _result(run)
 

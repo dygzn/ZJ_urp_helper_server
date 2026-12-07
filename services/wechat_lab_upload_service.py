@@ -38,7 +38,7 @@ def _cipher():
 def create_ticket(username, openid, payload):
     task = task_fields(payload)
     key = session_key(username, openid)
-    listing = lab.session_snapshot(key)
+    listing = lab.session_snapshot(key) or lab.restore_listing(key)
     if not listing:
         raise lab.LabSessionExpired('实验站会话已过期，请重新登录查询')
     matches = [item for item in listing['items'] if item['task_key'] == task['task_key']]
