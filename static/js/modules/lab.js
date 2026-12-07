@@ -1,4 +1,5 @@
 import { getDeviceId } from './auth.js';
+import { convertImageReport } from './lab-report-pdf.js?v=1';
 import { pageResources } from './lifecycle.js';
 import { closeUiModal, openUiModal, registerModalCleanup } from './ui.js';
 
@@ -62,13 +63,6 @@ function byCourse(data) {
 function resultSummary(data) {
     const kind = byCourse(data) ? '条课程实验任务（按课程）' : '项实验项目';
     return `已查询到 ${data.items.length} ${kind}`;
-}
-
-function conversionFor(filename) {
-    const name = filename.toLowerCase();
-    if (/\.docx?$/.test(name)) return ['Word', 'https://www.ilovepdf.com/zh-cn/word_to_pdf'];
-    if (/\.(jpe?g|png)$/.test(name)) return ['图片', 'https://www.ilovepdf.com/zh-cn/jpg_to_pdf'];
-    return null;
 }
 
 function fillSelect(select, options, value) {
@@ -253,18 +247,57 @@ function syncUploadDialog() {
         el(`lab-${field}-choose`).hidden = Boolean(file);
         el(`lab-${field}-selection`).hidden = !file;
         el(`lab-${field}-name`).textContent = file?.name || '';
-        el(`lab-${field}-size`).textContent = file ? formatUploadSize(file.size) : '';
+        const size = file ? formatUploadSize(file.size) : '';
+        el(`lab-${field}-size`).textContent = field === 'file' && pending.preview?.compressed ? `${size} · 已自动压缩` : size;
         for (const action of ['choose', 'replace', 'remove']) el(`lab-${field}-${action}`).disabled = uploading;
     }
     const submit = el('lab-upload-submit');
     submit.disabled = uploading || !files.file;
-    submit.textContent = files.attachment ? '提交报告与附件' : '提交报告';
+    submit.textContent = files.attachment ? '确认提交报告与附件' : '确认提交报告';
 }
 
 function formatUploadSize(size) {
     if (size < 1024) return `${size} B`;
     if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
     return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function clearReportPreview(task) {
+    el('lab-report-preview').hidden = true;
+    el('lab-report-preview-open').removeAttribute('href');
+    el('lab-preview-pdf').removeAttribute('src');
+    el('lab-preview-image').removeAttribute('src');
+    if (!task.preview) return;
+    URL.revokeObjectURL(task.preview.fileUrl);
+    if (task.preview.imageUrl) URL.revokeObjectURL(task.preview.imageUrl);
+    task.preview = null;
+}
+
+function showPreviewPage(preview, index) {
+    const page = preview.pages[index];
+    if (!page) return;
+    if (preview.imageUrl) URL.revokeObjectURL(preview.imageUrl);
+    preview.imageUrl = URL.createObjectURL(page.image);
+    preview.index = index;
+    el('lab-preview-sheet').dataset.landscape = String(page.landscape);
+    el('lab-preview-image').src = preview.imageUrl;
+    el('lab-preview-counter').textContent = `第 ${index + 1} / ${preview.pages.length} 页 · ${page.name}`;
+    el('lab-preview-previous').disabled = index === 0;
+    el('lab-preview-next').disabled = index === preview.pages.length - 1;
+}
+
+function showReportPreview(task, result) {
+    const { file, pages, compressed } = result;
+    const fileUrl = URL.createObjectURL(file.type === 'application/pdf' ? file : new Blob([file], { type: 'application/pdf' }));
+    task.preview = { pages, compressed, fileUrl };
+    el('lab-report-preview-open').href = fileUrl;
+    el('lab-preview-pdf').hidden = Boolean(pages);
+    el('lab-preview-pages').hidden = !pages;
+    el('lab-preview-buttons').hidden = !pages || pages.length === 1;
+    if (pages) showPreviewPage(task.preview, 0);
+    else el('lab-preview-pdf').src = fileUrl;
+    task.files.file = file;
+    el('lab-report-preview').hidden = false;
 }
 
 function openLabUpload(button, report, context, task) {
@@ -288,7 +321,8 @@ function openLabUpload(button, report, context, task) {
         ? '原站已有附件。重新提交可能影响旧附件，请保留备份并在提交后核对。'
         : '未能核实原站提交与附件状态。如需附带附件或核对旧附件，请关闭弹窗后先点击“刷新任务与状态”。';
     el('lab-upload-progress').hidden = true;
-    el('lab-convert').hidden = true;
+    clearReportPreview(pending);
+    el('lab-file-preparing').textContent = '';
     for (const field of uploadFields) el(`lab-${field}-error`).textContent = '';
     uploadStatus('');
     syncUploadDialog();
@@ -296,29 +330,83 @@ function openLabUpload(button, report, context, task) {
     openUiModal(uploadModal(), { initialFocusSelector: '#lab-upload-title' });
 }
 
+function selectAttachment(files) {
+    const file = files[0];
+    let error = '';
+    if (files.length > 1) error = '每次只能选择一份附件';
+    else if (file && !file.size) error = '附件是空文件，请重新选择';
+    else if (file?.size > maxFileSize) error = '附件大小不能超过 20 MB';
+    pending.files.attachment = error ? null : file;
+    el('lab-attachment-error').textContent = error;
+    syncUploadDialog();
+    focusElement(el(`lab-attachment-${pending.files.attachment ? 'replace' : 'choose'}`));
+}
+
+async function selectReport(files) {
+    const task = pending;
+    task.reportPreparation?.abort();
+    task.reportPreparation = null;
+    task.files.file = null;
+    clearReportPreview(task);
+    const status = el('lab-file-preparing');
+    const error = el('lab-file-error');
+    status.textContent = '';
+    error.textContent = '';
+    const focused = document.activeElement;
+    syncUploadDialog();
+    if (!files.length) {
+        focusElement(el('lab-file-choose'));
+        return;
+    }
+
+    const preparation = new AbortController();
+    task.reportPreparation = preparation;
+    const { signal } = preparation;
+    const active = () => pending === task && !signal.aborted;
+    try {
+        const [file] = files;
+        if (files.some(entry => !entry.size)) throw new Error('所选报告中有空文件，请重新选择');
+        if (files.length === 1 && /\.pdf$/i.test(file.name)) {
+            if (file.size > maxFileSize) throw new Error('PDF 报告大小不能超过 20 MB');
+            if (await file.slice(0, 5).text() !== '%PDF-') throw new Error('无法读取这份 PDF，请重新选择有效的 PDF 报告');
+            if (active()) showReportPreview(task, { file });
+        } else if (files.every(entry => /\.(jpe?g|png)$/i.test(entry.name))) {
+            status.textContent = '正在生成 PDF 预览…';
+            const result = await convertImageReport(files, maxFileSize, {
+                signal,
+                onCompress: () => { if (active()) status.textContent = '报告超过 20 MB，正在压缩…'; },
+            });
+            if (active()) showReportPreview(task, result);
+        } else if (files.length === 1 && /\.docx?$/i.test(file.name)) {
+            throw new Error('请先将 Word 文档导出为 PDF，再选择该 PDF');
+        } else {
+            throw new Error('请选择一份 PDF，或选择一张或多张 JPG、PNG 图片');
+        }
+    } catch (reason) {
+        if (active()) {
+            clearReportPreview(task);
+            error.textContent = reason.message || '无法准备报告，请重新选择文件';
+        }
+    } finally {
+        if (active()) {
+            task.reportPreparation = null;
+            status.textContent = '';
+            const canMoveFocus = document.activeElement === focused || document.activeElement === document.body;
+            syncUploadDialog();
+            if (canMoveFocus) {
+                const target = el(task.preview ? 'lab-report-preview-title' : 'lab-file-choose');
+                focusElement(target);
+                if (task.preview) el('lab-report-preview').scrollIntoView?.({ block: 'start' });
+                else target.scrollIntoView?.({ block: 'nearest' });
+            }
+        }
+    }
+}
+
 function selectUploadFile(field, files) {
     if (!pending || pending.uploading || el(`lab-${field}-slot`).hidden) return;
-    const file = files[0];
-    const label = field === 'file' ? '报告' : '附件';
-    let error = '';
-    if (field === 'file') el('lab-convert').hidden = true;
-    if (files.length > 1) error = `每次只能选择一份${label}`;
-    else if (file && field === 'file' && !/\.pdf$/i.test(file.name)) {
-        const conversion = conversionFor(file.name);
-        if (conversion) {
-            el('lab-convert-text').textContent = `所选${conversion[0]}需先转换为 PDF。转换时请自行将文件上传至第三方 iLovePDF。`;
-            el('lab-convert-link').href = conversion[1];
-            el('lab-convert').hidden = false;
-        } else error = '请选择 PDF 报告';
-        pending.files[field] = null;
-    } else if (file && !file.size) error = `${label}是空文件，请重新选择`;
-    else if (file?.size > maxFileSize) error = `${label}大小不能超过 20 MB`;
-    else pending.files[field] = file || null;
-    if (error) pending.files[field] = null;
-    el(`lab-${field}-error`).textContent = error;
     uploadStatus('');
-    syncUploadDialog();
-    focusElement(el(`lab-${field}-${pending.files[field] ? 'replace' : 'choose'}`));
+    return field === 'file' ? selectReport(files) : selectAttachment(files);
 }
 
 function sendLabUpload(form, task) {
@@ -417,11 +505,27 @@ async function submitLabUpload(event) {
 }
 
 function initializeLabUpload() {
-    registerModalCleanup('lab-upload-modal', () => { pending = null; });
+    registerModalCleanup('lab-upload-modal', () => {
+        if (pending) {
+            pending.reportPreparation?.abort();
+            clearReportPreview(pending);
+        }
+        pending = null;
+    });
     const close = () => { if (!pending?.uploading) closeUiModal(uploadModal()); };
     resources.listen(el('lab-upload-close'), 'click', close);
     resources.listen(el('lab-upload-cancel'), 'click', close);
     resources.listen(el('lab-upload-form'), 'submit', submitLabUpload);
+    for (const [name, step] of [['previous', -1], ['next', 1]]) {
+        const button = el(`lab-preview-${name}`);
+        resources.listen(button, 'click', () => {
+            const preview = pending?.preview;
+            if (!preview?.pages) return;
+            const focused = document.activeElement === button;
+            showPreviewPage(preview, preview.index + step);
+            if (focused && button.disabled) focusElement(el(`lab-preview-${step === 1 ? 'previous' : 'next'}`));
+        });
+    }
     for (const field of uploadFields) {
         const input = el(`lab-${field}`);
         const drop = el(`lab-${field}-drop`);
@@ -432,7 +536,7 @@ function initializeLabUpload() {
         resources.listen(input, 'change', event => {
             const files = Array.from(event.target.files);
             event.target.value = '';
-            if (files.length) selectUploadFile(field, files);
+            if (files.length) return selectUploadFile(field, files);
         });
         resources.listen(drop, 'dragover', event => {
             event.preventDefault();
@@ -446,7 +550,7 @@ function initializeLabUpload() {
             event.preventDefault();
             drop.classList.toggle('is-dragging', false);
             const files = Array.from(event.dataTransfer.files);
-            if (files.length) selectUploadFile(field, files);
+            if (files.length) return selectUploadFile(field, files);
         });
     }
     resources.listen(uploadModal(), 'dragover', event => event.preventDefault());

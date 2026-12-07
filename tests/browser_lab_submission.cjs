@@ -7,12 +7,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '..');
-const html = execFileSync(path.join(root, '.venv/bin/python'), ['-c', `
+const html = execFileSync(process.env.URP_PYTHON || path.join(root, '.venv/bin/python'), ['-c', `
 from jinja2 import Environment, FileSystemLoader
 env = Environment(loader=FileSystemLoader('templates'))
 env.globals['static_versioned'] = lambda filename: '/static/' + filename
 print(env.get_template('index.html').render(ad={'enabled': False}))
-`], { cwd: root, encoding: 'utf8' });
+`], { cwd: root, encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
 const tasks = {
     semester: 'autumn', mode: '按课程', headers: ['编号', '课程', '课序号', '教师', '班级', '考核'],
     modes: ['按课程', '按实验项目'].map(value => ({ value, label: value })),
@@ -29,6 +29,46 @@ const withStatus = () => ({ ...tasks, items: tasks.items.map(item => ({ ...item,
 const report = { name: `report-${'measurement-data-'.repeat(9)}.pdf`, mimeType: 'application/pdf',
     buffer: Buffer.from('%PDF-1.7\n offline') };
 const attachment = { name: `attachment-${'long-'.repeat(25)}.zip`, mimeType: 'application/zip', buffer: Buffer.from('offline ZIP') };
+
+async function selectImages(page, large, firstName) {
+    const files = await page.evaluateHandle(async ({ large, firstName }) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = large ? 3500 : 200;
+        canvas.height = large ? 3500 : 300;
+        const context = canvas.getContext('2d');
+        if (large) {
+            const pixels = context.createImageData(canvas.width, canvas.height);
+            let seed = 17;
+            for (let i = 0; i < pixels.data.length; i += 4) {
+                seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+                pixels.data.set([seed >>> 24, (seed >>> 16) & 255, (seed >>> 8) & 255, 255], i);
+            }
+            context.putImageData(pixels, 0, 0);
+        } else {
+            context.fillStyle = 'royalblue';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+        }
+        const exportImage = type => new Promise(resolve => canvas.toBlob(resolve, type, 0.99));
+        const transfer = new DataTransfer();
+        const first = await exportImage('image/jpeg');
+        transfer.items.add(new File([first], firstName, { type: first.type }));
+        if (!large) {
+            canvas.width = 300;
+            canvas.height = 200;
+            context.fillStyle = 'tomato';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+        }
+        const second = await exportImage(large ? 'image/jpeg' : 'image/png');
+        transfer.items.add(new File([second], large ? '01-second.jpg' : '01-second.png', { type: second.type }));
+        if (large) transfer.items.add(new File([first], '03-third.jpg', { type: first.type }));
+        return transfer;
+    }, { large, firstName });
+    try {
+        await page.locator('#lab-file-drop').dispatchEvent('drop', { dataTransfer: files });
+    } finally {
+        await files.dispose();
+    }
+}
 
 (async () => {
     const browser = await chromium.launch({ channel: 'chrome', headless: true });
@@ -52,6 +92,7 @@ const attachment = { name: `attachment-${'long-'.repeat(25)}.zip`, mimeType: 'ap
                 localStorage.setItem('urp_miniapp_notice_dismissed', '1');
             }, theme);
             let logins = 0, uploads = 0, statusReads = 0, expire = false, failedStatus = false;
+            let imageReport;
             let releaseUpload;
             const uploadGate = new Promise(resolve => { releaseUpload = resolve; });
             const errors = [];
@@ -60,10 +101,16 @@ const attachment = { name: `attachment-${'long-'.repeat(25)}.zip`, mimeType: 'ap
                     assert.equal(request.url, '/api/lab/upload');
                     const chunks = [];
                     for await (const chunk of request) chunks.push(chunk);
-                    const body = Buffer.concat(chunks).toString();
+                    const buffer = Buffer.concat(chunks);
+                    const body = buffer.toString('latin1');
                     assert.ok(body.includes('measurement') && body.includes('autumn'));
                     assert.ok(request.headers['x-device-id']);
                     assert.ok(body.includes('name="file"') && body.includes('name="attachment"'));
+                    assert.ok(body.includes(attachment.name) && body.includes(attachment.buffer.toString()));
+                    if (imageReport) {
+                        assert.ok(buffer.includes(imageReport.bytes), 'uploaded PDF must match the preview byte for byte');
+                        assert.ok(buffer.includes(Buffer.from(`filename="${imageReport.name}"`)));
+                    }
                     uploads++;
                     if (uploads === 1) {
                         response.writeHead(400, { 'Content-Type': 'application/json' });
@@ -204,7 +251,8 @@ const attachment = { name: `attachment-${'long-'.repeat(25)}.zip`, mimeType: 'ap
             }
             await page.locator('#lab-attachment').setInputFiles(attachment);
             assert.equal(uploads, 0);
-            assert.equal(await submit.textContent(), '提交报告与附件');
+            assert.equal(await submit.textContent(), '确认提交报告与附件');
+            assert.ok(await page.locator('#lab-report-preview').isVisible());
             assert.equal(await page.locator('#lab-file-name').textContent(), report.name);
             assert.ok(await page.locator('#lab-upload-form').evaluate(form =>
                 [form, ...form.querySelectorAll('.lab-upload-file-info, .lab-upload-body')]
@@ -257,7 +305,44 @@ const attachment = { name: `attachment-${'long-'.repeat(25)}.zip`, mimeType: 'ap
             assert.equal(await page.locator('.lab-report-unverified').count(), 0);
             await trigger.click();
             await dialog.waitFor();
-            await page.locator('#lab-file').setInputFiles(report);
+            if (theme === 'workspace' && (width === 390 || width === 1440)) {
+                const large = width === 390;
+                const firstName = large ? '02-first.jpg' : `02-${'图'.repeat(82)}.jpg`;
+                const expectedName = large ? '02-first-合并.pdf' : '实验报告-合并.pdf';
+                assert.notEqual(await page.locator('#lab-file').getAttribute('multiple'), null);
+                assert.equal(await page.locator('#lab-attachment').getAttribute('accept'), null);
+                await selectImages(page, large, firstName);
+                await page.getByText(`第 1 / ${large ? 3 : 2} 页 · ${firstName}`, { exact: true }).waitFor();
+                const previewImage = page.locator('#lab-preview-image');
+                await previewImage.evaluate(image => image.decode());
+                assert.equal(await page.locator('#lab-file-name').textContent(), expectedName);
+                assert.equal((await page.locator('#lab-file-size').textContent()).includes('已自动压缩'), large);
+                assert.ok(await page.locator('.lab-upload-body').evaluate(body => body.scrollWidth <= body.clientWidth + 1));
+                await page.screenshot({ path: `${preview}-image-preview.png` });
+                await page.getByRole('button', { name: '下一页', exact: true }).click();
+                await page.getByText(`第 2 / ${large ? 3 : 2} 页 · 01-second.${large ? 'jpg' : 'png'}`, { exact: true }).waitFor();
+                await previewImage.evaluate(image => image.decode());
+                if (!large) assert.equal(await page.locator('#lab-preview-sheet').getAttribute('data-landscape'), 'true');
+                await page.getByRole('button', { name: '上一页', exact: true }).click();
+                assert.equal(uploads, 2);
+                const pdf = await page.locator('#lab-report-preview-open').evaluate(async link => {
+                    const blob = await (await fetch(link.href)).blob();
+                    return new Promise(resolve => {
+                        const reader = new FileReader();
+                        reader.onload = () => resolve(reader.result.split(',')[1]);
+                        reader.readAsDataURL(blob);
+                    });
+                });
+                const bytes = Buffer.from(pdf, 'base64');
+                imageReport = { name: expectedName, bytes };
+                assert.ok(bytes.length <= 20 * 1024 * 1024);
+                assert.ok(bytes.toString('latin1', 0, 150).includes(`/Type /Pages /Count ${large ? 3 : 2}`));
+                const xref = Number(bytes.subarray(-48).toString().match(/startxref\n(\d+)/)[1]);
+                assert.equal(bytes.toString('ascii', xref, xref + 4), 'xref');
+                fs.writeFileSync(`${preview}-image-report.pdf`, bytes);
+            } else {
+                await page.locator('#lab-file').setInputFiles(report);
+            }
             await page.locator('#lab-attachment').setInputFiles(attachment);
             await submit.click();
             await page.getByText('文件已发送并已刷新状态，请核对下方文件名与原站状态', { exact: true }).waitFor();

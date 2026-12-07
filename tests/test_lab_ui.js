@@ -26,7 +26,7 @@ function element() {
     };
 }
 
-function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, report: true }], replies = {}) {
+function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, report: true }], replies = {}, convertImageReport) {
     const nodes = new Map();
     const get = id => {
         if (!nodes.has(id)) nodes.set(id, element());
@@ -48,7 +48,7 @@ function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, repor
     const uploadStages = [];
     const source = readDomainSource('lab') + '\ninitializeLab();\nglobalThis.remountLabForTest = () => { unmountLab(); labResources.activate(); return mountLab(); };';
     const context = {
-        document, window: {}, getDeviceId: () => 'device',
+        document, window: {}, getDeviceId: () => 'device', Blob, URL, AbortController, convertImageReport,
         openUiModal: () => {}, closeUiModal: () => {}, registerModalCleanup: () => {},
         XMLHttpRequest: class {
             upload = {};
@@ -128,14 +128,12 @@ test('course query labels returned rows as course experiment tasks', async () =>
     assert.equal(get('lab-list').children.length, 1);
 });
 
-for (const [filename, expectedUrl] of [
-    ['report.docx', 'https://www.ilovepdf.com/zh-cn/word_to_pdf'],
-    ['report.doc', 'https://www.ilovepdf.com/zh-cn/word_to_pdf'],
-    ['report.jpg', 'https://www.ilovepdf.com/zh-cn/jpg_to_pdf'],
-    ['report.jpeg', 'https://www.ilovepdf.com/zh-cn/jpg_to_pdf'],
-    ['report.png', 'https://www.ilovepdf.com/zh-cn/jpg_to_pdf'],
-]) {
-    test(`${filename} offers the correct external conversion without uploading`, async () => {
+function pdfFile(name = 'report.pdf') {
+    return new File(['%PDF-1.7\n offline'], name, { type: 'application/pdf' });
+}
+
+for (const filename of ['report.docx', 'report.doc']) {
+    test(`${filename} prompts the student to export a PDF`, async () => {
         const { get, requests } = labPage();
         await get('lab-query').listeners.click();
         get('lab-list').children[0].children[1].children[0].click();
@@ -143,24 +141,23 @@ for (const [filename, expectedUrl] of [
             files: [{ name: filename, size: 1024 }], value: filename,
         } });
 
-        assert.equal(get('lab-convert').hidden, false);
-        assert.equal(get('lab-convert-link').href, expectedUrl);
-        assert.match(get('lab-convert-text').textContent, /第三方/);
+        assert.match(get('lab-file-error').textContent, /Word.*导出为 PDF/);
         assert.equal(requests.filter(request => request.url === '/api/lab/upload').length, 0);
     });
 }
 
-test('PDF still uploads to the selected report after conversion guidance', async () => {
+test('PDF can be previewed and still uploads to the selected report', async () => {
     const { get, requests } = labPage();
     await get('lab-query').listeners.click();
     get('lab-list').children[0].children[1].children[1].click();
     await get('lab-file').listeners.change({ target: {
         files: [{ name: 'report.docx', size: 1024 }], value: 'report.docx',
     } });
-    const pdf = { name: 'report.pdf', size: 1024 };
+    const pdf = pdfFile();
     await get('lab-file').listeners.change({ target: { files: [pdf], value: 'report.pdf' } });
 
-    assert.equal(get('lab-convert').hidden, true);
+    assert.equal(get('lab-report-preview').hidden, false);
+    assert.match(get('lab-report-preview-open').href, /^blob:/);
     assert.equal(requests.filter(request => request.url === '/api/lab/upload').length, 0);
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
     const uploads = requests.filter(request => request.url === '/api/lab/upload');
@@ -168,6 +165,54 @@ test('PDF still uploads to the selected report after conversion guidance', async
     assert.equal(uploads[0].options.body.fields.item_id, '0');
     assert.equal(uploads[0].options.body.fields.kind, 'report');
     assert.equal(uploads[0].options.body.fields.file, pdf);
+});
+
+test('multiple images wait for conversion, show ordered pages and upload only the confirmed PDF', async () => {
+    const files = [new File(['a'], 'b.png'), new File(['b'], 'a.jpg')];
+    const pdf = pdfFile('b-合并.pdf');
+    let finish;
+    const { get, requests } = labPage(undefined, {}, selected => {
+        assert.deepEqual([...selected], files);
+        return new Promise(resolve => { finish = resolve; });
+    });
+    await get('lab-query').listeners.click();
+    get('lab-list').children[0].children[1].children[1].click();
+    const change = get('lab-file').listeners.change({ target: { files, value: '' } });
+    const submit = () => get('lab-upload-form').listeners.submit({ preventDefault() {} });
+    assert.equal(get('lab-upload-submit').disabled, true);
+    assert.match(get('lab-file-preparing').textContent, /生成 PDF/);
+    await submit();
+    assert.equal(requests.some(request => request.url === '/api/lab/upload'), false);
+    finish({ file: pdf, pages: files.map((file, index) => ({ name: file.name, image: file, landscape: Boolean(index) })), compressed: true });
+    await change;
+    assert.equal(get('lab-report-preview').hidden, false);
+    assert.match(get('lab-preview-counter').textContent, /1.*2.*b\.png/);
+    get('lab-preview-next').click();
+    assert.match(get('lab-preview-counter').textContent, /2.*2.*a\.jpg/);
+    assert.match(get('lab-file-size').textContent, /已自动压缩/);
+    assert.equal(requests.some(request => request.url === '/api/lab/upload'), false);
+    await submit();
+    assert.equal(requests.find(request => request.url === '/api/lab/upload').options.body.fields.file, pdf);
+});
+
+test('replacing images while they convert prevents their late result from changing the report', async () => {
+    let finish, signal;
+    const { get, requests } = labPage(undefined, {}, (_files, _maxBytes, preparation) => {
+        signal = preparation.signal;
+        return new Promise(resolve => { finish = resolve; });
+    });
+    await get('lab-query').listeners.click();
+    get('lab-list').children[0].children[1].children[1].click();
+    const select = (...files) => get('lab-file').listeners.change({ target: { files, value: '' } });
+    const first = select(new File(['a'], 'first.jpg'));
+    const replacement = pdfFile('replacement.pdf');
+    await select(replacement);
+    assert.equal(signal.aborted, true);
+    finish({ file: pdfFile('outdated.pdf'), pages: [] });
+    await first;
+    assert.equal(get('lab-file-name').textContent, replacement.name);
+    await get('lab-upload-form').listeners.submit({ preventDefault() {} });
+    assert.equal(requests.find(request => request.url === '/api/lab/upload').options.body.fields.file, replacement);
 });
 
 test('attachment rejection preserves the selected report for a corrected submission', async () => {
@@ -179,11 +224,11 @@ test('attachment rejection preserves the selected report for a corrected submiss
     await get('lab-query').listeners.click();
     get('lab-list').children[0].children[1].children[1].click();
     assert.equal(get('lab-attachment-slot').hidden, false);
-    const report = { name: 'report.pdf', size: 100 };
+    const report = pdfFile();
     const attachment = { name: 'data.zip', size: 50 };
-    get('lab-file').listeners.change({ target: { files: [report], value: '' } });
+    await get('lab-file').listeners.change({ target: { files: [report], value: '' } });
     get('lab-attachment').listeners.change({ target: { files: [attachment], value: '' } });
-    assert.equal(get('lab-upload-submit').textContent, '提交报告与附件');
+    assert.equal(get('lab-upload-submit').textContent, '确认提交报告与附件');
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
     assert.equal(requests.find(r => r.url === '/api/lab/upload').options.body.fields.attachment, attachment);
     assert.equal(get('lab-attachment-error').textContent, '附件无效');
@@ -197,7 +242,7 @@ test('network failure keeps the task locked and reports both upload stages witho
     await get('lab-query').listeners.click();
     const trigger = get('lab-list').children[0].children[1].children[1];
     trigger.click();
-    get('lab-file').listeners.change({ target: { files: [{ name: 'report.pdf', size: 100 }], value: '' } });
+    await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     const submit = () => get('lab-upload-form').listeners.submit({ preventDefault() {} });
     await submit();
     assert.deepEqual(uploadStages, ['正在上传文件 50%…', '文件已送达服务器，正在提交至实验站…']);
@@ -212,7 +257,7 @@ test('proxy request size rejection keeps both files and allows correction', asyn
     const { get } = labPage([item], { '/api/lab/upload': 'proxy-413' });
     await get('lab-query').listeners.click();
     get('lab-list').children[0].children[1].children[1].click();
-    get('lab-file').listeners.change({ target: { files: [{ name: 'report.pdf', size: 100 }], value: '' } });
+    await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     get('lab-attachment').listeners.change({ target: { files: [{ name: 'data.zip', size: 50 }], value: '' } });
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
     assert.match(get('lab-upload-status').textContent, /服务器大小限制/);
@@ -279,7 +324,7 @@ test('PDF request carries the original task identity and renders the refreshed s
     });
     await get('lab-query').listeners.click();
     get('lab-list').children[0].children[1].children[1].click();
-    await get('lab-file').listeners.change({ target: { files: [{ name: 'report.pdf', size: 100 }], value: '' } });
+    await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
     const request = requests.find(r => r.url === '/api/lab/upload');
     assert.equal(request.options.body.fields.task_key, 'course-a');
@@ -319,7 +364,7 @@ test('refreshed web upload keeps retry button enabled without error styling', as
     });
     await get('lab-query').listeners.click();
     get('lab-list').children[0].children[1].children[1].click();
-    get('lab-file').listeners.change({ target: { files: [{ name: 'report.pdf', size: 100 }], value: '' } });
+    await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
     assert.equal(get('lab-message').textContent, '文件已发送并已刷新状态，请核对下方文件名与原站状态');
     assert.equal(get('lab-message').classList.contains('lab-error'), false);
@@ -338,7 +383,7 @@ test('unbinding or switching students clears previous unverified upload locks', 
     await load();
     await get('lab-query').listeners.click();
     get('lab-list').children[0].children[1].children[1].click();
-    get('lab-file').listeners.change({ target: { files: [{ name: 'report.pdf', size: 100 }], value: '' } });
+    await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
     assert.equal(get('lab-list').children[0].children[1].children[1].disabled, true);
 
@@ -348,7 +393,7 @@ test('unbinding or switching students clears previous unverified upload locks', 
     assert.equal(get('lab-list').children[0].children[1].children[1].disabled, false);
 
     get('lab-list').children[0].children[1].children[1].click();
-    get('lab-file').listeners.change({ target: { files: [{ name: 'report.pdf', size: 100 }], value: '' } });
+    await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
     assert.equal(get('lab-list').children[0].children[1].children[1].disabled, true);
 

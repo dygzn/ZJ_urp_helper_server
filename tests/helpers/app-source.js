@@ -29,7 +29,7 @@ globalThis.DOMException ||= class extends Error {
 `;
     for (const name of files) {
         source += '\n' + fs.readFileSync(path.join(directory, `${name}.js`), 'utf8')
-            .replace(/^import .*;\n/gm, '')
+            .replace(/^import .*;\r?\n/gm, '')
             .replace(/^export /gm, '')
             .replace(/\bresources\b/g, `${name.replaceAll('-', '_')}Resources`);
     }

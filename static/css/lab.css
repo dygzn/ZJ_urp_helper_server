@@ -121,10 +121,26 @@
 .lab-upload-file-info span { font-variant-numeric: tabular-nums; }
 .lab-upload-file-actions, .lab-upload-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .lab-upload-file-actions button { padding-inline: 8px; font-size: 16px; }
-.lab-upload-convert, .lab-upload-warning { background: var(--ui-surface-soft); border-radius: var(--ui-radius-sm); }
-.lab-upload-convert { display: grid; justify-items: start; gap: 4px; padding: 8px 12px; color: var(--ui-muted); font-size: 13px; }
+.lab-upload-warning { background: var(--ui-surface-soft); border-radius: var(--ui-radius-sm); }
 .lab-upload-body .lab-upload-warning { padding: 8px 12px; color: var(--ui-warning); font-size: 13px; }
 .lab-upload-error { color: var(--ui-danger); font-size: 14px; }
+.lab-report-preview { min-width: 0; display: grid; gap: 8px; border-top: 1px solid var(--ui-line); scroll-margin-block-start: 8px; }
+.lab-preview-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; }
+.lab-preview-header h3 { margin: 0; font-size: 16px; }
+.lab-preview-header a { display: inline-flex; align-items: center; color: var(--ui-accent); text-decoration: underline; font-size: 13px; }
+.lab-preview-pages { display: grid; gap: 8px; }
+.lab-preview-buttons { display: flex; gap: 8px; }
+.lab-preview-sheet {
+    justify-self: center;
+    width: min(100%, 360px, 38dvh);
+    aspect-ratio: 595 / 842;
+    padding: min(3.03%, 11px);
+    border: 1px solid var(--ui-line);
+    background: white;
+}
+.lab-preview-sheet[data-landscape="true"] { width: min(100%, 480px, 72dvh); aspect-ratio: 842 / 595; padding: min(2.14%, 10px); }
+.lab-preview-sheet img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.lab-preview-pdf { display: block; width: 100%; height: clamp(160px, 50dvh, 420px); border: 1px solid var(--ui-line); border-radius: var(--ui-radius-sm); }
 .lab-upload-footer { display: grid; gap: 8px; border-top: 1px solid var(--ui-line); }
 .lab-upload-actions button { font-size: 16px; }
 .lab-upload-feedback { display: grid; gap: 4px; font-size: 13px; }
@@ -179,6 +195,6 @@
 }
 @layer utilities {
 .lab-card[hidden], .lab-card [hidden], .lab-message:empty { display: none; }
-.lab-upload-dialog [hidden], .lab-upload-dialog :is(.lab-upload-error, .lab-upload-feedback):empty,
+.lab-upload-dialog [hidden], .lab-upload-dialog :is(.lab-upload-error, .lab-upload-hint, .lab-upload-feedback):empty,
 .lab-upload-feedback:has(progress[hidden] + p:empty) { display: none; }
 }
