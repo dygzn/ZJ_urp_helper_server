@@ -146,7 +146,7 @@ for (const filename of ['report.docx', 'report.doc']) {
     });
 }
 
-test('PDF can be previewed and still uploads to the selected report', async () => {
+test('PDF gets an optional preview link and still uploads to the selected report', async () => {
     const { get, requests } = labPage();
     await get('lab-query').listeners.click();
     get('lab-list').children[0].children[1].children[1].click();
@@ -156,8 +156,9 @@ test('PDF can be previewed and still uploads to the selected report', async () =
     const pdf = pdfFile();
     await get('lab-file').listeners.change({ target: { files: [pdf], value: 'report.pdf' } });
 
-    assert.equal(get('lab-report-preview').hidden, false);
+    assert.equal(get('lab-report-preview-open').hidden, false);
     assert.match(get('lab-report-preview-open').href, /^blob:/);
+    assert.equal(get('lab-preview-pdf').src, undefined);
     assert.equal(requests.filter(request => request.url === '/api/lab/upload').length, 0);
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
     const uploads = requests.filter(request => request.url === '/api/lab/upload');
@@ -167,7 +168,7 @@ test('PDF can be previewed and still uploads to the selected report', async () =
     assert.equal(uploads[0].options.body.fields.file, pdf);
 });
 
-test('multiple images wait for conversion, show ordered pages and upload only the confirmed PDF', async () => {
+test('multiple images wait for conversion, link the prepared file and upload only the confirmed PDF', async () => {
     const files = [new File(['a'], 'b.png'), new File(['b'], 'a.jpg')];
     const pdf = pdfFile('b-合并.pdf');
     let finish;
@@ -183,12 +184,11 @@ test('multiple images wait for conversion, show ordered pages and upload only th
     assert.match(get('lab-file-preparing').textContent, /生成 PDF/);
     await submit();
     assert.equal(requests.some(request => request.url === '/api/lab/upload'), false);
-    finish({ file: pdf, pages: files.map((file, index) => ({ name: file.name, image: file, landscape: Boolean(index) })), compressed: true });
+    finish({ file: pdf, compressed: true });
     await change;
-    assert.equal(get('lab-report-preview').hidden, false);
-    assert.match(get('lab-preview-counter').textContent, /1.*2.*b\.png/);
-    get('lab-preview-next').click();
-    assert.match(get('lab-preview-counter').textContent, /2.*2.*a\.jpg/);
+    assert.equal(get('lab-report-preview-open').hidden, false);
+    assert.match(get('lab-report-preview-open').href, /^blob:/);
+    assert.equal(get('lab-preview-image').src, undefined);
     assert.match(get('lab-file-size').textContent, /已自动压缩/);
     assert.equal(requests.some(request => request.url === '/api/lab/upload'), false);
     await submit();
@@ -208,7 +208,7 @@ test('replacing images while they convert prevents their late result from changi
     const replacement = pdfFile('replacement.pdf');
     await select(replacement);
     assert.equal(signal.aborted, true);
-    finish({ file: pdfFile('outdated.pdf'), pages: [] });
+    finish({ file: pdfFile('outdated.pdf') });
     await first;
     assert.equal(get('lab-file-name').textContent, replacement.name);
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });

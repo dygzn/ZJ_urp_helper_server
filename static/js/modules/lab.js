@@ -1,5 +1,5 @@
 import { getDeviceId } from './auth.js';
-import { convertImageReport } from './lab-report-pdf.js?v=2';
+import { convertImageReport } from './lab-report-pdf.js?v=3';
 import { pageResources } from './lifecycle.js';
 import { closeUiModal, openUiModal, registerModalCleanup } from './ui.js';
 
@@ -263,41 +263,20 @@ function formatUploadSize(size) {
 }
 
 function clearReportPreview(task) {
-    el('lab-report-preview').hidden = true;
-    el('lab-report-preview-open').removeAttribute('href');
-    el('lab-preview-pdf').removeAttribute('src');
-    el('lab-preview-image').removeAttribute('src');
-    if (!task.preview) return;
-    URL.revokeObjectURL(task.preview.fileUrl);
-    if (task.preview.imageUrl) URL.revokeObjectURL(task.preview.imageUrl);
+    const link = el('lab-report-preview-open');
+    link.hidden = true;
+    link.removeAttribute('href');
+    if (task.preview) URL.revokeObjectURL(task.preview.fileUrl);
     task.preview = null;
 }
 
-function showPreviewPage(preview, index) {
-    const page = preview.pages[index];
-    if (!page) return;
-    if (preview.imageUrl) URL.revokeObjectURL(preview.imageUrl);
-    preview.imageUrl = URL.createObjectURL(page.image);
-    preview.index = index;
-    el('lab-preview-sheet').dataset.landscape = String(page.landscape);
-    el('lab-preview-image').src = preview.imageUrl;
-    el('lab-preview-counter').textContent = `第 ${index + 1} / ${preview.pages.length} 页 · ${page.name}`;
-    el('lab-preview-previous').disabled = index === 0;
-    el('lab-preview-next').disabled = index === preview.pages.length - 1;
-}
-
-function showReportPreview(task, result) {
-    const { file, pages, compressed } = result;
+function setReportFile(task, { file, compressed = false }) {
     const fileUrl = URL.createObjectURL(file.type === 'application/pdf' ? file : new Blob([file], { type: 'application/pdf' }));
-    task.preview = { pages, compressed, fileUrl };
-    el('lab-report-preview-open').href = fileUrl;
-    el('lab-preview-pdf').hidden = Boolean(pages);
-    el('lab-preview-pages').hidden = !pages;
-    el('lab-preview-buttons').hidden = !pages || pages.length === 1;
-    if (pages) showPreviewPage(task.preview, 0);
-    else el('lab-preview-pdf').src = fileUrl;
+    const link = el('lab-report-preview-open');
+    task.preview = { compressed, fileUrl };
     task.files.file = file;
-    el('lab-report-preview').hidden = false;
+    link.href = fileUrl;
+    link.hidden = false;
 }
 
 function openLabUpload(button, report, context, task) {
@@ -369,14 +348,14 @@ async function selectReport(files) {
         if (files.length === 1 && /\.pdf$/i.test(file.name)) {
             if (file.size > maxFileSize) throw new Error('PDF 报告大小不能超过 20 MB');
             if (await file.slice(0, 5).text() !== '%PDF-') throw new Error('无法读取这份 PDF，请重新选择有效的 PDF 报告');
-            if (active()) showReportPreview(task, { file });
+            if (active()) setReportFile(task, { file });
         } else if (files.every(entry => /\.(jpe?g|png)$/i.test(entry.name))) {
-            status.textContent = '正在生成 PDF 预览…';
+            status.textContent = '正在生成 PDF…';
             const result = await convertImageReport(files, maxFileSize, {
                 signal,
                 onCompress: () => { if (active()) status.textContent = '正在压缩图片报告…'; },
             });
-            if (active()) showReportPreview(task, result);
+            if (active()) setReportFile(task, result);
         } else if (files.length === 1 && /\.docx?$/i.test(file.name)) {
             throw new Error('请先将 Word 文档导出为 PDF，再选择该 PDF');
         } else {
@@ -393,12 +372,7 @@ async function selectReport(files) {
             status.textContent = '';
             const canMoveFocus = document.activeElement === focused || document.activeElement === document.body;
             syncUploadDialog();
-            if (canMoveFocus) {
-                const target = el(task.preview ? 'lab-report-preview-title' : 'lab-file-choose');
-                focusElement(target);
-                if (task.preview) el('lab-report-preview').scrollIntoView?.({ block: 'start' });
-                else target.scrollIntoView?.({ block: 'nearest' });
-            }
+            if (canMoveFocus) focusElement(el(task.preview ? 'lab-report-preview-open' : 'lab-file-choose'));
         }
     }
 }
@@ -516,16 +490,6 @@ function initializeLabUpload() {
     resources.listen(el('lab-upload-close'), 'click', close);
     resources.listen(el('lab-upload-cancel'), 'click', close);
     resources.listen(el('lab-upload-form'), 'submit', submitLabUpload);
-    for (const [name, step] of [['previous', -1], ['next', 1]]) {
-        const button = el(`lab-preview-${name}`);
-        resources.listen(button, 'click', () => {
-            const preview = pending?.preview;
-            if (!preview?.pages) return;
-            const focused = document.activeElement === button;
-            showPreviewPage(preview, preview.index + step);
-            if (focused && button.disabled) focusElement(el(`lab-preview-${step === 1 ? 'previous' : 'next'}`));
-        });
-    }
     for (const field of uploadFields) {
         const input = el(`lab-${field}`);
         const drop = el(`lab-${field}-drop`);

@@ -34,7 +34,7 @@ async function encodeImage(file, { maxEdge, quality }, signal) {
         const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
         signal.throwIfAborted();
         if (!jpeg || jpeg.type !== 'image/jpeg') throw new Error(`无法转换图片“${file.name}”，请选择较小的图片重试`);
-        return { name: file.name, image: jpeg, width, height, landscape: width > height };
+        return { image: jpeg, width, height, landscape: width > height };
     } finally {
         canvas.width = canvas.height = 1;
         image.removeAttribute('src');
@@ -109,7 +109,7 @@ export async function convertImageReport(files, maxBytes, { signal, onCompress }
         }
         if (pages.length !== files.length) continue;
         const file = buildImagePdf(pages, filename);
-        const result = { file, pages, compressed: index > 0 };
+        const result = { file, compressed: index > 0 };
         if (file.size <= target) return result;
         if (file.size <= maxBytes && (!fallback || file.size < fallback.file.size)) fallback = result;
     }

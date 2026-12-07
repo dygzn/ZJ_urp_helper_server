@@ -200,6 +200,7 @@ async function selectImages(page, large, firstName) {
             assert.ok(buttons.every(height => height >= 44));
             const dialog = page.getByRole('dialog', { name: '重新提交实验报告' });
             const submit = page.locator('#lab-upload-submit');
+            const previewLink = dialog.getByRole('link', { name: '在新标签页查看 PDF', exact: true });
             const trigger = page.getByRole('button', { name: '重新提交实验报告', exact: true });
             const preview = `${output}/${width}-${theme}-${colorScheme}`;
             await page.getByRole('button', { name: '提交预习报告', exact: true }).click();
@@ -215,6 +216,7 @@ async function selectImages(page, large, firstName) {
             await trigger.click();
             await dialog.waitFor();
             assert.ok(await submit.isDisabled());
+            assert.ok(await previewLink.isHidden());
             assert.ok(await page.locator('#lab-attachment-slot').isVisible());
             assert.match(await page.locator('#lab-upload-context').innerText(), /公差配合与测量技术.*2026-2027学年秋/);
             assert.match(await page.locator('#lab-upload-existing-hint').innerText(), /原站已有附件/);
@@ -252,7 +254,10 @@ async function selectImages(page, large, firstName) {
             await page.locator('#lab-attachment').setInputFiles(attachment);
             assert.equal(uploads, 0);
             assert.equal(await submit.textContent(), '确认提交报告与附件');
-            assert.ok(await page.locator('#lab-report-preview').isVisible());
+            await previewLink.waitFor({ state: 'visible' });
+            assert.equal(await previewLink.getAttribute('target'), '_blank');
+            assert.match(await previewLink.getAttribute('href'), /^blob:/);
+            assert.equal(await dialog.locator('iframe, img').count(), 0);
             assert.equal(await page.locator('#lab-file-name').textContent(), report.name);
             assert.ok(await page.locator('#lab-upload-form').evaluate(form =>
                 [form, ...form.querySelectorAll('.lab-upload-file-info, .lab-upload-body')]
@@ -266,7 +271,7 @@ async function selectImages(page, large, firstName) {
                     const body = form.querySelector('.lab-upload-body');
                     const before = [header.offsetTop, footer.offsetTop];
                     body.scrollTop = body.scrollHeight;
-                    return body.scrollTop > 0 && before.every((offset, index) => offset === [header.offsetTop, footer.offsetTop][index]);
+                    return before.every((offset, index) => offset === [header.offsetTop, footer.offsetTop][index]);
                 });
                 assert.ok(pinned);
             }
@@ -312,20 +317,16 @@ async function selectImages(page, large, firstName) {
                 assert.notEqual(await page.locator('#lab-file').getAttribute('multiple'), null);
                 assert.equal(await page.locator('#lab-attachment').getAttribute('accept'), null);
                 await selectImages(page, large, firstName);
-                await page.getByText(`第 1 / ${large ? 3 : 2} 页 · ${firstName}`, { exact: true }).waitFor();
-                const previewImage = page.locator('#lab-preview-image');
-                await previewImage.evaluate(image => image.decode());
+                await previewLink.waitFor({ state: 'visible' });
+                assert.equal(await previewLink.getAttribute('target'), '_blank');
+                assert.equal(await dialog.locator('iframe, img').count(), 0);
+                assert.equal(await dialog.getByRole('button', { name: '下一页', exact: true }).count(), 0);
                 assert.equal(await page.locator('#lab-file-name').textContent(), expectedName);
                 assert.equal((await page.locator('#lab-file-size').textContent()).includes('已自动压缩'), large);
                 assert.ok(await page.locator('.lab-upload-body').evaluate(body => body.scrollWidth <= body.clientWidth + 1));
-                await page.screenshot({ path: `${preview}-image-preview.png` });
-                await page.getByRole('button', { name: '下一页', exact: true }).click();
-                await page.getByText(`第 2 / ${large ? 3 : 2} 页 · 01-second.${large ? 'jpg' : 'png'}`, { exact: true }).waitFor();
-                await previewImage.evaluate(image => image.decode());
-                if (!large) assert.equal(await page.locator('#lab-preview-sheet').getAttribute('data-landscape'), 'true');
-                await page.getByRole('button', { name: '上一页', exact: true }).click();
+                await page.screenshot({ path: `${preview}-image-selected.png` });
                 assert.equal(uploads, 2);
-                const pdf = await page.locator('#lab-report-preview-open').evaluate(async link => {
+                const pdf = await previewLink.evaluate(async link => {
                     const blob = await (await fetch(link.href)).blob();
                     return new Promise(resolve => {
                         const reader = new FileReader();

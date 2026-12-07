@@ -147,7 +147,7 @@
                         <a href="#" class="nav-item more-feature" data-page="course-selection"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#book-open-check"/></svg>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span><span><strong>网上选课</strong><small>在线选课与退课，按余量筛选</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
                         <a href="#" class="nav-item more-feature" data-page="lab"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2" />
   <path d="M6.453 15h11.094" />
-  <path d="M8.5 2h7" /></svg>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span><span><strong>实验提交</strong><small>图片或 PDF，预览后提交</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
+  <path d="M8.5 2h7" /></svg>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span><span><strong>实验提交</strong><small>图片或 PDF，确认后提交</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
                         <a href="#" class="nav-item more-feature" data-page="evaluation"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /></svg>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span><span><strong>一键评教</strong><small>快速查询并完成课程评估</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
                         <a href="#" class="nav-item more-feature" data-page="exams"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M10.5 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v6" />
   <path d="M14 2v5a1 1 0 0 0 1 1h5" />
@@ -252,7 +252,7 @@
                                 <button type="button" class="home-feature-card" onclick="openHomeShortcut('lab')">
                                     <span class="home-feature-top"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-lab"/></svg></span>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span>
                                     <strong>实验提交</strong>
-                                    <small>图片或 PDF，预览后提交</small>
+                                    <small>图片或 PDF，确认后提交</small>
                                 </button>
                                 <button type="button" class="home-feature-card" onclick="openHomeShortcut('grades')">
                                     <span class="home-feature-top"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-grades"/></svg></span>{% if member_page_enabled | default(true) and grades_require_member | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span>
@@ -899,7 +899,12 @@
                             <span>{{ choose }}</span><span class="lab-upload-drag-copy" aria-hidden="true">或拖拽文件到此处</span>
                         </button>
                         <div id="lab-{{ key }}-selection" class="lab-upload-selection" hidden>
-                            <div class="lab-upload-file-info"><strong id="lab-{{ key }}-name"></strong><span id="lab-{{ key }}-size"></span></div>
+                            <div class="lab-upload-file-info">
+                                <strong id="lab-{{ key }}-name"></strong><span id="lab-{{ key }}-size"></span>
+                                {% if key == 'file' %}
+                                <a id="lab-report-preview-open" class="lab-report-preview-link" target="_blank" rel="noopener noreferrer" hidden>在新标签页查看 PDF</a>
+                                {% endif %}
+                            </div>
                             <div class="lab-upload-file-actions">
                                 <button id="lab-{{ key }}-replace" type="button" class="btn-secondary" aria-label="更换{{ '主报告' if key == 'file' else '附件' }}">更换</button>
                                 <button id="lab-{{ key }}-remove" type="button" class="btn-secondary" aria-label="移除{{ '主报告' if key == 'file' else '附件' }}">移除</button>
@@ -914,21 +919,6 @@
                 </section>
                 {% endfor %}
                 <p id="lab-upload-existing-hint" class="lab-upload-warning" hidden></p>
-                <section id="lab-report-preview" class="lab-report-preview" aria-labelledby="lab-report-preview-title" hidden>
-                    <div class="lab-preview-header">
-                        <h3 id="lab-report-preview-title" tabindex="-1">报告预览</h3>
-                        <a id="lab-report-preview-open" target="_blank" rel="noopener noreferrer">在新标签页查看 PDF</a>
-                    </div>
-                    <div id="lab-preview-pages" class="lab-preview-pages" hidden>
-                        <div id="lab-preview-buttons" class="lab-preview-buttons" hidden>
-                            <button id="lab-preview-previous" class="btn-secondary" type="button">上一页</button>
-                            <button id="lab-preview-next" class="btn-secondary" type="button">下一页</button>
-                        </div>
-                        <p id="lab-preview-counter" class="lab-upload-hint" aria-live="polite"></p>
-                        <div id="lab-preview-sheet" class="lab-preview-sheet"><img id="lab-preview-image" alt="报告页面"></div>
-                    </div>
-                    <iframe id="lab-preview-pdf" class="lab-preview-pdf" title="PDF 报告预览" tabindex="-1" hidden></iframe>
-                </section>
             </div>
             <footer class="lab-upload-footer">
                 <div class="lab-upload-feedback">
