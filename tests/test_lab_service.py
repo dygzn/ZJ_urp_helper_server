@@ -6,7 +6,7 @@ import tempfile
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from cryptography.fernet import Fernet
 from database import get_db
 from flask import Flask
@@ -238,6 +238,38 @@ class LabServiceTests(unittest.TestCase):
             answer = upload(('student', 'device'), '0', 'report', 'test.pdf', b'%PDF-1.7\n',
                             web=True, attachment=('ok.zip', b'zip'))
         self.assertFalse(answer['confirmed'])
+
+    def test_web_upload_distinguishes_a_size_rejection_from_an_unknown_result(self):
+        key = ('student', 'device')
+        url = lab.BASE + '/student/sybgKc.aspx'
+        session = Mock()
+        state = {'items': {'0': {'report': 'target'}}, 'session': session}
+        form = SimpleNamespace(url=url, text='<form><input type="file" name="UpFile">'
+                               '<input type="submit" name="btnSubmit"></form>')
+        app = Flask(__name__)
+
+        for status, text, rejected in [
+            (413, '', True),
+            (404, 'HTTP Error 404.13 - Content Length Too Large', True),
+            (500, 'Maximum request length exceeded.', True),
+            (500, '实验站内部错误', False),
+        ]:
+            with self.subTest(status=status, text=text):
+                session.reset_mock()
+                session.request.return_value = SimpleNamespace(status_code=status, text=text)
+                with patch.dict(lab._states, {key: state}, clear=True), \
+                     patch.object(lab, '_get', return_value=state), \
+                     patch.object(lab, '_postback', return_value=form), \
+                     app.test_request_context('/api/lab/upload', method='POST', headers={'X-Device-ID': 'device'},
+                                              data={'kind': 'report', 'item_id': '0', 'file': (io.BytesIO(b'%PDF-1.7\n'), 'report.pdf')}):
+                    response = app.make_response(upload_route.__wrapped__({'username': key[0]}))
+                self.assertFalse(response.json['success'])
+                if rejected:
+                    self.assertEqual(response.json.get('field'), 'request')
+                    self.assertIn('实验站拒绝了超大的上传请求', response.json['message'])
+                else:
+                    self.assertEqual(response.json.get('code'), 'LAB_UPLOAD_UNVERIFIED')
+                session.request.assert_called_once()
 
     def test_web_upload_marks_status_refreshed_only_when_target_status_is_read(self):
         url = lab.BASE + '/student/xkkebiaoForKC.aspx'

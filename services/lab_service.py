@@ -23,6 +23,10 @@ MAX_PDF = 20 * 1024 * 1024
 MAX_ATTACHMENT = 20 * 1024 * 1024
 WEB_UPLOAD_TIMEOUT = (5, 90)
 UNVERIFIED_UPLOAD = '未能确认文件上传结果，请先刷新任务或到实验站核对，勿重复提交'
+UPLOAD_SIZE_ERRORS = {
+    404: r'\b404\.13\b|\bCONTENT_LENGTH_TOO_LARGE\b',
+    500: r'maximum request length exceeded|超过了?最大请求长度',
+}
 SESSION_TTL = 30 * 60
 _states = {}
 _states_lock = threading.RLock()
@@ -66,6 +70,15 @@ class LabUploadValidation(LabError):
 
 class LabUploadUnverified(LabError):
     pass
+
+
+class LabHttpError(LabError):
+    def __init__(self, response, *, file_upload=False):
+        self.status_code = response.status_code
+        pattern = UPLOAD_SIZE_ERRORS.get(self.status_code)
+        self.upload_too_large = file_upload and (
+            self.status_code == 413 or bool(pattern and re.search(pattern, response.text, re.I)))
+        super().__init__(f'实验站返回 HTTP {self.status_code}')
 
 
 @_serialized
@@ -152,7 +165,7 @@ def _request(session, method, url, _hops=0, timeout=(5, 20), **kwargs):
             raise LabError('实验站跳转缺少目标地址')
         return _request(session, 'GET', urljoin(response.url, location), _hops=_hops + 1)
     if response.status_code != 200:
-        raise LabError(f'实验站返回 HTTP {response.status_code}')
+        raise LabHttpError(response, file_upload=method == 'POST' and bool(kwargs.get('files')))
     if 'text/html' in response.headers.get('Content-Type', '').lower() and response.encoding in (None, 'ISO-8859-1'):
         response.encoding = response.apparent_encoding
     return response
@@ -616,6 +629,13 @@ def upload(key, item_id, kind, filename, data, semester=None, task_key=None, mod
         options = {'timeout': WEB_UPLOAD_TIMEOUT} if web else {}
         result = _request(state['session'], 'POST', page.url, data=fields, files=files, **options)
     except LabError as exc:
+        if web:
+            if isinstance(exc, LabHttpError) and exc.upload_too_large:
+                raise LabUploadValidation('request', '实验站拒绝了超大的上传请求，请压缩报告或减小附件后重试') from exc
+            status = exc.status_code if isinstance(exc, LabHttpError) else None
+            _logger.warning('实验站上传结果未确认，报告字节数=%d 附件字节数=%d 上游状态=%s 异常类型=%s',
+                            len(data), len(attachment_data) if attachment is not None else 0,
+                            status, type(exc.__cause__ or exc).__name__)
         error = LabUploadUnverified if web else LabError
         raise error(UNVERIFIED_UPLOAD) from exc
     result_soup = BeautifulSoup(result.text, 'html.parser')

@@ -336,6 +336,7 @@ async function selectImages(page, large, firstName) {
                 const bytes = Buffer.from(pdf, 'base64');
                 imageReport = { name: expectedName, bytes };
                 assert.ok(bytes.length <= 20 * 1024 * 1024);
+                if (large) assert.ok(bytes.length <= 3.5 * 1024 * 1024, `photo PDF has ${bytes.length} bytes before form overhead`);
                 assert.ok(bytes.toString('latin1', 0, 150).includes(`/Type /Pages /Count ${large ? 3 : 2}`));
                 const xref = Number(bytes.subarray(-48).toString().match(/startxref\n(\d+)/)[1]);
                 assert.equal(bytes.toString('ascii', xref, xref + 4), 'xref');

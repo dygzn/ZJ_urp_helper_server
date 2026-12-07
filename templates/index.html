@@ -888,7 +888,7 @@
                     <p id="lab-upload-old-attachment" hidden></p>
                 </div>
                 {% for key, title, choose, hint in [
-                    ('file', '主报告 · 必填', '选择图片或 PDF', '可选 1 份 PDF，或多张 JPG、PNG。图片按选择顺序合并，超过 20 MB 时自动压缩。'),
+                    ('file', '主报告 · 必填', '选择图片或 PDF', '可选 1 份 PDF，或多张 JPG、PNG。图片按选择顺序合并，并自动压缩过大的报告。PDF 最大 20 MB。'),
                     ('attachment', '其他附件 · 可选', '+ 添加其他附件', '最大 20 MB · 格式由实验站判定')
                 ] %}
                 <section id="lab-{{ key }}-slot" class="lab-upload-slot" data-field="{{ key }}" aria-labelledby="lab-{{ key }}-label"{% if key == 'attachment' %} hidden{% endif %}>

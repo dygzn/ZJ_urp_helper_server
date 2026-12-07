@@ -1,5 +1,5 @@
 import { getDeviceId } from './auth.js';
-import { convertImageReport } from './lab-report-pdf.js?v=1';
+import { convertImageReport } from './lab-report-pdf.js?v=2';
 import { pageResources } from './lifecycle.js';
 import { closeUiModal, openUiModal, registerModalCleanup } from './ui.js';
 
@@ -374,7 +374,7 @@ async function selectReport(files) {
             status.textContent = '正在生成 PDF 预览…';
             const result = await convertImageReport(files, maxFileSize, {
                 signal,
-                onCompress: () => { if (active()) status.textContent = '报告超过 20 MB，正在压缩…'; },
+                onCompress: () => { if (active()) status.textContent = '正在压缩图片报告…'; },
             });
             if (active()) showReportPreview(task, result);
         } else if (files.length === 1 && /\.docx?$/i.test(file.name)) {

@@ -1,3 +1,5 @@
+// Leave room for WebForms fields under ASP.NET's default 4 MiB request limit.
+const preferredPdfSize = 3.5 * 1024 * 1024;
 const imageSettings = [
     { maxEdge: 4096, quality: 0.95 },
     { maxEdge: 3000, quality: 0.84 },
@@ -91,6 +93,8 @@ export async function convertImageReport(files, maxBytes, { signal, onCompress }
     const suffix = files.length > 1 ? '-合并.pdf' : '.pdf';
     const preferredName = basename + suffix;
     const filename = new TextEncoder().encode(preferredName).length <= 255 ? preferredName : `实验报告${suffix}`;
+    const target = Math.min(preferredPdfSize, maxBytes);
+    let fallback = null;
 
     for (const [index, settings] of imageSettings.entries()) {
         signal.throwIfAborted();
@@ -105,7 +109,10 @@ export async function convertImageReport(files, maxBytes, { signal, onCompress }
         }
         if (pages.length !== files.length) continue;
         const file = buildImagePdf(pages, filename);
-        if (file.size <= maxBytes) return { file, pages, compressed: index > 0 };
+        const result = { file, pages, compressed: index > 0 };
+        if (file.size <= target) return result;
+        if (file.size <= maxBytes && (!fallback || file.size < fallback.file.size)) fallback = result;
     }
+    if (fallback) return fallback;
     throw new Error('压缩后的 PDF 仍超过 20 MB，请减少图片数量或换用较小的图片');
 }
