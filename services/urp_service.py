@@ -1,17 +1,16 @@
 """
 URP 教务系统交互服务
 """
-import copy
+import os
 import json
 import logging
-import os
 import re
 import threading
 import time
 from weakref import WeakValueDictionary
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-from services.personal_schedule_service import effective_schedule, context_user, decode_school_schedule, parse_time, CHINA
+from services.personal_schedule_service import effective_schedule, context_user, parse_time, CHINA
 from database import get_db
 from services.config_service import get_config, get_current_urp_url, load_json_file, normalize_urp_url, urp_url_fingerprint
 from services.temporary_session_service import current_temporary_session, user_data_file
@@ -266,13 +265,10 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
         return ''.join(str(course.get(key, '') or '') for key in ('校区', '教学楼', '教室')).strip()
 
     entries = []
-    last_relevant_week = None
     for week_key in sorted(schedule.keys(), key=week_number):
         week = week_number(week_key)
         if week == 10 ** 9:
             continue
-        if last_relevant_week is not None and week > last_relevant_week:
-            break
         seen = set()
         for course in schedule.get(week_key) or []:
             if not isinstance(course, dict):
@@ -314,9 +310,6 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
                 continue
 
             is_current = course_start <= now <= course_end
-            if not is_current and last_relevant_week is None:
-                # 生效课表按开始日期分周，找到下一堂课之后只需处理完当前周和该课所在周。
-                last_relevant_week = max(current_week, week)
             start_delta = max(0, int((course_start - now).total_seconds() / 60))
             remaining = max(0, int((course_end - now).total_seconds() / 60))
             entries.append({
@@ -401,6 +394,7 @@ def get_schedule_period_times(username):
 
 def get_urgent_event(username):
     """获取正在进行的课程、当天剩余课程和下一个最紧急的事件"""
+    schedule_file = user_data_file(username, 'schedule.json')
     exams_file = user_data_file(username, 'exams.json')
 
     config = get_config()
@@ -419,8 +413,12 @@ def get_urgent_event(username):
 
     period_times = get_schedule_period_times(username)
 
-    content = b'{}' if schedule_cache_stale else _read_schedule_content(username)
-    schedule = effective_schedule(context_user(username), content, config, period_times)['schedule']
+    schedule = {}
+    if os.path.exists(schedule_file) and not schedule_cache_stale:
+        with open(schedule_file, 'r', encoding='utf-8') as f:
+            schedule = json.load(f)
+
+    schedule = effective_schedule(context_user(username), schedule, config, period_times)['schedule']
     upcoming_info = _build_upcoming_classes(
         schedule,
         semester_start,
@@ -684,36 +682,26 @@ def _perform_auto_update(username, password, url=None):
         return False, f'自动更新失败: {str(e)}'
 
 
-def _read_schedule_content(username):
-    path = user_data_file(username, 'schedule.json')
-    try:
-        with open(path, 'rb') as handle:
-            return handle.read()
-    except FileNotFoundError:
-        return b'{}'
-
-
 def read_raw_schedule(username, config=None):
-    if is_calendar_cache_stale(username, 'schedule', config):
-        return {}
-    return decode_school_schedule(_read_schedule_content(username))
-
-
-def get_schedule(username, week=None, config=None, *, copy_schedule=True):
-    """读取课表。直接序列化响应时可借用只读课表，避免复制所有课程。"""
     config = config if config is not None else get_config()
-    content = b'{}' if is_calendar_cache_stale(username, 'schedule', config) else _read_schedule_content(username)
-    result = effective_schedule(context_user(username), content, config, get_schedule_period_times(username))
-    cached = result['has_school_courses']
+    if is_calendar_cache_stale(username, 'schedule', config): return {}
+    path = user_data_file(username, 'schedule.json')
+    if not os.path.exists(path): return {}
+    with open(path, 'r', encoding='utf-8') as handle:
+        value = json.load(handle)
+    return value if isinstance(value, dict) else {}
+
+
+def get_schedule(username, week=None, config=None):
+    config = config if config is not None else get_config()
+    raw = read_raw_schedule(username, config)
+    cached = any(raw.values())
     reference = None
     if not cached and not is_calendar_cache_stale(username, 'schedule_reference', config):
         reference = load_json_file(user_data_file(username, 'schedule_reference.json')) or None
+    result = effective_schedule(context_user(username), raw, config, get_schedule_period_times(username))
     schedule = result['schedule']
-    if week is not None:
-        week_key = str(week)
-        schedule = {week_key: schedule[week_key]} if week_key in schedule else {}
-    if copy_schedule:
-        schedule = copy.deepcopy(schedule)
+    if week is not None: schedule = {str(week):schedule[str(week)]} if str(week) in schedule else {}
     return {'week':week, 'schedule':schedule, 'schedule_cached':cached, 'schedule_reference':reference,
         'semester_start':config.get('semester_start','2026-03-02'),
         'is_freshman':_is_freshman(username), 'revision':result['revision'], 'personal_schedule_notices':result['notices'] if cached else [], 'semester_key':result['semester_key'], 'owner_token':result['owner_token']}

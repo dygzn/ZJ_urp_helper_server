@@ -43,7 +43,7 @@ def api_schedule(user):
     week = request.args.get('week', type=int)
     try:
         config = get_config()
-        schedule = get_schedule(user['username'], week, config, copy_schedule=False)
+        schedule = get_schedule(user['username'], week, config)
         schedule['cache_stale'] = is_calendar_cache_stale(user['username'], 'schedule', config)
         exams = get_exams(user['username'])
         schedule['exams'] = [exam for exam in exams if week is None or str(exam.get('week')) == str(week)]

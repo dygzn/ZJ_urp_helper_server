@@ -11,14 +11,12 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from datetime import datetime
-from flask import current_app, has_request_context, request
 from constants import DB_FILE
 from services.config_service import get_config
 from services.credential_service import CredentialCipher
 
 
 MYSQL_DUPLICATE_CODES = {1060, 1061, 1091}
-_REQUEST_DB = 'urp.sqlite_connection'
 
 
 def _default_database_config():
@@ -158,50 +156,19 @@ def _connect_mysql(db_config, ensure_database=True):
     return MySQLConnectionAdapter(pymysql.connect(database=database, **base_kwargs))
 
 
-def init_database_connections(app):
-    app.extensions[_REQUEST_DB] = True
-
-    @app.teardown_request
-    def close_request_database(_error):
-        idle = request.environ.pop(_REQUEST_DB, None)
-        if idle is not None:
-            idle[1].close()
-
-
 @contextmanager
 def get_db(config_override=None, *, ensure_database=False):
-    """每个调用块独立提交或回滚。同一请求内的顺序 SQLite 调用可复用连接。"""
+    """获取数据库连接。调用方仍可使用 conn.execute(sql, params) 的旧写法。"""
     db_config = get_database_config(config_override)
-    mysql = db_config['type'] == 'mysql'
-    can_reuse = (not mysql and config_override is None and not ensure_database
-                 and db_config.get('sqlite_path') != ':memory:' and has_request_context()
-                 and _REQUEST_DB in current_app.extensions)
-    cache = request.environ if can_reuse else None
-    # 取出空闲连接。嵌套的调用没有可复用连接时，会建立独立事务。
-    idle = cache.pop(_REQUEST_DB, None) if cache is not None else None
-    if idle is not None and idle[0] != db_config:
-        idle[1].close()
-        idle = None
-    if idle is not None:
-        conn = idle[1]
-    elif mysql:
-        conn = _connect_mysql(db_config, ensure_database=ensure_database)
-    else:
-        conn = _connect_sqlite(db_config)
+    conn = _connect_mysql(db_config, ensure_database=ensure_database) if db_config['type'] == 'mysql' else _connect_sqlite(db_config)
     try:
         yield conn
         conn.commit()
-    except BaseException:
-        try:
-            conn.rollback()
-        finally:
-            conn.close()
-        raise
-    else:
-        if cache is not None and _REQUEST_DB not in cache:
-            cache[_REQUEST_DB] = (db_config, conn)
-        else:
-            conn.close()
+    except Exception as e:
+        conn.rollback()
+        raise e
+    finally:
+        conn.close()
 
 
 def _exec_ignore(conn, sql):

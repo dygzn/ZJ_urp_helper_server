@@ -5,8 +5,7 @@ import os
 from urllib.parse import urlencode
 from flask import Flask, render_template, request, jsonify, redirect, url_for
 from werkzeug.exceptions import HTTPException
-from werkzeug.security import safe_join
-from database import init_db, init_database_connections
+from database import init_db
 from services.activity_service import init_activity_tracking
 from services.config_service import configure_app_security, get_config, get_current_urp_url
 from services.ad_service import EVENT_COLUMNS, record_ad_event
@@ -24,35 +23,8 @@ from routes.chat_routes import chat_bp
 from services.chat_service import is_enabled as is_chat_enabled
 from services.chat_access_log import install_werkzeug_access_log_filter
 
-class UrpApp(Flask):
-    def send_static_file(self, filename):
-        version = request.args.get('v')
-        path = safe_join(self.static_folder, filename) if version else None
-        if not path:
-            return super().send_static_file(filename)
-        try:
-            before = os.stat(path)
-        except OSError:
-            return super().send_static_file(filename)
-
-        response = super().send_static_file(filename)
-        if version == str(before.st_mtime_ns) and response.status_code in (200, 206, 304):
-            try:
-                after = os.stat(path)
-            except OSError:
-                return response
-            if (os.path.samestat(before, after) and before.st_size == after.st_size
-                    and before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns):
-                response.cache_control.public = True
-                response.cache_control.no_cache = False
-                response.cache_control.max_age = 31536000
-                response.cache_control.immutable = True
-        return response
-
-
-app = UrpApp(__name__)
+app = Flask(__name__)
 configure_app_security(app)
-init_database_connections(app)
 init_login_rate_limiting(app)
 INDEX_QUERY_ALLOWLIST = ('page', 'invite')
 
@@ -81,14 +53,12 @@ initialize_database()
 
 @app.before_request
 def snapshot_request_urp_url():
-    if request.endpoint != 'static':
-        get_current_urp_url()
+    get_current_urp_url()
 
 
 @app.before_request
 def ensure_temporary_session_cleanup():
-    if request.endpoint != 'static':
-        start_temporary_session_cleanup()
+    start_temporary_session_cleanup()
 
 # 注册只使用内存的今日活跃计数
 init_activity_tracking(app)

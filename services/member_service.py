@@ -123,11 +123,8 @@ def _sort_paid_row(row):
 def _fetch_first_paid_rows(conn, inviter_username=None):
     """读取每个邀请关系中最早的一笔有效已支付订单。"""
     where = ["o.status = 'paid'"]
-    join_type = 'INNER JOIN'
     params = []
     if inviter_username:
-        # 先按邀请人查少量受邀账号，再按账号及订单状态查单，避免 SQLite 从全部已支付订单开始。
-        join_type = 'CROSS JOIN'
         where.append('i.inviter_username = ?')
         params.append(inviter_username)
 
@@ -137,11 +134,11 @@ def _fetch_first_paid_rows(conn, inviter_username=None):
                o.create_time, o.pay_time,
                COALESCE(o.pay_time, o.create_time) AS paid_at
         FROM invitations i
-        {join_type} orders o ON o.username = i.invitee_username
+        INNER JOIN orders o ON o.username = i.invitee_username
         WHERE {where_clause}
         ORDER BY COALESCE(o.pay_time, o.create_time) ASC,
                  o.create_time ASC, o.order_no ASC
-        """.format(join_type=join_type, where_clause=' AND '.join(where)),
+        """.format(where_clause=' AND '.join(where)),
         tuple(params),
     ).fetchall()
 
@@ -163,10 +160,11 @@ def _fetch_first_paid_rows(conn, inviter_username=None):
 
 
 def _group_paid_rows(rows):
-    # 上游已按付费时间、下单时间和订单号完成排序，分组后保留原顺序。
     grouped = defaultdict(list)
     for row in rows:
         grouped[_row_value(row, 'inviter_username')].append(row)
+    for inviter_rows in grouped.values():
+        inviter_rows.sort(key=_sort_paid_row)
     return grouped
 
 
@@ -198,11 +196,11 @@ def _insert_was_created(result):
 
 def ensure_invitation_milestone_rewards(conn, inviter_username=None):
     """按活动配置补发已达成的里程碑奖励，且每人每任务只发一次。"""
-    grouped = _group_paid_rows(_fetch_first_paid_rows(conn, inviter_username))
-    return _ensure_milestone_rewards(conn, grouped, inviter_username)
+    if inviter_username:
+        grouped = _group_paid_rows(_fetch_first_paid_rows(conn, inviter_username))
+    else:
+        grouped = _group_paid_rows(_fetch_first_paid_rows(conn))
 
-
-def _ensure_milestone_rewards(conn, grouped, inviter_username=None):
     if inviter_username:
         reward_rows = conn.execute(
             'SELECT milestone_id FROM invitation_milestone_rewards WHERE username = ?',
@@ -271,22 +269,20 @@ def ensure_invitation_earnings(conn, inviter_username=None, invitee_username=Non
         scope_inviters = [inviter_username]
     else:
         scope_inviters = _resolve_scope_inviters(conn, invitee_username, order_no)
-        if (invitee_username or order_no) and not scope_inviters:
-            return 0
 
-    scoped_inviter = scope_inviters[0] if len(scope_inviters) == 1 else None
-    rows = _fetch_first_paid_rows(conn, scoped_inviter)
+    if len(scope_inviters) == 1:
+        rows = _fetch_first_paid_rows(conn, scope_inviters[0])
+    else:
+        rows = _fetch_first_paid_rows(conn)
     grouped = _group_paid_rows(rows)
-    if not grouped:
-        return 0
 
-    if scoped_inviter:
+    if inviter_username:
         earning_rows = conn.execute(
             'SELECT invitee_username FROM invitation_earnings WHERE username = ?',
-            (scoped_inviter,),
+            (inviter_username,),
         ).fetchall()
         existing_earnings = {
-            (scoped_inviter, _row_value(row, 'invitee_username'))
+            (inviter_username, _row_value(row, 'invitee_username'))
             for row in earning_rows
         }
     else:
@@ -298,13 +294,13 @@ def ensure_invitation_earnings(conn, inviter_username=None, invitee_username=Non
             for row in earning_rows
         }
 
-    if scoped_inviter:
+    if inviter_username:
         claim_rows = conn.execute(
             'SELECT invitee_username FROM invitation_reward_claims WHERE username = ?',
-            (scoped_inviter,),
+            (inviter_username,),
         ).fetchall()
         reward_claims = {
-            (scoped_inviter, _row_value(row, 'invitee_username'))
+            (inviter_username, _row_value(row, 'invitee_username'))
             for row in claim_rows
         }
     else:
@@ -381,11 +377,13 @@ def ensure_invitation_earnings(conn, inviter_username=None, invitee_username=Non
                 existing_earnings.add(earning_key)
 
     # 里程碑奖励独立记账，不混入邀请订单明细，便于管理员审计。
-    if len(scope_inviters) > 1:
+    if inviter_username:
+        ensure_invitation_milestone_rewards(conn, inviter_username=inviter_username)
+    elif scope_inviters:
         for inviter in scope_inviters:
-            _ensure_milestone_rewards(conn, {inviter: grouped.get(inviter, [])}, inviter)
+            ensure_invitation_milestone_rewards(conn, inviter_username=inviter)
     else:
-        _ensure_milestone_rewards(conn, grouped, scoped_inviter)
+        ensure_invitation_milestone_rewards(conn)
     return created
 
 

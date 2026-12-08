@@ -14,7 +14,6 @@ from urp.login import (
     URPSessionExpiredError,
     _is_vpn_url,
     _looks_like_urp_login_page,
-    _response_text,
     is_vpn_failure_response,
     load_shared_vpn_cookies,
     recover_vpn_session,
@@ -89,17 +88,13 @@ class URP_query:
         """获取成绩总览页面 HTML"""
         if not hasattr(self, '_score_html'):
             score_url = f"{self.url}gradeLnAllAction.do?type=ln&oper=qbinfo&"
-            self._score_html = _response_text(self._request('GET', score_url, verify=False, timeout=10))
+            self._score_html = self._request('GET', score_url, verify=False, timeout=10).text
         return self._score_html
-
-    def _score_overview(self):
-        if not hasattr(self, '_score_overview_soup'):
-            self._score_overview_soup = BeautifulSoup(self._fetch_score_html(), 'html.parser')
-        return self._score_overview_soup
 
     def get_semesters(self):
         """获取所有学期列表（解析页面锚点）"""
-        soup = self._score_overview()
+        html = self._fetch_score_html()
+        soup = BeautifulSoup(html, 'html.parser')
         anchors = soup.find_all('a', attrs={'name': True})
         semesters = []
         for a in anchors:
@@ -110,7 +105,8 @@ class URP_query:
 
     def score_by_semester(self, semester):
         """查询指定学期的及格成绩"""
-        soup = self._score_overview()
+        html = self._fetch_score_html()
+        soup = BeautifulSoup(html, 'html.parser')
 
         anchor = soup.find('a', attrs={'name': semester})
         if not anchor:
@@ -145,7 +141,7 @@ class URP_query:
         response = self._request('GET', f'{self.url}bxqcjcxAction.do', params={
             'mytype': 'bxqcj', 'yzxh': self.account
         }, verify=False, timeout=10)
-        soup = BeautifulSoup(_response_text(response), 'html.parser')
+        soup = BeautifulSoup(response.text, 'html.parser')
         # 检测错误提示页面
         error_td = soup.find('td', class_='errorTop')
         if error_td:
@@ -166,7 +162,7 @@ class URP_query:
         response = self._request('GET', f'{self.url}gradeLnAllAction.do', params={
             'type': 'ln', 'oper': 'bjg', 'yzxh': self.account
         }, verify=False)
-        soup = BeautifulSoup(_response_text(response), 'html.parser')
+        soup = BeautifulSoup(response.text, 'html.parser')
 
         def parse_table(table):
             courses = []
@@ -228,7 +224,7 @@ class URP_query:
             'oper': 'getKscjList', 'yzxh': self.account
         }, verify=False, timeout=timeout)
         response.raise_for_status()
-        html = _response_text(response)
+        html = response.text
         soup = BeautifulSoup(html, 'html.parser')
         semesters = []
         select = soup.find('select', {'name': 'jxzxjh'})
@@ -253,7 +249,7 @@ class URP_query:
             'jxzxjh': jxzxjh, 'ksbh': ksbh, 'yzxh': self.account
         }, verify=False, timeout=timeout)
         response.raise_for_status()
-        soup = BeautifulSoup(_response_text(response), 'html.parser')
+        soup = BeautifulSoup(response.text, 'html.parser')
         if soup.find('input', attrs={'type': 'password'}) or soup.find('td', class_='errorTop'):
             raise RuntimeError('考试成绩页面未正常打开，请检查教务登录状态')
         courses = []
@@ -286,7 +282,7 @@ class URP_query:
         }
         response = self._request('GET', listWj_url, params={'oper': 'listWj', 'yzxh': self.account},
                               headers=headers, verify=False)
-        pg_lists = _response_text(response)
+        pg_lists = response.text
 
         closed_markers = (
             '\u975e\u6559\u5b66\u8bc4\u4f30\u65f6\u671f',
@@ -340,9 +336,7 @@ class URP_query:
 
         for course in pg_list:
             wjbm, bpr, pgnr = course['wjbm'], course['bpr'], course['pgnr']
-            form_response = self._request('POST', url, data={'wjbm': wjbm, 'bpr': bpr, 'pgnr': pgnr, 'oper': 'wjShow'},
-                                          headers=headers_show, verify=False)
-            wjshow_r = _response_text(form_response)
+            wjshow_r = self._request('POST', url, data={'wjbm': wjbm, 'bpr': bpr, 'pgnr': pgnr, 'oper': 'wjShow'}, headers=headers_show, verify=False).text
             if '您没有可回答的问卷' in wjshow_r:
                 return False, '您没有可回答的问卷'
 
@@ -399,7 +393,7 @@ class URP_query:
                     elif inp_type not in ('radio', 'checkbox'):
                         evaluation_data[name] = inp.get('value', '')
 
-            r = _response_text(self._request('POST', wjpg_url, data=evaluation_data, headers=headers_submit, verify=False))
+            r = self._request('POST', wjpg_url, data=evaluation_data, headers=headers_submit, verify=False).text
             if '评估成功' not in r:
                 return False, '评价失败'
         return True, '评价成功'
@@ -471,7 +465,7 @@ class URP_query:
             params={'actionType': '6', 'yzxh': self.account},
             verify=False,
         )
-        return self._parse_weekly_schedule(BeautifulSoup(_response_text(response), 'html.parser'))
+        return self._parse_weekly_schedule(BeautifulSoup(response.text, 'html.parser'))
 
     def _parse_weekly_schedule(self, soup):
         def normalize_header(value):
@@ -626,7 +620,7 @@ class URP_query:
             data={'zxjxjhh': semester},
             verify=False,
         )
-        soup = BeautifulSoup(_response_text(response), 'html.parser')
+        soup = BeautifulSoup(response.text, 'html.parser')
 
         semesters = []
         selected_semester = ''
@@ -873,7 +867,7 @@ class URP_query:
                                params={'oper': 'getKsapXx', 'yzxh': self.account},
                                headers=headers, verify=False)
         response.raise_for_status()
-        soup = BeautifulSoup(_response_text(response), 'html.parser')
+        soup = BeautifulSoup(response.text, 'html.parser')
 
         exam_table = next(
             (t for t in soup.find_all('table')

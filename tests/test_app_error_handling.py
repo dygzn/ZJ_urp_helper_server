@@ -1,12 +1,8 @@
-import os
 import unittest
-import sqlite3
-import tempfile
 from unittest.mock import patch
 
 from pathlib import Path
 import services.config_service as config_service
-import database
 
 
 
@@ -55,57 +51,6 @@ class AppErrorHandlingTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 204)
         self.assertEqual(response.data, b'')
-
-    def test_sequential_database_blocks_reuse_connection_and_close_it_after_request(self):
-        with tempfile.TemporaryDirectory() as directory:
-            config = {'database': {'sqlite_path': str(Path(directory) / 'isolated.db')}}
-            with patch.object(database, 'get_config', return_value=config):
-                with self.app.test_request_context('/'):
-                    with database.get_db() as first:
-                        first.execute('CREATE TABLE work (value INTEGER)')
-                        first.execute('INSERT INTO work VALUES (1)')
-                    with database.get_db() as second:
-                        self.assertIs(first, second)
-                        self.assertEqual(second.execute('SELECT value FROM work').fetchone()[0], 1)
-                        with database.get_db() as nested:
-                            self.assertIsNot(nested, second)
-                        with self.assertRaises(RuntimeError):
-                            with database.get_db() as failing:
-                                failing.execute('INSERT INTO work VALUES (2)')
-                                raise RuntimeError('rollback')
-                        self.assertEqual(second.execute('SELECT COUNT(*) FROM work').fetchone()[0], 1)
-                with self.assertRaises(sqlite3.ProgrammingError):
-                    first.execute('SELECT 1')
-
-    def test_only_current_versioned_static_assets_are_immutable(self):
-        filename = 'js/appearance.js'
-        version = (Path(self.app.static_folder) / filename).stat().st_mtime_ns
-        for suffix, cacheable in ((f'?v={version}', True), ('?v=1', False), ('', False)):
-            with self.subTest(suffix=suffix):
-                response = self.client.get('/static/' + filename + suffix)
-                self.assertEqual(response.status_code, 200)
-                self.assertEqual(response.cache_control.immutable, cacheable)
-                response.close()
-
-    def test_static_replacement_during_send_does_not_cache_old_content_under_new_version(self):
-        from flask import Flask
-
-        with tempfile.TemporaryDirectory() as directory:
-            self.app.static_folder = directory
-            asset = Path(directory) / 'example.js'
-            asset.write_text('old', encoding='utf-8')
-            old_version = asset.stat().st_mtime_ns
-            new_version = old_version + 2_000_000_000
-
-            def send_then_replace(_app, _filename):
-                asset.write_text('new', encoding='utf-8')
-                os.utime(asset, ns=(new_version, new_version))
-                return self.app.response_class('old')
-
-            with patch.object(Flask, 'send_static_file', autospec=True, side_effect=send_then_replace):
-                response = self.client.get(f'/static/example.js?v={new_version}')
-            self.assertEqual(response.get_data(as_text=True), 'old')
-            self.assertFalse(response.cache_control.immutable)
 
     def test_missing_web_page_remains_not_found(self):
         response = self.get_without_exception('/definitely-missing-page')
