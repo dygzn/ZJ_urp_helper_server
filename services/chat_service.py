@@ -246,7 +246,11 @@ def _latest(conn, normal_only=False):
                         (ROOM,)).fetchone()['latest_id'] or 0
 
 
-def _message_page(conn, username, before, after, limit):
+def _message_page(conn, username, before, after, limit, *, latest_id=None):
+    if after is not None and latest_id is not None and after >= latest_id:
+        return {'messages': [], 'next_before_id': before, 'next_after_id': after,
+                'has_older': bool(after), 'has_more': False}
+
     conditions = ['m.room_id = ?']
     params = [ROOM]
     if before is not None:
@@ -279,28 +283,34 @@ def _room_state(settings, now):
     }
 
 
+def _bootstrap_result(conn, settings, user, context, identity):
+    username = user['username']
+    now = _now()
+    return {
+        **_room_state(settings, now), **_message_page(conn, username, None, None, 30),
+        'latest_id': _latest(conn), 'settings': _public_settings(settings), 'context': context,
+        'viewer': {
+            'show_student_id': bool(identity['show_student_id']),
+            'display_name': _display(username, identity['show_student_id'], identity['anon_code']),
+            'viewer_key': _view_key(user), 'mute': _mute(conn, username, now),
+            'temporary_expires_at': _iso(user['expires_at'] * 1000) if user.get('temporary') else None,
+        },
+    }
+
+
 def bootstrap(user):
     context = _context(user)
     username = user['username']
-    # Only first entry needs to allocate a durable alias. Regular reads stay read-only.
-    with _read_room(user, context) as (conn, _):
-        has_identity = _identity(conn, username) is not None
-    if not has_identity:
-        with _write_room(user, context) as (conn, _, now):
-            _allocate_identity(conn, username, now)
     with _read_room(user, context) as (conn, settings):
-        now = _now()
         identity = _identity(conn, username)
-        return {
-            **_room_state(settings, now), **_message_page(conn, username, None, None, 30),
-            'latest_id': _latest(conn), 'settings': _public_settings(settings), 'context': context,
-            'viewer': {
-                'show_student_id': bool(identity['show_student_id']),
-                'display_name': _display(username, identity['show_student_id'], identity['anon_code']),
-                'viewer_key': _view_key(user), 'mute': _mute(conn, username, now),
-                'temporary_expires_at': _iso(user['expires_at'] * 1000) if user.get('temporary') else None,
-            },
-        }
+        if identity is not None:
+            return _bootstrap_result(conn, settings, user, context, identity)
+
+    # 首次进入时分配匿名身份。已有身份的用户只需一个读事务。
+    with _write_room(user, context) as (conn, _, now):
+        _allocate_identity(conn, username, now)
+    with _read_room(user, context) as (conn, settings):
+        return _bootstrap_result(conn, settings, user, context, _identity(conn, username))
 
 
 def messages(user, context, before, after, limit, settings_version, history_version):
@@ -317,7 +327,7 @@ def messages(user, context, before, after, limit, settings_version, history_vers
             result.update(resync_required=True, messages=[], next_before_id=before,
                           next_after_id=after or 0, has_older=False, has_more=False)
         else:
-            result.update(_message_page(conn, user['username'], before, after, limit))
+            result.update(_message_page(conn, user['username'], before, after, limit, latest_id=result['latest_id']))
         if identity is not None:
             result['privacy'] = {
                 'show_student_id': bool(identity['show_student_id']),

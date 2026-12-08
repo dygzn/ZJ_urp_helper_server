@@ -5,7 +5,9 @@ import json
 import sqlite3
 import time
 import uuid
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from database import get_db
 from services.temporary_session_service import current_temporary_session
@@ -214,10 +216,15 @@ def _position(item, config, period_times):
     return str(week)
 
 
-def effective_schedule(user, raw_schedule, config, period_times):
+def _merge_schedule(raw_schedule, config, period_times, items):
     schedule = identify_schedule(raw_schedule, config.get('semester_start'), period_times)
-    items, revision = read_personal_schedule(schedule_owner(user), schedule_semester_key(config))
-    indexed = {c.get('event_id'): c for cs in schedule.values() for c in cs}
+    indexed = {c.get('event_id'): c for cs in schedule.values() for c in cs} if items else {}
+    override_weeks = defaultdict(list)
+    for row in items:
+        if row['kind'] == 'override':
+            override_weeks[row['series_id']].append(row['original_week'])
+    for weeks in override_weeks.values():
+        weeks.sort()
     notices = []
     overrides = {}
     custom = []
@@ -231,7 +238,7 @@ def effective_schedule(user, raw_schedule, config, period_times):
                     if field in event: merged_event[field]=event[field]
                 overrides[row['source_id']] = merged_event
             else:
-                event['affected_weeks'] = sorted(r['original_week'] for r in items if r['kind']=='override' and r['series_id']==row['series_id'])
+                event['affected_weeks'] = override_weeks[row['series_id']].copy()
                 notices.append({'event_id':row['id'], 'name':event.get('课程名','课程'), 'message':'原教务课程已不在当前缓存，可恢复教务时间或清除调整', 'course':event})
         else: custom.append(event)
     merged = {}
@@ -243,7 +250,43 @@ def effective_schedule(user, raw_schedule, config, period_times):
             merged.setdefault(bucket, []).append(event)
     for event in custom:
         merged.setdefault(_position(event, config, period_times), []).append(event)
-    return {'schedule':merged, 'revision':revision, 'notices':notices, 'semester_key':schedule_semester_key(config), 'owner_token':_hash(schedule_owner(user))}
+    return merged, notices
+
+
+def decode_school_schedule(content):
+    value = json.loads(content.decode('utf-8'))
+    return value if isinstance(value, dict) else {}
+
+
+@lru_cache(maxsize=32)
+def _cached_school_schedule(content, semester_start, periods):
+    raw_schedule = decode_school_schedule(content)
+    merged, _ = _merge_schedule(raw_schedule, {'semester_start': semester_start}, dict(periods), ())
+    return any(raw_schedule.values()), merged
+
+
+def effective_schedule(user, raw_schedule, config, period_times):
+    """合并教务课表与个人调整。传入文件内容时，调用方应只读使用返回的课表。"""
+    owner = schedule_owner(user)
+    semester_key = schedule_semester_key(config)
+    items, revision = read_personal_schedule(owner, semester_key)
+    semester_start = config.get('semester_start')
+    from_file = isinstance(raw_schedule, bytes)
+    if (from_file and not items and not user.get('temporary')
+            and len(raw_schedule) <= 256 * 1024 and isinstance(semester_start, (str, type(None)))):
+        # 文件内容、学期和作息时间共同决定结果。临时会话与个人调整始终实时读取。
+        has_school_courses, merged = _cached_school_schedule(raw_schedule, semester_start, tuple(period_times.items()))
+        notices = []
+    else:
+        if from_file:
+            raw_schedule = decode_school_schedule(raw_schedule)
+            has_school_courses = any(raw_schedule.values())
+        merged, notices = _merge_schedule(raw_schedule, config, period_times, items)
+    result = {'schedule': merged, 'revision': revision, 'notices': notices, 'semester_key': semester_key,
+              'owner_token': _hash(owner)}
+    if from_file:
+        result['has_school_courses'] = has_school_courses
+    return result
 
 
 def _fields(payload):

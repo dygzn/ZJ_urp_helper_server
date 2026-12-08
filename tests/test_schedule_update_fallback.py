@@ -1,15 +1,17 @@
 import json
+import os
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from flask import Flask
+from flask import Flask, g
 
 from routes.data_routes import data_bp
-from services.personal_schedule_service import identify_schedule
-from services.urp_service import get_schedule, get_schedule_period_times
+from services.personal_schedule_service import CHINA, identify_schedule, parse_time
+from services.urp_service import _build_upcoming_classes, get_schedule, get_schedule_period_times
 from urp.query import URP_query
 
 
@@ -89,7 +91,7 @@ class ScheduleUpdateFallbackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '未查到可用的课程表'):
             self.query.schedule_cx()
         self.assertEqual([call[2]['data']['zxjxjhh'] for call in calls[1:]], ['', FUTURE, LATEST, OLDER])
-        self.assertEqual(json.loads(self.cache.read_text()), original)
+        self.assertEqual(json.loads(self.cache.read_text(encoding='utf-8')), original)
 
     def view(self, adjustments=()):
         with patch('services.personal_schedule_service.read_personal_schedule', return_value=(adjustments, 1)):
@@ -99,7 +101,62 @@ class ScheduleUpdateFallbackTests(unittest.TestCase):
         data, calls = self.update(DETAIL_TABLE, '')
         self.assertEqual(list(data), ['2', '14', '15'])
         self.assertEqual(len(calls), 1)
-        self.assertEqual(json.loads(self.cache.read_text()), data)
+        self.assertEqual(json.loads(self.cache.read_text(encoding='utf-8')), data)
+
+    def test_unchanged_school_schedule_is_prepared_once_without_sharing_mutable_results(self):
+        self.update(DETAIL_TABLE.replace('501', '缓存测试教室'), '')
+        with patch('services.personal_schedule_service.identify_schedule', wraps=identify_schedule) as prepare:
+            first = self.view()
+            first['schedule']['2'][0]['extra_fields'].append({'name': 'local', 'value': 'only'})
+            second = self.view()
+
+        self.assertEqual(second['schedule']['2'][0]['extra_fields'], [])
+        self.assertEqual(prepare.call_count, 1)
+
+    def test_replaced_schedule_is_visible_even_when_its_size_and_mtime_stay_the_same(self):
+        self.update(DETAIL_TABLE, '')
+        self.assertEqual(self.view()['schedule']['2'][0]['教室'], '501')
+        stat = self.cache.stat()
+        self.cache.write_text(self.cache.read_text(encoding='utf-8').replace('501', '502'), encoding='utf-8')
+        os.utime(self.cache, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+        self.assertEqual(self.view()['schedule']['2'][0]['教室'], '502')
+
+    def test_school_schedule_uses_current_semester_dates_even_with_unchanged_file(self):
+        self.update(DETAIL_TABLE, '')
+        self.assertEqual(self.view()['schedule']['2'][0]['start_at'], '2026-09-14T08:20:00+08:00')
+        with patch('services.personal_schedule_service.read_personal_schedule', return_value=([], 1)):
+            new_term = get_schedule('student', config={'semester_start': '2027-03-01'})
+
+        self.assertEqual(new_term['schedule']['2'][0]['start_at'], '2027-03-08T08:20:00+08:00')
+
+    def test_temporary_sessions_do_not_retain_prepared_schedules(self):
+        self.update(DETAIL_TABLE, '')
+        with Flask(__name__).test_request_context():
+            g.temporary_session = {'username': 'student', 'session_id': 'test-session'}
+            with patch('services.personal_schedule_service.identify_schedule', wraps=identify_schedule) as prepare:
+                self.view()
+                self.view()
+        self.assertEqual(prepare.call_count, 2)
+
+    def test_upcoming_only_reads_through_the_first_future_class_and_keeps_ongoing_classes(self):
+        schedule = {
+            '1': [{'课程名': '跨周讲座', '星期': 7, '节次': 9, 'start_at': '2026-09-13T19:00+08:00',
+                   'end_at': '2026-09-14T08:00+08:00'}],
+            '2': [{'课程名': '周一第一节', '星期': 1, '节次': 1, 'start_at': '2026-09-14T08:20+08:00',
+                   'end_at': '2026-09-14T09:05+08:00'}],
+            '3': [{'课程名': '下周课程', '星期': 1, '节次': 1, 'start_at': '2026-09-21T08:20+08:00',
+                   'end_at': '2026-09-21T09:05+08:00'}],
+        }
+        with patch('services.urp_service.parse_time', wraps=parse_time) as parse:
+            result = _build_upcoming_classes(schedule, datetime(2026, 9, 7, tzinfo=CHINA),
+                                             datetime(2026, 9, 14, 7, 59, tzinfo=CHINA),
+                                             get_schedule_period_times('student'), current_week=2)
+
+        self.assertEqual(result['current']['title'], '跨周讲座')
+        self.assertEqual(result['next']['title'], '周一第一节')
+        self.assertEqual([course['title'] for course in result['courses']], ['跨周讲座', '周一第一节'])
+        self.assertEqual(parse.call_count, 4)
 
     def test_empty_primary_restores_latest_details_by_actual_week(self):
         self.cache.write_text('{}')
@@ -109,21 +166,21 @@ class ScheduleUpdateFallbackTests(unittest.TestCase):
         self.assertEqual(list(data), ['2', '14', '15'])
         self.assertEqual(data['14'][0]['课程号'], 'M1')
         self.assertEqual(data['14'][0]['教师'], '张老师')
-        self.assertEqual(json.loads(self.cache.read_text()), data)
+        self.assertEqual(json.loads(self.cache.read_text(encoding='utf-8')), data)
 
     def test_grid_only_retains_existing_weekly_cache(self):
         original, _ = self.update(DETAIL_TABLE, '')
         old_mtime = self.cache.stat().st_mtime_ns
         data, _ = self.update(EMPTY_TABLE, OPTIONS + GRID)
         self.assertEqual(data, original)
-        self.assertEqual(json.loads(self.cache.read_text()), original)
+        self.assertEqual(json.loads(self.cache.read_text(encoding='utf-8')), original)
         self.assertEqual(self.cache.stat().st_mtime_ns, old_mtime)
 
     def test_incomplete_history_metadata_cannot_replace_a_valid_cache(self):
         original, _ = self.update(DETAIL_TABLE, '')
         data, _ = self.update(EMPTY_TABLE, OPTIONS + GRID + DETAIL_TABLE.replace('张老师', ''))
         self.assertEqual(data, original)
-        self.assertEqual(json.loads(self.cache.read_text()), original)
+        self.assertEqual(json.loads(self.cache.read_text(encoding='utf-8')), original)
 
     def test_different_semester_is_displayed_as_reference(self):
         with patch('services.urp_service.get_config', return_value={'semester_start': '2027-03-01'}):
@@ -149,6 +206,9 @@ class ScheduleUpdateFallbackTests(unittest.TestCase):
                'series_id': event['series_id'], 'original_week': 14,
                'version': 1, 'event_json': json.dumps(event)}
 
+        self.assertEqual(self.view()['schedule']['14'][0]['星期'], 1)
+        self.assertEqual(self.view([row])['schedule']['14'][0]['星期'], 2)
+
         self.cache.write_text('{}')
         self.update(EMPTY_TABLE, OPTIONS + GRID)
         self.assertEqual(self.view([row])['personal_schedule_notices'], [])
@@ -164,7 +224,7 @@ class ScheduleUpdateFallbackTests(unittest.TestCase):
         original, _ = self.update(DETAIL_TABLE, '')
         with self.assertRaisesRegex(ValueError, '未查到可用的课程表'):
             self.update(EMPTY_TABLE, OPTIONS)
-        self.assertEqual(json.loads(self.cache.read_text()), original)
+        self.assertEqual(json.loads(self.cache.read_text(encoding='utf-8')), original)
 
     def test_web_update_reports_failure_and_keeps_the_last_schedule(self):
         original, _ = self.update(DETAIL_TABLE, '')
@@ -177,4 +237,4 @@ class ScheduleUpdateFallbackTests(unittest.TestCase):
             response = app.test_client().post('/api/update_schedule', headers={'X-Device-ID': 'test'})
         self.assertFalse(response.json['success'])
         self.assertIn('未查到可用的课程表', response.json['message'])
-        self.assertEqual(json.loads(self.cache.read_text()), original)
+        self.assertEqual(json.loads(self.cache.read_text(encoding='utf-8')), original)

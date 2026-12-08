@@ -2,6 +2,7 @@ const app = getApp();
 const auth = require('../../utils/auth.js');
 const request = require('../../utils/request.js');
 const format = require('../../utils/format.js');
+const SCHEDULE_SNAPSHOT_MS = 30_000;
 
 function scheduleForWeek(data, week) {
   const reference = data.schedule_reference;
@@ -32,11 +33,15 @@ Page({
   },
 
   onUnload() {
+    this.pendingRefresh = null;
+    this.scheduleSnapshot = null;
     app.forgetAccountPage(this);
   },
 
   clearAccountData() {
     this.hasLoaded = false;
+    this.pendingRefresh = null;
+    this.scheduleSnapshot = null;
     this.setData({ loading: false, bound: false, errorMessage: '', updating: false, week: 1, semesterStart: '', groups: [], referenceLabel: '' });
   },
 
@@ -44,55 +49,75 @@ Page({
     this.refreshSchedule().finally(() => wx.stopPullDownRefresh());
   },
 
-  loadInitialSchedule() {
+  async loadInitialSchedule() {
     const context = app.beginAccountRequest(this);
     this.setData({ loading: true, errorMessage: '' });
-    return auth
-      .ensureSession()
-      .then(() => app.isCurrentAccountRequest(this, context)
-        ? request({ path: '/api/wechat/account' }) : null)
-      .then(binding => {
-        if (!app.acceptAccountResponse(this, context, binding)) return null;
-        if (!binding.bound) {
-          this.setData({ loading: false, bound: false, groups: [], referenceLabel: '' });
-          return null;
-        }
-        this.setData({ bound: true, loading: true });
-        return request({ path: '/api/wechat/schedule' });
-      })
-      .then(response => {
-        if (!response || !app.isCurrentAccountRequest(this, context)) return null;
-        const scheduleData = response.data || {};
-        const semesterStart = scheduleData.semester_start || '';
-        const week = format.getCurrentWeek(semesterStart);
-        app.globalData.semesterStart = semesterStart;
-        this.hasLoaded = true;
-        this.setData({
-          loading: false,
-          semesterStart,
-          week,
-          ...scheduleForWeek(scheduleData, week),
-        });
-        return response;
-      })
-      .catch(error => {
-        if (!app.isCurrentAccountRequest(this, context)) return null;
-        wx.showToast({ title: (error.message || '读取课表失败，请重试').slice(0, 20), icon: 'none' });
-        this.setData({
-          loading: false,
-          errorMessage: error.message || '读取课表失败，请重试',
-        });
+    try {
+      await auth.ensureSession();
+      if (!app.isCurrentAccountRequest(this, context)) return null;
+      const token = auth.getToken();
+      const binding = await request({ path: '/api/wechat/account' });
+      if (token !== auth.getToken()) {
+        return app.isCurrentAccountRequest(this, context) ? this.loadInitialSchedule() : null;
+      }
+      if (!app.acceptAccountResponse(this, context, binding)) return null;
+      if (!binding.bound) {
+        this.clearAccountData();
         return null;
+      }
+      this.setData({ bound: true, loading: true });
+      const response = await request({ path: '/api/wechat/schedule' });
+      if (!app.isCurrentAccountRequest(this, context)) return null;
+      if (token !== auth.getToken()) return this.loadInitialSchedule();
+      this.showSchedule(response.data || {}, token);
+      return response;
+    } catch (error) {
+      if (!app.isCurrentAccountRequest(this, context)) return null;
+      wx.showToast({ title: (error.message || '读取课表失败，请重试').slice(0, 20), icon: 'none' });
+      this.setData({
+        loading: false,
+        errorMessage: error.message || '读取课表失败，请重试',
       });
+      return null;
+    }
+  },
+
+  showSchedule(scheduleData, token) {
+    const semesterStart = scheduleData.semester_start || '';
+    const week = format.getCurrentWeek(semesterStart);
+    app.globalData.semesterStart = semesterStart;
+    this.scheduleSnapshot = { data: scheduleData, token, expiresAt: Date.now() + SCHEDULE_SNAPSHOT_MS };
+    this.hasLoaded = true;
+    this.setData({
+      bound: true,
+      loading: false,
+      semesterStart,
+      week,
+      ...scheduleForWeek(scheduleData, week),
+    });
   },
 
   loadWeek(week) {
     const context = app.beginAccountRequest(this);
     const targetWeek = Math.max(1, Number(week) || 1);
+    const token = auth.getToken();
+    const snapshot = this.scheduleSnapshot;
+    if (snapshot && snapshot.token !== token) {
+      this.clearAccountData();
+      return this.loadInitialSchedule();
+    }
+    if (snapshot && Date.now() < snapshot.expiresAt && targetWeek <= 60) {
+      this.setData({ week: targetWeek, loading: false, errorMessage: '', ...scheduleForWeek(snapshot.data, targetWeek) });
+      return Promise.resolve(null);
+    }
     this.setData({ loading: true, errorMessage: '', week: targetWeek });
     return request({ path: '/api/wechat/schedule', data: { week: targetWeek } })
       .then(response => {
         if (!app.isCurrentAccountRequest(this, context)) return null;
+        if (token !== auth.getToken()) {
+          this.clearAccountData();
+          return this.loadInitialSchedule();
+        }
         const scheduleData = response.data || {};
         this.setData({
           loading: false,
@@ -125,11 +150,25 @@ Page({
   refreshSchedule() {
     if (this.data.updating) return Promise.resolve(null);
     const revision = app.globalData.bindingRevision;
+    const token = auth.getToken();
+    const refresh = {};
+    this.pendingRefresh = refresh;
+    const isCurrent = () => this.pendingRefresh === refresh && revision === app.globalData.bindingRevision;
     this.setData({ updating: true, errorMessage: '' });
     return request({ path: '/api/wechat/update_schedule', method: 'POST', data: {} })
-      .then(() => revision === app.globalData.bindingRevision ? this.loadInitialSchedule() : null)
+      .then(response => {
+        if (!isCurrent()) return null;
+        if (token !== auth.getToken()) {
+          this.clearAccountData();
+          return this.loadInitialSchedule();
+        }
+        if (!response.data) return this.loadInitialSchedule();
+        app.beginAccountRequest(this);
+        this.showSchedule(response.data, token);
+        return response;
+      })
       .catch(error => {
-        if (revision !== app.globalData.bindingRevision) return null;
+        if (!isCurrent()) return null;
         wx.showToast({ title: (error.message || '更新课表失败，请重试').slice(0, 20), icon: 'none' });
         this.setData({
           errorMessage: error.message || '更新课表失败，请重试',
@@ -137,7 +176,10 @@ Page({
         return null;
       })
       .finally(() => {
-        if (revision === app.globalData.bindingRevision) this.setData({ updating: false });
+        if (isCurrent()) {
+          this.pendingRefresh = null;
+          this.setData({ updating: false });
+        }
       });
   },
 

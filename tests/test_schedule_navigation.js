@@ -68,3 +68,126 @@ test('switching to an empty week hides the header message and retains the grid',
         assert.equal(context.window.renderedWeeks.length, 0);
     }
 });
+
+function loadMiniProgramPage(name, handleRequest, now = Date.now, getToken = () => 'test-token') {
+    const app = {
+        globalData: { bindingRevision: 1 },
+        beginAccountRequest: () => ({ revision: app.globalData.bindingRevision }),
+        isCurrentAccountRequest: (_page, context) => context.revision === app.globalData.bindingRevision,
+        acceptAccountResponse: (_page, _context, binding) => Boolean(binding),
+        forgetAccountPage() {},
+    };
+    let page;
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../miniprogram/pages', name, 'index.js'), 'utf8'), {
+        getApp: () => app,
+        Page: definition => { page = definition; },
+        wx: { showToast() {} },
+        Date: { now },
+        require: file => {
+            if (file.endsWith('auth.js')) return { ensureSession: async () => {}, getToken };
+            if (file.endsWith('request.js')) return handleRequest;
+            return require('../miniprogram/utils/format.js');
+        },
+    });
+    page.setData = data => Object.assign(page.data, data);
+    return page;
+}
+
+test('mini program turns cached weeks locally and refreshes directly from the update response', async () => {
+    let now = 0;
+    const calls = [];
+    const page = loadMiniProgramPage('schedule', async ({ path, data }) => {
+        calls.push(path);
+        if (path.endsWith('/account')) return { bound: true, username: 'student' };
+        const name = path.endsWith('/update_schedule') ? '更新后的课程' : '原课程';
+        return { data: { schedule: { 2: [{ 星期: 1, 课程名: name }] } } };
+    }, () => now);
+    await page.loadInitialSchedule();
+    await page.loadWeek(2);
+    assert.equal(page.data.groups[0].courses[0].courseName, '原课程');
+    assert.deepEqual(calls, ['/api/wechat/account', '/api/wechat/schedule']);
+
+    await page.refreshSchedule();
+    await page.loadWeek(2);
+    assert.equal(page.data.groups[0].courses[0].courseName, '更新后的课程');
+    assert.equal(calls.at(-1), '/api/wechat/update_schedule');
+
+    now += 60_000;
+    await page.loadWeek(2);
+    assert.equal(calls.at(-1), '/api/wechat/schedule');
+    page.clearAccountData();
+    assert.equal(page.data.groups.length, 0);
+});
+
+test('mini program uses the exams returned by a successful refresh', async () => {
+    const calls = [];
+    const page = loadMiniProgramPage('exams', async ({ path }) => {
+        calls.push(path);
+        if (path.endsWith('/account')) return { bound: true };
+        return { exams: [{ 考试时间: '08:30' }] };
+    });
+    await page.refreshExams();
+    assert.deepEqual(calls, ['/api/wechat/update_exams']);
+    assert.equal(page.data.exams[0].displayTime, '08:30');
+});
+
+test('mini program never uses a course snapshot issued to a different token', async () => {
+    let token = 'first-token';
+    const calls = [];
+    const page = loadMiniProgramPage('schedule', async ({ path }) => {
+        calls.push(path);
+        if (path.endsWith('/account')) return { bound: true };
+        const name = token === 'first-token' ? '旧账号课程' : '当前账号课程';
+        return { data: { schedule: { 1: [{ 星期: 1, 课程名: name }], 2: [{ 星期: 1, 课程名: name }] } } };
+    }, Date.now, () => token);
+
+    await page.loadInitialSchedule();
+    token = 'second-token';
+    await page.loadWeek(2);
+
+    assert.deepEqual(calls, ['/api/wechat/account', '/api/wechat/schedule',
+        '/api/wechat/account', '/api/wechat/schedule']);
+    assert.equal(page.data.groups[0].courses[0].courseName, '当前账号课程');
+});
+
+for (const [name, refresh, response] of [
+    ['schedule', 'refreshSchedule', { data: { schedule: {} } }],
+    ['exams', 'refreshExams', { exams: [] }],
+]) {
+    test(`mini program ignores a late ${name} refresh after unload`, async () => {
+        let resolve;
+        const page = loadMiniProgramPage(name, () => new Promise(done => { resolve = done; }));
+        const pending = page[refresh]();
+        page.onUnload();
+        page.setData = () => assert.fail('unloaded page received the refresh result');
+        resolve(response);
+        await pending;
+        assert.notEqual(page.hasLoaded, true);
+    });
+}
+
+test('mini program a late unauthorized response cannot clear a newer login token', async () => {
+    let token = 'old-token';
+    let complete;
+    const module = { exports: {} };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../miniprogram/utils/request.js'), 'utf8'), {
+        module,
+        require: () => ({ apiBaseUrl: 'https://example.test', tokenStorageKey: 'test-token' }),
+        wx: {
+            getStorageSync: () => token,
+            removeStorageSync: () => { token = ''; },
+            request: options => { complete = options.success; },
+        },
+    });
+
+    const oldRequest = assert.rejects(module.exports({ path: '/api/wechat/account' }), { statusCode: 401 });
+    token = 'new-token';
+    complete({ statusCode: 401, data: { code: 'WECHAT_SESSION_REQUIRED' } });
+    await oldRequest;
+    assert.equal(token, 'new-token');
+
+    const currentRequest = assert.rejects(module.exports({ path: '/api/wechat/account' }), { statusCode: 401 });
+    complete({ statusCode: 401 });
+    await currentRequest;
+    assert.equal(token, '');
+});

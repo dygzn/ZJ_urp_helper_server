@@ -18,11 +18,13 @@ Page({
   },
 
   onUnload() {
+    this.pendingRefresh = null;
     app.forgetAccountPage(this);
   },
 
   clearAccountData() {
     this.hasLoaded = false;
+    this.pendingRefresh = null;
     this.setData({ loading: false, bound: false, errorMessage: '', updating: false, exams: [] });
   },
 
@@ -48,18 +50,7 @@ Page({
       })
       .then(response => {
         if (!response || !app.isCurrentAccountRequest(this, context)) return null;
-        this.hasLoaded = true;
-        this.setData({
-          loading: false,
-          exams: (response.exams || []).map(item => {
-            const exam = format.formatExam(item);
-            return Object.assign(exam, {
-              displayTime: exam.time || '--',
-              displayLocation: exam.location || '',
-              displaySeat: exam.seat || '',
-            });
-          }),
-        });
+        this.showExams(response.exams || []);
         return response;
       })
       .catch(error => {
@@ -73,20 +64,53 @@ Page({
       });
   },
 
+  showExams(items) {
+    this.hasLoaded = true;
+    this.setData({
+      bound: true,
+      loading: false,
+      exams: items.map(item => {
+        const exam = format.formatExam(item);
+        return Object.assign(exam, {
+          displayTime: exam.time || '--',
+          displayLocation: exam.location || '',
+          displaySeat: exam.seat || '',
+        });
+      }),
+    });
+  },
+
   refreshExams() {
     if (this.data.updating) return Promise.resolve(null);
     const revision = app.globalData.bindingRevision;
+    const token = auth.getToken();
+    const refresh = {};
+    this.pendingRefresh = refresh;
+    const isCurrent = () => this.pendingRefresh === refresh && revision === app.globalData.bindingRevision;
     this.setData({ updating: true, errorMessage: '' });
     return request({ path: '/api/wechat/update_exams', method: 'POST', data: {} })
-      .then(() => revision === app.globalData.bindingRevision ? this.loadExams() : null)
+      .then(response => {
+        if (!isCurrent()) return null;
+        if (token !== auth.getToken()) {
+          this.clearAccountData();
+          return this.loadExams();
+        }
+        if (!Array.isArray(response.exams)) return this.loadExams();
+        app.beginAccountRequest(this);
+        this.showExams(response.exams);
+        return response;
+      })
       .catch(error => {
-        if (revision !== app.globalData.bindingRevision) return null;
+        if (!isCurrent()) return null;
         wx.showToast({ title: (error.message || '更新考试安排失败，请重试').slice(0, 20), icon: 'none' });
         this.setData({ errorMessage: error.message || '更新考试安排失败，请重试' });
         return null;
       })
       .finally(() => {
-        if (revision === app.globalData.bindingRevision) this.setData({ updating: false });
+        if (isCurrent()) {
+          this.pendingRefresh = null;
+          this.setData({ updating: false });
+        }
       });
   },
 

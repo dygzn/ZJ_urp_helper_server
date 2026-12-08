@@ -125,6 +125,8 @@ def sanitize_urp_table_html(html):
 
 
 def _make_soup(html):
+    if isinstance(html, BeautifulSoup):
+        return html
     return BeautifulSoup(sanitize_urp_table_html(html), 'html.parser')
 
 
@@ -748,7 +750,8 @@ def _open_selection_context(query, fajhh='', xdlxdm=''):
         timeout=15,
     )
     entry_html = decode_urp_html(entry_resp)
-    schemes = parse_scheme_page(entry_html)
+    entry_page = _make_soup(entry_html)
+    schemes = parse_scheme_page(entry_page)
 
     if schemes:
         chosen = None
@@ -781,6 +784,7 @@ def _open_selection_context(query, fajhh='', xdlxdm=''):
             'schemes': schemes,
             'active_scheme': chosen,
             'html': shell_html,
+            'document': _make_soup(shell_html),
             'url': shell_url,
         }
 
@@ -788,6 +792,7 @@ def _open_selection_context(query, fajhh='', xdlxdm=''):
         'schemes': [],
         'active_scheme': None,
         'html': entry_html,
+        'document': entry_page,
         'url': getattr(entry_resp, 'url', '') or entry_url,
     }
 
@@ -795,7 +800,7 @@ def _open_selection_context(query, fajhh='', xdlxdm=''):
 def fetch_course_selection_overview(query, *, fajhh='', xdlxdm='', tab_href='', page=None):
     """动态加载当前开放的网上选课默认页（或指定方案/分类 Tab/页码）。"""
     ctx = _open_selection_context(query, fajhh=fajhh, xdlxdm=xdlxdm)
-    shell = parse_shell_page(ctx['html'])
+    shell = parse_shell_page(ctx['document'])
 
     if shell is not None:
         tabs = shell['tabs']
@@ -853,7 +858,7 @@ def fetch_course_selection_overview(query, *, fajhh='', xdlxdm='', tab_href='', 
         return _format_overview_response(ctx, shell, target_href, parsed)
 
     # 入口直接返回课程列表页或非选课时间提示页
-    parsed = parse_course_list_page(ctx['html'])
+    parsed = parse_course_list_page(ctx['document'])
     if not parsed['has_selection_surface']:
         return {
             'available': False,

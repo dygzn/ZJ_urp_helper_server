@@ -46,13 +46,11 @@ def load_json_file(filepath, default=None):
     """加载JSON文件"""
     if default is None:
         default = {}
-    if os.path.exists(filepath):
-        try:
-            with open(filepath, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except Exception:
-            return default
-    return default
+    try:
+        with open(filepath, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return default
 
 
 def save_json_file(filepath, data):

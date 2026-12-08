@@ -41,6 +41,8 @@ Thumbs.db
 !/tests/test_schedule_update_fallback.py
 !/tests/test_temporary_login.py
 !/tests/test_chat_database.py
+!/tests/test_member_service.py
+!/tests/test_urp_query_performance.py
 !/tests/test_chat_routes.py
 !/tests/test_chat_ui.js
 !/tests/browser_chat.cjs
