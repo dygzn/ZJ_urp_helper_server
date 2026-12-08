@@ -19,6 +19,7 @@ from services.member_service import (
     get_invitation_earning_total,
     get_referral_milestone_status,
     get_referral_progress,
+    record_membership_event,
 )
 from services.invitation_service import build_invitation_url, get_invitation_link, get_or_create_invitation_link
 from constants import PAY_API_URL, MERCHANT_NUM, PAY_SECRET_KEY, MEMBER_PRICES, MEMBER_DURATION_DAYS, DATA_DIR
@@ -241,14 +242,16 @@ def member_pay_notify():
                 return 'success'
 
             paid_at = datetime.now()
+            paid_at_iso = paid_at.isoformat()
             conn.execute(
                 "UPDATE orders SET status='paid', pay_time=? WHERE order_no=?",
-                (paid_at.isoformat(), order_no)
+                (paid_at_iso, order_no)
             )
 
             username = order['username']
             member_type = order['member_type']
             existing = _lock_membership_state(conn, username)
+            before_expire = existing['expire_time'] if existing else None
 
             expire_base = paid_at
             if existing:
@@ -270,8 +273,9 @@ def member_pay_notify():
             else:
                 conn.execute(
                     'INSERT INTO memberships (username, member_type, expire_time, create_time) VALUES (?, ?, ?, ?)',
-                    (username, member_type, new_expire, datetime.now().isoformat())
+                    (username, member_type, new_expire, paid_at_iso)
                 )
+            record_membership_event(conn, username, 'pay', before_expire, new_expire, paid_at_iso)
 
             # Reconcile commission rows idempotently for this paid order.
             ensure_invitation_earnings(conn, order_no=order_no)

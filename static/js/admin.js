@@ -613,11 +613,17 @@ function renderUserDashboard() {
 
     if (userStatsData.membership_growth) {
         const growth = userStatsData.membership_growth;
+        const delta = typeof growth.delta === 'number' ? growth.delta : (growth.current - growth.previous);
+        const deltaText = `${delta > 0 ? '+' : ''}${delta} 人`;
         const rate = growth.rate === null ? '—' : `${growth.rate > 0 ? '+' : ''}${growth.rate.toFixed(1)}%`;
+        const baselineLabel = growth.baseline_date ? escapeHtml(growth.baseline_date) : '7 天前';
+        const desc = growth.rate === null
+            ? `7 天前（${baselineLabel} 日终）有效会员为 0，无法计算增长率。当前共 ${growth.current} 位有效会员，近 7 日净增 ${deltaText}。`
+            : `按当前有效会员总数对比 7 天前（${baselineLabel} 日终）有效会员总数计算（含新开通、续费重开、到期失效及后台调整）。`;
         html += `<section class="ud-section member-growth" aria-labelledby="member-growth-title">
-            <div class="ud-section-header"><span class="ud-section-title" id="member-growth-title">会员增长率</span></div>
-            <div class="member-growth-values"><strong>${rate}</strong><span>近 7 日 <b>${growth.current} 人</b></span><span>前 7 日 <b>${growth.previous} 人</b></span></div>
-            <p class="config-desc">${growth.rate === null ? '前 7 日为 0，无法计算增长率。' : '按近 7 日相对前 7 日的会员登记人数计算。'}仅统计现存会员记录，普通续费不重复计入；删除或重新授予会影响历史。</p>
+            <div class="ud-section-header"><span class="ud-section-title" id="member-growth-title">近 7 日会员增长</span></div>
+            <div class="member-growth-values"><strong>${rate}</strong><span>近 7 日增长 <b>${deltaText}</b></span><span>当前会员 <b>${growth.current} 人</b></span><span>7 天前 <b>${growth.previous} 人</b></span></div>
+            <p class="config-desc">${desc}</p>
         </section>`;
     }
 

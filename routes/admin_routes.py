@@ -10,10 +10,10 @@ from auth import require_admin
 from services.config_service import get_config, save_config, is_valid_urp_url, normalize_urp_url, update_config
 from services.ad_config_service import get_ad_config, validate_ad_config
 
-from services.member_service import ensure_invitation_earnings, _money, _money_string
+from services.member_service import ensure_invitation_earnings, record_membership_event, _money, _money_string
 from services.ad_service import get_ad_click_stats
 from services.activity_service import BEIJING_TIME, get_today_activity
-from services.binding_archive_service import preview_archive, execute_archive, historical_users
+from services.binding_archive_service import preview_archive, execute_archive, historical_users, _table_names
 from constants import MEMBER_DURATION_DAYS
 
 admin_bp = Blueprint('admin_bp', __name__)
@@ -197,23 +197,113 @@ def _membership_rates(rows, memberships, now):
     }
 
 
-def _membership_growth(rows, memberships, now):
+def _beijing_datetime(value):
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        try:
+            dt = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        except (TypeError, ValueError):
+            return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=BEIJING_TIME)
+    return dt.astimezone(BEIJING_TIME)
+
+
+def _membership_growth(rows, memberships, now, events=None, paid_orders=None):
     users = {row['username'] for row in rows}
-    today = now.date()
-    current = previous = 0
+    now_bj = _beijing_datetime(now) or datetime.now(BEIJING_TIME)
+    today = now_bj.date()
+    baseline_date = today - timedelta(days=7)
+    baseline_at = datetime(today.year, today.month, today.day, tzinfo=BEIJING_TIME) - timedelta(days=6)
+
+    member_map = {}
+    current = 0
     for member in memberships:
-        if member['username'] not in users:
+        username = member['username']
+        if username not in users:
             continue
-        day = _registration_day(member['create_time'])
-        if not day:
-            continue
-        age = (today - datetime.fromisoformat(day).date()).days
-        if 0 <= age < 7:
+        member_map[username] = member
+        expiry = _beijing_datetime(member['expire_time'])
+        if expiry is not None and expiry >= now_bj:
             current += 1
-        elif 7 <= age < 14:
+
+    earliest_event = {}
+    for idx, event in enumerate(events or ()):
+        username = event['username']
+        if username not in users:
+            continue
+        event_at = _beijing_datetime(event['created_at'])
+        if event_at is None or event_at < baseline_at:
+            continue
+        try:
+            event_id = int(event['id'])
+        except (KeyError, IndexError, TypeError, ValueError):
+            event_id = idx
+        prev = earliest_event.get(username)
+        if prev is None or (event_at, event_id) < (prev[0], prev[1]):
+            earliest_event[username] = (event_at, event_id, event)
+    first_event_after_baseline = {username: item[2] for username, item in earliest_event.items()}
+
+    orders_by_user = defaultdict(list)
+    for order in paid_orders or ():
+        username = order['username']
+        if username not in users:
+            continue
+        paid_at = _beijing_datetime(order['pay_time']) or _beijing_datetime(order['create_time'])
+        if paid_at is not None:
+            orders_by_user[username].append(paid_at)
+    for timestamps in orders_by_user.values():
+        timestamps.sort()
+
+    previous = 0
+    candidates = (set(member_map) | set(first_event_after_baseline)) & users
+    for username in candidates:
+        if username in first_event_after_baseline:
+            before_exp = _beijing_datetime(first_event_after_baseline[username]['before_expire_time'])
+            if before_exp is not None and before_exp >= baseline_at:
+                previous += 1
+            continue
+
+        member = member_map[username]
+        created = _beijing_datetime(member['create_time'])
+        expiry = _beijing_datetime(member['expire_time'])
+        if created is None or created >= baseline_at:
+            continue
+
+        user_orders = orders_by_user.get(username, [])
+        recent_orders = [ts for ts in user_orders if ts >= baseline_at]
+        if not recent_orders:
+            if expiry is not None and expiry >= baseline_at:
+                previous += 1
+            continue
+
+        prior_orders = [ts for ts in user_orders if ts < baseline_at]
+        sim_expire = None
+        for ts in prior_orders:
+            base = ts if sim_expire is None or ts > sim_expire else sim_expire
+            sim_expire = base + timedelta(days=MEMBER_DURATION_DAYS)
+        if sim_expire is not None and sim_expire >= baseline_at:
             previous += 1
-    return {'current': current, 'previous': previous,
-            'rate': (current - previous) * 100 / previous if previous else None}
+            continue
+
+        reset_expire = None
+        for ts in recent_orders:
+            base = ts if reset_expire is None or ts > reset_expire else reset_expire
+            reset_expire = base + timedelta(days=MEMBER_DURATION_DAYS)
+        if expiry is not None and reset_expire is not None and (expiry - reset_expire) > timedelta(seconds=60):
+            previous += 1
+
+    delta = current - previous
+    return {
+        'current': current,
+        'previous': previous,
+        'delta': delta,
+        'rate': delta * 100 / previous if previous else None,
+        'baseline_date': baseline_date.isoformat(),
+    }
 
 
 @admin_bp.route('/api/admin/users', methods=['GET'])
@@ -221,9 +311,23 @@ def _membership_growth(rows, memberships, now):
 def admin_users():
     try:
         generated_at = datetime.now(BEIJING_TIME)
+        events = []
+        paid_orders = []
         with get_db() as conn:
-            rows = historical_users(conn)
+            existing_tables = _table_names(conn)
+            rows = historical_users(conn, existing=existing_tables)
             memberships = conn.execute('SELECT username, expire_time, create_time FROM memberships').fetchall()
+            if 'membership_events' in existing_tables:
+                cutoff = (generated_at.date() - timedelta(days=8)).isoformat()
+                events = conn.execute(
+                    'SELECT id, username, before_expire_time, created_at FROM membership_events '
+                    'WHERE created_at >= ? ORDER BY created_at ASC, id ASC',
+                    (cutoff,),
+                ).fetchall()
+            if 'orders' in existing_tables:
+                paid_orders = conn.execute(
+                    "SELECT username, pay_time, create_time FROM orders WHERE status = 'paid'"
+                ).fetchall()
 
         total = len(rows)
         daily_counts = defaultdict(int)
@@ -252,7 +356,9 @@ def admin_users():
 
         response = jsonify({'success': True, 'total': total, 'classes': class_list, 'daily': daily,
                             'membership_rates': _membership_rates(rows, memberships, generated_at),
-                            'membership_growth': _membership_growth(rows, memberships, generated_at),
+                            'membership_growth': _membership_growth(
+                                rows, memberships, generated_at, events=events, paid_orders=paid_orders
+                            ),
                             'date': generated_at.date().isoformat(),
                             'generated_at': generated_at.isoformat(timespec='seconds')})
         response.headers['Cache-Control'] = 'no-store'
@@ -516,12 +622,26 @@ def admin_members_grant():
     if member_type not in ('basic', 'advanced'):
         return jsonify({'success': False, 'message': '无效的会员类型'})
 
-    new_expire = (datetime.now() + timedelta(days=days)).isoformat()
+    now_dt = datetime.now()
+    now_iso = now_dt.isoformat()
+    new_expire = (now_dt + timedelta(days=days)).isoformat()
     with get_db() as conn:
-        conn.execute('''
-            INSERT OR REPLACE INTO memberships (username, member_type, expire_time, create_time)
-            VALUES (?, ?, ?, ?)
-        ''', (username, member_type, new_expire, datetime.now().isoformat()))
+        existing = conn.execute(
+            'SELECT expire_time, create_time FROM memberships WHERE username = ?',
+            (username,),
+        ).fetchone()
+        before_expire = existing['expire_time'] if existing else None
+        if existing:
+            conn.execute(
+                'UPDATE memberships SET member_type = ?, expire_time = ? WHERE username = ?',
+                (member_type, new_expire, username),
+            )
+        else:
+            conn.execute(
+                'INSERT INTO memberships (username, member_type, expire_time, create_time) VALUES (?, ?, ?, ?)',
+                (username, member_type, new_expire, now_iso),
+            )
+        record_membership_event(conn, username, 'grant', before_expire, new_expire, now_iso)
 
     type_name = '初级会员' if member_type == 'basic' else '高级会员'
     return jsonify({'success': True, 'message': f'已为 {username} 授权 {days} 天{type_name}'})
@@ -535,7 +655,15 @@ def admin_members_revoke():
     if not username:
         return jsonify({'success': False, 'message': '请提供学号'})
     with get_db() as conn:
+        existing = conn.execute(
+            'SELECT expire_time FROM memberships WHERE username = ?',
+            (username,),
+        ).fetchone()
         result = conn.execute('DELETE FROM memberships WHERE username = ?', (username,))
+        if result.rowcount and existing:
+            record_membership_event(
+                conn, username, 'revoke', existing['expire_time'], None, datetime.now().isoformat()
+            )
     if result.rowcount:
         return jsonify({'success': True, 'message': f'已撤销 {username} 的会员'})
     return jsonify({'success': False, 'message': f'未找到 {username} 的会员记录'})

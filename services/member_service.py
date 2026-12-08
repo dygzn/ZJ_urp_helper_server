@@ -465,3 +465,22 @@ def calculate_invitation_rate(conn, inviter_username):
     """兼容旧调用方：返回当前每位有效邀请的奖励数值，不再读取会员等级百分比。"""
     progress = get_referral_progress(conn, inviter_username)
     return float(_money(progress['current_reward']))
+
+
+def record_membership_event(conn, username, action, before_expire_time, after_expire_time, created_at=None):
+    """记录会员到期时间变更事件，用于准确回溯历史有效会员数。"""
+    timestamp = created_at or datetime.now().isoformat()
+    try:
+        conn.execute(
+            """
+            INSERT INTO membership_events
+                (username, action, before_expire_time, after_expire_time, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (username, action, before_expire_time, after_expire_time, timestamp),
+        )
+    except Exception as exc:
+        message = str(exc).lower()
+        if any(marker in message for marker in ('no such table', "doesn't exist", 'does not exist')):
+            return
+        raise

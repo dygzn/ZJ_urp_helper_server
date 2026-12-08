@@ -61,8 +61,9 @@ def _fingerprint(data, target):
     return hashlib.sha256(_json([PROTOCOL_VERSION, target, data]).encode('utf-8')).hexdigest()
 
 
-def historical_users(conn):
-    existing = _table_names(conn)
+def historical_users(conn, existing=None):
+    if existing is None:
+        existing = _table_names(conn)
     sources = ['SELECT username, bind_time FROM users',
                'SELECT username, registered_at AS bind_time FROM user_account']
     if 'user_account_archive' in existing:

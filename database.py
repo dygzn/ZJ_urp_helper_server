@@ -388,6 +388,16 @@ def _create_schema_sqlite(conn):
         )
     ''')
     conn.execute('''
+        CREATE TABLE IF NOT EXISTS membership_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            action TEXT NOT NULL,
+            before_expire_time TEXT,
+            after_expire_time TEXT,
+            created_at TEXT NOT NULL
+        )
+    ''')
+    conn.execute('''
         CREATE TABLE IF NOT EXISTS invitation_links (
             username TEXT PRIMARY KEY,
             token TEXT NOT NULL UNIQUE,
@@ -579,6 +589,16 @@ def _create_schema_mysql(conn):
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     ''')
     conn.execute('''
+        CREATE TABLE IF NOT EXISTS membership_events (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            username VARCHAR(64) NOT NULL,
+            action VARCHAR(32) NOT NULL,
+            before_expire_time VARCHAR(32),
+            after_expire_time VARCHAR(32),
+            created_at VARCHAR(32) NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    ''')
+    conn.execute('''
         CREATE TABLE IF NOT EXISTS invitation_links (
             username VARCHAR(64) PRIMARY KEY,
             token VARCHAR(128) NOT NULL UNIQUE,
@@ -693,6 +713,8 @@ def _create_indexes(conn):
         'CREATE INDEX idx_chat_message_author_time ON chat_messages(username, create_time)',
         'CREATE INDEX idx_chat_message_status_id ON chat_messages(status, id)',
         'CREATE INDEX idx_chat_report_status_id ON chat_reports(status, id)',
+        'CREATE INDEX idx_membership_events_created_at ON membership_events(created_at)',
+        'CREATE INDEX idx_membership_events_user_created ON membership_events(username, created_at)',
     ]
     for sql in indexes:
         _exec_ignore(conn, sql)
@@ -978,6 +1000,7 @@ MIGRATION_TABLES = {
     'ad_click_stats': ['ad_key', 'click_date', 'impression_count', 'click_count', 'copy_count', 'dismiss_count', 'updated_at'],
     'ad_copy_users': ['ad_key', 'username'],
     'memberships': ['username', 'member_type', 'expire_time', 'create_time'],
+    'membership_events': ['id', 'username', 'action', 'before_expire_time', 'after_expire_time', 'created_at'],
     'invitation_links': ['username', 'token', 'create_time'],
     'invitations': ['id', 'inviter_username', 'invitee_username', 'create_time'],
     'invitation_earnings': ['id', 'username', 'order_no', 'invitee_username', 'amount', 'rate', 'create_time'],
