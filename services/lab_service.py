@@ -749,13 +749,15 @@ def upload(key, item_id, kind, filename, data, semester=None, task_key=None, mod
 
     state, page, soup = _with_relogin(key, prepare)
     file_input = soup.select_one('input[type=file][name=UpFile]')
-    form = (file_input.find_parent('form') or soup) if (file_input and (web or attachment is not None)) else soup
+    form = (file_input.find_parent('form') or soup) if file_input else soup
     attachment_input = form.select_one('input[type=file][name=UpFile2]')
     if attachment is not None and not attachment_input:
         raise LabUploadValidation('attachment', '实验站当前表单不支持附件，本次未提交文件')
     submit = form.select_one('input[name=btnSubmit]')
     if not file_input or not submit:
         raise LabError('实验站上传表单发生变化，未提交文件')
+    action = (submit.get('formaction', form.get('action', '')) or '').strip()
+    upload_url = _safe_url(urljoin(page.url, action))
     fields = _fields(form)
     fields['btnSubmit'] = submit.get('value', '')
     files = {'UpFile': (os.path.basename(filename), io.BytesIO(data), 'application/pdf')}
@@ -765,7 +767,7 @@ def upload(key, item_id, kind, filename, data, semester=None, task_key=None, mod
         files['UpFile2'] = ('', b'')
     try:
         options = {'timeout': WEB_UPLOAD_TIMEOUT} if web else {}
-        result = _request(state['session'], 'POST', page.url, data=fields, files=files, **options)
+        result = _request(state['session'], 'POST', upload_url, data=fields, files=files, **options)
     except LabError as exc:
         if web:
             if isinstance(exc, LabHttpError) and exc.upload_too_large:
