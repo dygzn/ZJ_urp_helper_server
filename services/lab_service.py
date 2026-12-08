@@ -23,7 +23,7 @@ LOGIN = '/gzc_index/index.aspx'
 CAPTCHA = '/gzc_index/GenerateIdentifyingCode.aspx'
 MAX_PDF = 20 * 1024 * 1024
 MAX_ATTACHMENT = 20 * 1024 * 1024
-WEB_UPLOAD_TIMEOUT = (5, 90)
+UPLOAD_TIMEOUT = (15, 120)
 UNVERIFIED_UPLOAD = '未能确认文件上传结果，请先刷新任务或到实验站核对，勿重复提交'
 UPLOAD_SIZE_ERRORS = {
     404: r'\b404\.13\b|\bCONTENT_LENGTH_TOO_LARGE\b',
@@ -238,8 +238,18 @@ def _fields(soup):
     return result
 
 
+class _LabUploadAdapter(requests.adapters.HTTPAdapter):
+    def send(self, request, **kwargs):
+        # 保留 multipart 边界和 Content-Length，让 urllib3 分块写入慢速校园网。
+        # 直接传 bytes 会一次 sendall，整份报告共用一次 socket 写入超时。
+        if isinstance(request.body, bytes) and request.headers.get('Content-Type', '').startswith('multipart/form-data;'):
+            request.body = io.BytesIO(request.body)
+        return super().send(request, **kwargs)
+
+
 def _new_state():
     session = requests.Session()
+    session.mount(BASE + '/', _LabUploadAdapter())
     session.headers['User-Agent'] = 'Mozilla/5.0 (compatible; URP-Lab-Assistant/1.0)'
     return {'session': session, 'at': time.monotonic(), 'page': None, 'list_url': None, 'items': {}}
 
@@ -749,8 +759,7 @@ def upload(key, item_id, kind, filename, data, semester=None, task_key=None, mod
     elif attachment_input:
         files['UpFile2'] = ('', b'')
     try:
-        options = {'timeout': WEB_UPLOAD_TIMEOUT} if web else {}
-        result = _request(state['session'], 'POST', page.url, data=fields, files=files, **options)
+        result = _request(state['session'], 'POST', page.url, data=fields, files=files, timeout=UPLOAD_TIMEOUT)
     except LabError as exc:
         if web:
             if isinstance(exc, LabHttpError) and exc.upload_too_large:

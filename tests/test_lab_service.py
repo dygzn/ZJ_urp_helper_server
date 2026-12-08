@@ -183,6 +183,20 @@ class LabServiceTests(unittest.TestCase):
         with self.assertRaises(LabError):
             upload(('student', 'device'), '0', 'report', 'report.txt', b'%PDF-1.7')
 
+    def test_transport_writes_multipart_in_blocks_with_original_length(self):
+        with lab._new_state()['session'] as session:
+            request = lab.requests.Request('POST', lab.BASE + '/report.aspx', data={'__VIEWSTATE': 'task'},
+                                           files={'UpFile': ('report.pdf', b'%PDF-' + bytes(25000))})
+            prepared = session.prepare_request(request)
+            original = prepared.body
+            with patch.object(lab.requests.adapters.HTTPAdapter, 'send') as send:
+                session.get_adapter(prepared.url).send(prepared, timeout=lab.UPLOAD_TIMEOUT)
+            send.assert_called_once()
+            self.assertEqual(int(prepared.headers['Content-Length']), len(original))
+            self.assertNotIn('Transfer-Encoding', prepared.headers)
+            self.assertEqual(prepared.body.read(8192), original[:8192])
+            self.assertEqual(prepared.body.read(), original[8192:])
+
     def test_report_upload_uses_report_link_not_attachment_field(self):
         state = {'items': {'0': {'pre': 'gvUser$ctl02$lbyx', 'report': 'gvUser$ctl02$lbbg'}},
                  'session': object(), 'at': 0}
