@@ -200,49 +200,27 @@ class LabServiceTests(unittest.TestCase):
         self.assertEqual(request.call_args.kwargs['files']['UpFile2'], ('', b''))
         self.assertFalse(answer['confirmed'])
 
-    def test_report_pdf_is_posted_to_the_form_or_submit_buttons_target(self):
+    def test_report_upload_keeps_the_verified_response_address_with_an_internal_form_alias(self):
         key = ('student', 'device')
-        source = lab.BASE + '/student/report.aspx?view=1'
-        for web, submit_action, expected in [
-            (True, '', '/student/save-report.aspx?flow=1&kind=report'),
-            (False, 'formaction="../submit/report.aspx?kind=report"', '/submit/report.aspx?kind=report'),
-        ]:
-            with self.subTest(web=web):
-                session = Mock()
-                session.request.return_value = SimpleNamespace(status_code=200, headers={}, text='已接收', url=source)
-                current = {'items': {'0': {'report': 'target'}}, 'session': session}
-                form = SimpleNamespace(url=source, text=f'''
-                    <form action="./save-report.aspx?flow=1&amp;kind=report" method="post">
-                    <input type="hidden" name="__VIEWSTATE" value="report-state">
-                    <input type="file" name="UpFile">
-                    <input type="submit" name="btnSubmit" value="提交" {submit_action}>
-                    </form>
-                ''')
-                with patch.dict(lab._states, {key: current}, clear=True), \
-                     patch.object(lab, '_get', return_value=current), \
-                     patch.object(lab, '_postback', return_value=form):
-                    upload(key, '0', 'report', 'report.pdf', b'%PDF-1.7\n', web=web)
-
-                session.request.assert_called_once()
-                self.assertEqual(session.request.call_args.args, ('POST', lab.BASE + expected))
-                self.assertEqual(session.request.call_args.kwargs['data']['__VIEWSTATE'], 'report-state')
-                self.assertEqual(session.request.call_args.kwargs['files']['UpFile'][1].read(), b'%PDF-1.7\n')
-
-    def test_report_form_target_on_another_host_is_rejected_before_sending_the_pdf(self):
-        key = ('student', 'device')
+        url = lab.BASE + '/student/report.aspx?task=1'
         session = Mock()
+        session.request.return_value = SimpleNamespace(status_code=200, headers={}, text='已接收', url=url)
         current = {'items': {'0': {'report': 'target'}}, 'session': session}
         form = SimpleNamespace(
-            url=lab.BASE + '/student/report.aspx',
-            text='<form action="https://other.example/submit"><input type="file" name="UpFile">'
-                 '<input type="submit" name="btnSubmit"></form>',
+            url=url,
+            text='<form action="http://lab-internal.example/student/report.aspx?task=1">'
+                 '<input type="hidden" name="__VIEWSTATE" value="current-task">'
+                 '<input type="file" name="UpFile"><input type="submit" name="btnSubmit" value="提交"></form>',
         )
         with patch.dict(lab._states, {key: current}, clear=True), \
              patch.object(lab, '_get', return_value=current), \
              patch.object(lab, '_postback', return_value=form):
-            with self.assertRaisesRegex(LabError, '实验站返回了不安全的跳转地址'):
-                upload(key, '0', 'report', 'report.pdf', b'%PDF-1.7\n', web=True)
-        session.request.assert_not_called()
+            upload(key, '0', 'report', 'report.pdf', b'%PDF-1.7\n', web=True)
+
+        session.request.assert_called_once()
+        self.assertEqual(session.request.call_args.args, ('POST', url))
+        self.assertEqual(session.request.call_args.kwargs['data']['__VIEWSTATE'], 'current-task')
+        self.assertEqual(session.request.call_args.kwargs['files']['UpFile'][1].read(), b'%PDF-1.7\n')
 
     def test_bound_password_is_encrypted_and_can_be_removed(self):
         with tempfile.TemporaryDirectory() as directory:

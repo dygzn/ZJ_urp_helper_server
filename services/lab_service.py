@@ -1,5 +1,4 @@
 """固定实验站的 WebForms 适配层；不接受客户端传入目标 URL。"""
-import copy
 import io
 import hashlib
 import json
@@ -101,10 +100,10 @@ def session_snapshot(key):
         state = _states.get(key)
         if not state or time.monotonic() - state['at'] > SESSION_TTL or not state.get('list_url'):
             return None
-    try:
-        return parse_list(state)
-    except LabError:
-        return None
+        try:
+            return parse_list(state)
+        except LabError:
+            return None
 
 
 def _cipher():
@@ -366,13 +365,11 @@ def _find_list_link(soup):
 def _postback(state, target, overrides=None):
     if not re.fullmatch(r'[\w$]+', target):
         raise LabError('实验站操作标识无效')
-    page = state['page']
-    fields = (state['listing_fields'].copy() if state.get('listing_page') is page
-              else _fields(BeautifulSoup(page.text, 'html.parser')))
+    fields = _fields(BeautifulSoup(state['page'].text, 'html.parser'))
     fields.update(overrides or {})
     fields['__EVENTTARGET'] = target
     fields['__EVENTARGUMENT'] = ''
-    return _request(state['session'], 'POST', page.url, data=fields)
+    return _request(state['session'], 'POST', state['page'].url, data=fields)
 
 
 def _login_failure_kind(html):
@@ -443,20 +440,8 @@ def login_and_list(key, username, password):
 
 
 def parse_list(state):
-    page = state['page']
-    if state.get('listing_page') is not page:
-        _parse_listing_page(state, page)
-
-    result = copy.deepcopy(state['listing'])
-    statuses = state.get('report_statuses', {})
-    for item in result['items']:
-        item['reports'] = copy.deepcopy(statuses.get((result['semester'], item['task_key']), {}))
-    return result
-
-
-def _parse_listing_page(state, page):
-    soup = BeautifulSoup(page.text, 'html.parser')
-    _check_session(page, soup)
+    soup = BeautifulSoup(state['page'].text, 'html.parser')
+    _check_session(state['page'])
     select = soup.select_one('select[name=ddlxq]')
     if not select:
         raise LabError('实验站页面缺少学期选择器')
@@ -471,7 +456,7 @@ def _parse_listing_page(state, page):
     if not selected and semesters:
         selected = semesters[0]['value']
     items = []
-    actions_by_id = {}
+    state['items'] = {}
     table = soup.select_one('table#gvUser')
     if not table:
         action = next((a for a in soup.select('a[onclick], a[href]')
@@ -498,7 +483,7 @@ def _parse_listing_page(state, page):
         if not cells:
             continue
         key = str(len(items))
-        actions_by_id[key] = actions
+        state['items'][key] = actions
         # 行号和报告字段可能在重登后变化，不能用它们定位上传对象。
         identity = [value for index, value in enumerate(cells)
                     if not re.search(r'编号|序号|报告|状态|成绩|分数|考核', headers[index] if index < len(headers) else '')
@@ -508,16 +493,16 @@ def _parse_listing_page(state, page):
             identity_parts.append(fields['ddlkc'])
         task_key = hashlib.sha256(json.dumps(identity_parts, ensure_ascii=False).encode()).hexdigest()
         items.append({'id': key, 'task_key': task_key, 'cells': cells,
-                      'pre': 'pre' in actions, 'report': 'report' in actions})
+                      'pre': 'pre' in actions, 'report': 'report' in actions,
+                      'reports': state.get('report_statuses', {}).get((selected, task_key), {})})
     result = {'semesters': semesters, 'semester': selected, 'mode': mode, 'modes': modes,
               'course': fields.get('ddlkc', ''), 'courses': courses, 'headers': headers, 'items': items}
     state['listing'] = result
-    state['items'] = actions_by_id
-    state['listing_fields'] = fields
-    state['listing_page'] = page
+    return result
 
 
-def _check_session(page, soup):
+def _check_session(page):
+    soup = BeautifulSoup(page.text, 'html.parser')
     scripts = ' '.join(script.get_text() for script in soup.select('script'))
     if ('/gzc_index/' in urlparse(getattr(page, 'url', '')).path.lower()
             or soup.select_one('input[name=PassWord]')
@@ -598,8 +583,8 @@ def _attachment_status(soup):
 
 
 def parse_report_status(page):
+    _check_session(page)
     soup = BeautifulSoup(page.text, 'html.parser')
-    _check_session(page, soup)
     file_input = soup.select_one('input[type=file][name=UpFile]')
     form = file_input.find_parent('form') if file_input else None
     attachment_row, attachment_info = _attachment_status(form or soup)
@@ -743,21 +728,19 @@ def upload(key, item_id, kind, filename, data, semester=None, task_key=None, mod
         if not target:
             raise LabError('该实验没有对应的报告提交入口')
         page = _postback(state, target)
-        soup = BeautifulSoup(page.text, 'html.parser')
-        _check_session(page, soup)
-        return state, page, soup
+        _check_session(page)
+        return state, page
 
-    state, page, soup = _with_relogin(key, prepare)
+    state, page = _with_relogin(key, prepare)
+    soup = BeautifulSoup(page.text, 'html.parser')
     file_input = soup.select_one('input[type=file][name=UpFile]')
-    form = (file_input.find_parent('form') or soup) if file_input else soup
+    form = (file_input.find_parent('form') or soup) if (file_input and (web or attachment is not None)) else soup
     attachment_input = form.select_one('input[type=file][name=UpFile2]')
     if attachment is not None and not attachment_input:
         raise LabUploadValidation('attachment', '实验站当前表单不支持附件，本次未提交文件')
     submit = form.select_one('input[name=btnSubmit]')
     if not file_input or not submit:
         raise LabError('实验站上传表单发生变化，未提交文件')
-    action = (submit.get('formaction', form.get('action', '')) or '').strip()
-    upload_url = _safe_url(urljoin(page.url, action))
     fields = _fields(form)
     fields['btnSubmit'] = submit.get('value', '')
     files = {'UpFile': (os.path.basename(filename), io.BytesIO(data), 'application/pdf')}
@@ -767,7 +750,7 @@ def upload(key, item_id, kind, filename, data, semester=None, task_key=None, mod
         files['UpFile2'] = ('', b'')
     try:
         options = {'timeout': WEB_UPLOAD_TIMEOUT} if web else {}
-        result = _request(state['session'], 'POST', upload_url, data=fields, files=files, **options)
+        result = _request(state['session'], 'POST', page.url, data=fields, files=files, **options)
     except LabError as exc:
         if web:
             if isinstance(exc, LabHttpError) and exc.upload_too_large:
@@ -781,7 +764,7 @@ def upload(key, item_id, kind, filename, data, semester=None, task_key=None, mod
     result_soup = BeautifulSoup(result.text, 'html.parser')
     # WebForms 错误页与登录页不能被当作上传成功。
     try:
-        _check_session(result, result_soup)
+        _check_session(result)
     except LabSessionExpired as exc:
         _discard_session(key)
         if web:
