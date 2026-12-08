@@ -24,7 +24,7 @@ function request({ path, method = 'GET', data = {}, header = {} }) {
         const payload = response.data || {};
         const sessionExpired =
           response.statusCode === 401 || payload.code === 'WECHAT_SESSION_REQUIRED';
-        if (sessionExpired) clearToken();
+        if (sessionExpired && token === readToken()) clearToken();
 
         if (
           response.statusCode >= 200 &&

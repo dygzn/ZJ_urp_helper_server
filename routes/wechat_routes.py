@@ -131,7 +131,7 @@ def urgent_event(account):
 def wechat_schedule_data(username, week=None):
     """同一次响应返回课程、考试和各自的学期缓存标记。"""
     config = urp.get_config()
-    data = urp.get_schedule(username, week, config)
+    data = urp.get_schedule(username, week, config, copy_schedule=False)
     data['cache_stale'] = urp.is_calendar_cache_stale(username, 'schedule', config)
     data['exams'] = [exam for exam in urp.get_exams(username)
                      if week is None or str(exam.get('week')) == str(week)]

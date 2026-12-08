@@ -17,6 +17,21 @@ SUBMITTED = SimpleNamespace(url=lab.BASE + '/student/sybgKc.aspx', text='''
 
 
 class SubmissionStatusTests(unittest.TestCase):
+    def test_unchanged_listing_reuses_its_parse_but_sees_fresh_report_status(self):
+        current = state(listing(('课程甲',)))
+        with patch.object(lab, 'BeautifulSoup', wraps=lab.BeautifulSoup) as parse:
+            first = lab.parse_list(current)
+            key = first['items'][0]['task_key']
+            first['items'][0]['cells'][1] = '外部修改'
+            current['report_statuses'] = {('spring', key): {'report': {'status': 'submitted'}}}
+            second = lab.parse_list(current)
+            self.assertEqual(parse.call_count, 1)
+
+        self.assertEqual(second['items'][0]['cells'][1], '课程甲')
+        self.assertEqual(second['items'][0]['reports']['report']['status'], 'submitted')
+        current['page'] = listing(('课程乙',))
+        self.assertEqual(lab.parse_list(current)['items'][0]['cells'][1], '课程乙')
+
     def test_uploaded_report_and_pending_review_come_from_form_not_list_button(self):
         result = lab.parse_report_status(SUBMITTED)
         self.assertEqual(result['status'], 'submitted')

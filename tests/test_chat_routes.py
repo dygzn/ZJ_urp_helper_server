@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 import unittest
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -105,6 +105,31 @@ class ChatRoutesTest(unittest.TestCase):
         limited = self.send(alternate, '另一条')
         self.assertEqual(limited.status_code, 429)
         self.assertGreater(int(limited.headers['Retry-After']), 0)
+
+    def test_empty_chat_poll_skips_message_details_and_still_returns_room_state(self):
+        self.enable()
+        headers, room = self.room()
+        message = self.send(headers, '已读消息').json['data']['message']
+        statements = []
+
+        @contextmanager
+        def traced_db():
+            with get_db() as conn:
+                conn.set_trace_callback(statements.append)
+                yield conn
+
+        with patch('services.chat_service.get_db', side_effect=traced_db):
+            response = self.client.get(
+                f"/api/chat/messages?after_id={message['id']}&history_version={room['history_version']}",
+                headers=headers,
+            )
+        self.assertEqual(response.status_code, 200)
+        poll = response.json['data']
+        self.assertEqual(poll['messages'], [])
+        self.assertEqual(poll['next_after_id'], message['id'])
+        self.assertEqual(poll['latest_id'], message['id'])
+        self.assertIn('privacy', poll)
+        self.assertFalse(any('LEFT JOIN chat_user_settings' in sql for sql in statements))
 
     def test_concurrent_posts_share_the_account_cooldown(self):
         self.enable()
