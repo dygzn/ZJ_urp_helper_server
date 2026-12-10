@@ -16,11 +16,15 @@ from auth import require_login
 from database import get_db, init_db
 from routes.auth_routes import auth_bp
 from routes.wechat_routes import wechat_bp
+from services import urp_routing_store
 from services.credential_service import CredentialCipher
 from services.login_rate_limit_service import init_login_rate_limiting
 from services.urp_service import start_daily_exam_update
 from services.wechat_auth_service import create_session
 from urp.login import LOGIN_CREDENTIALS_ERROR
+
+
+DIRECT_LINES = [f'http://urp.example:{port}/' for port in range(9001, 9005)]
 
 
 class OfflineLoginTests(unittest.TestCase):
@@ -31,7 +35,7 @@ class OfflineLoginTests(unittest.TestCase):
         self.enterContext(patch('database.get_config', return_value=config))
         self.enterContext(patch('services.temporary_session_service.TEMPORARY_DATA_ROOT', str(root / 'temporary')))
         self.enterContext(patch('urp.session_store.USER_DATA_DIR', root / 'users'))
-        self.enterContext(patch('services.urp_service.get_current_urp_url', return_value='http://urp.example/'))
+        self.current_url = self.enterContext(patch('services.urp_service.get_current_urp_url', return_value='http://urp.example/'))
         self.daily_exams = self.enterContext(patch('routes.auth_routes.start_daily_exam_update'))
         self.enterContext(patch('routes.auth_routes.record_daily_activity'))
         self.enterContext(patch('ddddocr.DdddOcr'))
@@ -75,6 +79,97 @@ class OfflineLoginTests(unittest.TestCase):
         return self.client.post('/api/login', headers=self.headers, json={
             'username': username, 'password': password, 'bind_account': bind,
         })
+
+    def configure_pool(self, *, enabled=True):
+        self.current_url.return_value = DIRECT_LINES[0] if enabled else ''
+        config = {'urp_routing': {
+            'mode': 'direct', 'vpn_url': '',
+            'direct_urls': [{'url': url, 'enabled': enabled} for url in DIRECT_LINES],
+        }}
+        self.enterContext(patch('services.config_service.get_config', return_value=config))
+        self.enterContext(patch.dict(os.environ, {'URP_ROUTING_DB_PATH': str(self.temporary_root.parent / 'routing.db')}))
+
+    def test_single_submit_timeout_does_not_try_saved_credentials_with_other_routes_available(self):
+        self.configure_pool()
+        with patch('services.user_service.require_saved_account_password') as stored_password:
+            result = self.login().json
+        self.assertFalse(result['success'])
+        stored_password.assert_not_called()
+        self.submit.assert_called_once()
+
+    def test_connection_failure_before_submit_uses_the_next_route(self):
+        self.configure_pool()
+
+        def fetch_form(url, **kwargs):
+            if url == DIRECT_LINES[0]:
+                raise requests.ConnectionError
+            result = self.response('<form name="loginForm" action="/loginAction.do"></form>')
+            result.url = url
+            return result
+
+        self.get.side_effect = fetch_form
+        self.submit.side_effect = None
+        self.submit.return_value = self.response('<html>menu/top.jsp menu/mainFrame.jsp</html>')
+        result = self.login().json
+        self.assertTrue(result['success'])
+        self.assertFalse(result.get('offline'))
+        self.assertEqual([call.args[0] for call in self.get.call_args_list], DIRECT_LINES[:2])
+        self.submit.assert_called_once()
+
+    def test_saved_credentials_are_used_after_all_four_lines_fail(self):
+        self.configure_pool()
+        self.get.side_effect = requests.ConnectionError
+        self.assertTrue(self.login().json['offline'])
+        self.assertEqual([call.args[0] for call in self.get.call_args_list], DIRECT_LINES)
+        self.submit.assert_not_called()
+
+    def test_all_four_lines_in_cooldown_permit_saved_credentials(self):
+        self.configure_pool()
+        for url in DIRECT_LINES:
+            for _ in range(3):
+                lease = urp_routing_store.reserve_login([url], source='web')
+                urp_routing_store.settle_login(lease, 'unavailable')
+        self.assertTrue(self.login().json['offline'])
+        self.get.assert_not_called()
+
+    def test_waiting_for_a_recovery_probe_does_not_permit_saved_credentials(self):
+        self.configure_pool()
+        now = time.time()
+        for url in DIRECT_LINES:
+            failed_at = now - 31 if url == DIRECT_LINES[-1] else now - 1
+            for _ in range(3):
+                lease = urp_routing_store.reserve_login([url], source='web', now=failed_at)
+                urp_routing_store.settle_login(lease, 'unavailable', now=failed_at)
+        self.assertIsNotNone(urp_routing_store.reserve_login(DIRECT_LINES[-1:], source='web', now=now))
+
+        with patch('services.user_service.require_saved_account_password') as stored_password:
+            self.assertFalse(self.login().json['success'])
+        stored_password.assert_not_called()
+        self.get.assert_not_called()
+
+    def test_routing_store_error_does_not_permit_saved_credentials(self):
+        self.configure_pool()
+        with patch.object(urp_routing_store, 'reserve_login', side_effect=OSError), \
+                patch('services.user_service.require_saved_account_password') as stored_password:
+            self.assertFalse(self.login().json['success'])
+        stored_password.assert_not_called()
+        self.get.assert_not_called()
+
+    def test_disabling_all_lines_does_not_permit_saved_credentials(self):
+        self.configure_pool(enabled=False)
+        with patch('services.user_service.require_saved_account_password') as stored_password:
+            self.assertFalse(self.login().json['success'])
+        stored_password.assert_not_called()
+
+    def test_wechat_does_not_use_saved_credentials_when_other_routes_are_available(self):
+        self.configure_pool()
+        token = create_session('offline-wechat')
+        with patch('services.wechat_account_service.require_saved_account_password') as stored_password:
+            result = self.client.post('/api/wechat/bind', headers={'Authorization': f'Bearer {token}'}, json={
+                'username': 'student', 'password': '教务密码',
+            })
+        self.assertEqual(result.status_code, 400)
+        stored_password.assert_not_called()
 
     def test_timeout_uses_saved_password_without_rewriting_it(self):
         result = self.login().json

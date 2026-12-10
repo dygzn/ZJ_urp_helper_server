@@ -150,6 +150,7 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         with self.app.test_request_context('/api/wechat/bind'), patch('urp.URP_login') as gateway, \
                 patch.object(urp_service, 'INTERACTIVE_LOGIN_TIMEOUT', 0.1), \
                 patch.object(urp_routing_store, 'release_login', side_effect=release_and_signal):
+            gateway.return_value.waiting_for_upstream = True
             gateway.return_value.login.side_effect = delayed_login
             try:
                 self.assertFalse(urp_service.urp_login('student', 'pw')[0])

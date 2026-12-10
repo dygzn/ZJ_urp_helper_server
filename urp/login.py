@@ -97,11 +97,12 @@ class LoginPageUnavailableError(RuntimeError):
 
 
 class UpstreamUnavailableMessage(str):
-    """标记可回退的上游故障，保持现有登录结果的三元组接口。"""
+    """标记本条教务线路故障，保持现有登录结果的三元组接口。"""
 
-    def __new__(cls, message, reason='unavailable'):
+    def __new__(cls, message, reason='unavailable', *, retry_other_route=False):
         result = super().__new__(cls, message)
         result.reason = reason
+        result.retry_other_route = retry_other_route
         return result
 
 
@@ -671,6 +672,7 @@ class URP_login:
         self._vpn_recovery_failure = None
         self.login_check_uncertain = False
         self.probe_uncertain = False
+        self.waiting_for_upstream = False
         self.persist_cookies = persist_cookies
         self.x = requests.session()
         self.x.verify = False
@@ -697,7 +699,11 @@ class URP_login:
         return self._vpn_origin is not None
 
     def _request(self, send, url, **kwargs):
-        return _request_with_origin_guard(send, self._vpn_origin, url, **kwargs)
+        self.waiting_for_upstream = True
+        try:
+            return _request_with_origin_guard(send, self._vpn_origin, url, **kwargs)
+        finally:
+            self.waiting_for_upstream = False
 
     def _set_vpn_bootstrap_cookies(self):
         for name, value in (
@@ -813,11 +819,12 @@ class URP_login:
     @_with_login_budget
     def login(self):
         stage = 'vpn'
+        submitted = False
         try:
             success, _ = self._ensure_vpn_session()
             if not success:
                 _logger.warning('教务登录失败: stage=vpn')
-                return False, UpstreamUnavailableMessage(_LOGIN_FAILURE_MESSAGES['vpn']), None
+                return False, UpstreamUnavailableMessage(_LOGIN_FAILURE_MESSAGES['vpn'], retry_other_route=True), None
 
             stage = 'ocr'
             import ddddocr
@@ -832,6 +839,7 @@ class URP_login:
                 if not captcha_text:
                     continue
                 stage = 'submit'
+                submitted = True
                 last_response = self._submit_login(form_url, parser, captcha_text)
                 _check_upstream_availability(last_response)
                 if _looks_logged_in(last_response):
@@ -874,6 +882,8 @@ class URP_login:
                        if stage == 'ocr' else '登录服务暂时出现异常，请稍后重试或联系管理员。')
         # 不记录上游响应正文、完整 URL 或原始异常，避免带出凭据和登录票据。
         _logger.warning('教务登录异常: stage=%s', stage)
+        if isinstance(message, UpstreamUnavailableMessage):
+            message.retry_other_route = not submitted
         return False, message, None
 
     @_with_login_budget

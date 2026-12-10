@@ -89,6 +89,21 @@ def _status(health, now):
     return 'ready'
 
 
+def all_routes_in_cooldown(urls, *, now=None):
+    """只有每条指定线路都仍在故障冷却期，才视为已确认不可用。"""
+    urls = tuple(dict.fromkeys(urls))
+    if not urls:
+        return False
+    placeholders = ','.join('?' for _ in urls)
+    with _transaction() as connection:
+        now = time.time() if now is None else now
+        failures = connection.execute(
+            f'SELECT COUNT(*) FROM route_health WHERE url IN ({placeholders}) AND cooldown_until > ?',
+            (*urls, now),
+        ).fetchone()[0]
+    return failures == len(urls)
+
+
 def _in_flight(connection, url, now):
     return connection.execute('''
         SELECT COUNT(*) FROM login_attempts

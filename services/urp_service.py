@@ -9,7 +9,7 @@ import re
 import sqlite3
 import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 from weakref import WeakValueDictionary
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -31,8 +31,12 @@ from urp.login import (
 OFFLINE_LOGIN_MESSAGE = '已登录教务助手。教务系统暂不可用，实时查询和更新请稍后重试。'
 INTERACTIVE_LOGIN_TIMEOUT = 3.0
 _interactive_login_slots = threading.BoundedSemaphore(4)
-_LOGIN_TIMEOUT_MESSAGE = UpstreamUnavailableMessage('学校教务系统响应超时，请稍后重试。')
+_LOGIN_TIMEOUT_MESSAGE = '学校教务系统响应超时，请稍后重试。'
 _NO_LOGIN_ROUTE = UpstreamUnavailableMessage('当前没有可用的教务线路，请稍后重试。')
+
+
+class AllLoginRoutesUnavailable(UpstreamUnavailableMessage):
+    """当前模式下所有启用线路已确认不可用，允许核对已保存凭据。"""
 
 # 登录状态按学号及 URL 隔离；临时会话不共享持久登录缓存。
 _login_cache = {}
@@ -171,7 +175,7 @@ def _settle_login_route(lease, success, message, *, release=True):
     if success:
         outcome = 'success'
     elif isinstance(message, UpstreamUnavailableMessage):
-        outcome = 'timeout' if message == _LOGIN_TIMEOUT_MESSAGE or getattr(message, 'reason', '') == 'timeout' else 'unavailable'
+        outcome = 'timeout' if message.reason == 'timeout' else 'unavailable'
     elif message in (_LOGIN_FAILURE_MESSAGES['credentials'], _LOGIN_FAILURE_MESSAGES['captcha'], _LOGIN_FAILURE_MESSAGES['locked']):
         outcome = 'rejected'
     else:
@@ -218,71 +222,112 @@ def _session_urp_url(username, temporary, candidates, preferred):
     return default
 
 
-def urp_login(username, password, persist_cookies=True, url=None):
-    """主动登录共享一个截止时间，超时后由调用方决定是否使用本地凭据。"""
+def _try_interactive_login(username, password, candidates, tracked, source, deadline, config):
     from urp import URP_login
-    deadline = time.monotonic() + INTERACTIVE_LOGIN_TIMEOUT
-    preferred = normalize_urp_url(url or get_current_urp_url())
-    candidates, tracked = urp_login_candidates(preferred)
-    config = get_config()
     remaining = deadline - time.monotonic()
     if remaining <= 0 or not _interactive_login_slots.acquire(timeout=remaining):
-        return False, _LOGIN_TIMEOUT_MESSAGE, None
+        return (False, _LOGIN_TIMEOUT_MESSAGE, None), None, None
 
-    source = 'miniprogram' if has_request_context() and request.path.startswith('/api/wechat/') else 'web'
     target_url, lease = _reserve_login_route(candidates, tracked, source)
     if not target_url:
         _interactive_login_slots.release()
-        return False, _NO_LOGIN_ROUTE, None
+        return (False, _NO_LOGIN_ROUTE, None), None, None
 
     pending = Future()
+    helper = None
 
     def worker():
+        nonlocal helper
         try:
             if time.monotonic() >= deadline:
-                pending.set_result((False, _LOGIN_TIMEOUT_MESSAGE, None))
-                return
-            with _limit_login_deadline(deadline), use_config_snapshot(config):
-                helper = URP_login(target_url, username, password, persist_cookies=False)
-                try:
-                    pending.set_result(helper.login())
-                finally:
-                    helper.x.close()
+                result = (False, _LOGIN_TIMEOUT_MESSAGE, None)
+            else:
+                with _limit_login_deadline(deadline), use_config_snapshot(config):
+                    helper = URP_login(target_url, username, password, persist_cookies=False)
+                    try:
+                        result = helper.login()
+                    finally:
+                        helper.x.close()
         except Exception as exc:
-            if not pending.done():
-                pending.set_exception(exc)
+            pending.set_exception(exc)
+        else:
+            pending.set_result(result)
         finally:
             _interactive_login_slots.release()
-            _release_login_route(lease)
 
+    generic_error = (False, '登录服务暂时出现异常，请稍后重试或联系管理员。', None)
     try:
         threading.Thread(target=worker, daemon=True, name='urp-interactive-login').start()
     except Exception:
         _interactive_login_slots.release()
         _settle_login_route(lease, False, None)
         logging.getLogger(__name__).warning('教务登录服务异常')
-        return False, '登录服务暂时出现异常，请稍后重试或联系管理员。', None
+        return generic_error, target_url, lease
+
+    done, _ = wait((pending,), timeout=max(0, deadline - time.monotonic()))
+    if not done:
+        message = _LOGIN_TIMEOUT_MESSAGE
+        if getattr(helper, 'waiting_for_upstream', False) is True:
+            message = UpstreamUnavailableMessage(message, reason='timeout')
+        _settle_login_route(lease, False, message, release=False)
+        pending.add_done_callback(lambda _: _release_login_route(lease))
+        return (False, message, None), target_url, lease
 
     try:
-        success, message, cookies = pending.result(timeout=max(0, deadline - time.monotonic()))
-        if time.monotonic() >= deadline:
-            raise TimeoutError
-        _settle_login_route(lease, success, message, release=False)
-        if success:
-            # 只有期限内的成功才会保存账号 Cookie，迟到的结果不能覆盖已有会话。
-            if persist_cookies:
-                save_user_cookies(username, target_url, cookies)
-                _remember_login_route(username, lease)
-            set_request_urp_url(target_url)
-            invalidate_login_cache(username, target_url)
-        return success, message, cookies
-    except TimeoutError:
-        _settle_login_route(lease, False, _LOGIN_TIMEOUT_MESSAGE, release=False)
-        return False, _LOGIN_TIMEOUT_MESSAGE, None
+        result = pending.result()
+        if result[0] and time.monotonic() >= deadline:
+            result = (False, _LOGIN_TIMEOUT_MESSAGE, None)
     except Exception:
-        _settle_login_route(lease, False, None, release=False)
         logging.getLogger(__name__).warning('教务登录服务异常')
-        return False, '登录服务暂时出现异常，请稍后重试或联系管理员。', None
+        result = generic_error
+    _settle_login_route(lease, result[0], result[1])
+    return result, target_url, lease
+
+
+def urp_login(username, password, persist_cookies=True, url=None):
+    """在同一个截止时间内选线，仅在全部启用线路已确认故障时允许回退。"""
+    deadline = time.monotonic() + INTERACTIVE_LOGIN_TIMEOUT
+    preferred = normalize_urp_url(url or get_current_urp_url())
+    candidates, tracked = urp_login_candidates(preferred)
+    config = get_config()
+    source = 'miniprogram' if has_request_context() and request.path.startswith('/api/wechat/') else 'web'
+    remaining = list(candidates)
+    message = _NO_LOGIN_ROUTE
+
+    while remaining:
+        result, target_url, lease = _try_interactive_login(
+            username, password, remaining, tracked, source, deadline, config,
+        )
+        success, message, cookies = result
+        if success:
+            try:
+                if persist_cookies:
+                    save_user_cookies(username, target_url, cookies)
+                    _remember_login_route(username, lease)
+                set_request_urp_url(target_url)
+                invalidate_login_cache(username, target_url)
+            except Exception:
+                logging.getLogger(__name__).warning('无法保存教务登录会话')
+                return False, '登录服务暂时出现异常，请稍后重试或联系管理员。', None
+            return result
+        if target_url is None:
+            break
+        if not isinstance(message, UpstreamUnavailableMessage):
+            return result
+        remaining.remove(target_url)
+        if not message.retry_other_route or time.monotonic() >= deadline:
+            break
+
+    # 在本次请求中没有证实故障的线路，只能用仍有效的冷却记录补充确认。
+    all_unavailable = bool(candidates) and not remaining
+    if not all_unavailable and tracked and remaining:
+        try:
+            all_unavailable = urp_routing_store.all_routes_in_cooldown(remaining)
+        except (OSError, sqlite3.Error):
+            logging.getLogger(__name__).warning('无法确认全部教务线路状态')
+    if all_unavailable:
+        return False, AllLoginRoutesUnavailable(str(message)), None
+    return False, message, None
 
 
 @_with_login_budget

@@ -5,7 +5,9 @@ import re
 from flask import Blueprint, request, jsonify, current_app
 from database import get_db
 from services.user_service import SavedCredentialMismatch, get_device_id, get_user_by_device, bind_user, unbind_user
-from services.urp_service import OFFLINE_LOGIN_MESSAGE, urp_login, check_login_status, start_daily_exam_update
+from services.urp_service import (
+    AllLoginRoutesUnavailable, OFFLINE_LOGIN_MESSAGE, urp_login, check_login_status, start_daily_exam_update,
+)
 from services.activity_service import record_daily_activity
 from services.config_service import get_current_urp_url
 from services.credential_service import CredentialCipher, CredentialError
@@ -13,7 +15,7 @@ from services.login_rate_limit_service import begin_login_attempt, login_limit_r
 from services.temporary_session_service import (
     delete_temporary_session, save_temporary_session,
 )
-from urp.login import LOGIN_CREDENTIALS_ERROR, UpstreamUnavailableMessage
+from urp.login import LOGIN_CREDENTIALS_ERROR
 
 auth_bp = Blueprint('auth', __name__)
 
@@ -76,7 +78,7 @@ def login():
     if attempt.retry_after:
         return login_limit_response(attempt)
     success, message, cookies = urp_login(username, password, persist_cookies=bind_account)
-    offline = not success and isinstance(message, UpstreamUnavailableMessage)
+    offline = not success and isinstance(message, AllLoginRoutesUnavailable)
     if not success and not offline:
         attempt.finish(False, message)
         return jsonify(success=False, message=message)

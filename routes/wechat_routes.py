@@ -4,7 +4,7 @@ import re
 from flask import Blueprint, jsonify, request, current_app
 from auth import require_wechat_session, require_admin
 from database import get_db
-from services.urp_service import OFFLINE_LOGIN_MESSAGE, urp_login
+from services.urp_service import AllLoginRoutesUnavailable, OFFLINE_LOGIN_MESSAGE, urp_login
 from services.credential_service import CredentialCipher, CredentialError
 from services.user_service import SavedCredentialMismatch
 from services.wechat_auth_service import WechatAuthError, code_to_session, create_session
@@ -15,7 +15,7 @@ from services.ad_config_service import get_ad_config
 from services.ad_service import EVENT_COLUMNS, record_ad_event
 from services.config_service import get_current_urp_url
 from services.login_rate_limit_service import begin_login_attempt, login_limit_response
-from urp.login import LOGIN_CREDENTIALS_ERROR, UpstreamUnavailableMessage
+from urp.login import LOGIN_CREDENTIALS_ERROR
 
 wechat_bp = Blueprint('wechat', __name__)
 
@@ -106,7 +106,7 @@ def bind_wechat_account(wechat_session):
     if attempt.retry_after:
         return login_limit_response(attempt)
     success, message, _ = urp_login(username, password)
-    offline = not success and isinstance(message, UpstreamUnavailableMessage)
+    offline = not success and isinstance(message, AllLoginRoutesUnavailable)
     if not success and not offline:
         attempt.finish(False, message)
         return jsonify(success=False, message=message or '教务验证失败'), 400
