@@ -4,8 +4,9 @@ import re
 from flask import Blueprint, jsonify, request, current_app
 from auth import require_wechat_session, require_admin
 from database import get_db
-from services.urp_service import urp_login
+from services.urp_service import OFFLINE_LOGIN_MESSAGE, urp_login
 from services.credential_service import CredentialCipher, CredentialError
+from services.user_service import SavedCredentialMismatch
 from services.wechat_auth_service import WechatAuthError, code_to_session, create_session
 from services.wechat_account_service import get_account, bind_account, unbind_account, BindingConflict
 from services.wechat_access import require_wechat_account
@@ -14,6 +15,7 @@ from services.ad_config_service import get_ad_config
 from services.ad_service import EVENT_COLUMNS, record_ad_event
 from services.config_service import get_current_urp_url
 from services.login_rate_limit_service import begin_login_attempt, login_limit_response
+from urp.login import LOGIN_CREDENTIALS_ERROR, UpstreamUnavailableMessage
 
 wechat_bp = Blueprint('wechat', __name__)
 
@@ -104,15 +106,24 @@ def bind_wechat_account(wechat_session):
     if attempt.retry_after:
         return login_limit_response(attempt)
     success, message, _ = urp_login(username, password)
-    attempt.finish(success, message)
-    if not success:
+    offline = not success and isinstance(message, UpstreamUnavailableMessage)
+    if not success and not offline:
+        attempt.finish(False, message)
         return jsonify(success=False, message=message or '教务验证失败'), 400
     try:
-        bind_account(wechat_session['openid'], username, password)
+        bind_account(wechat_session['openid'], username, password, verify_saved=offline)
+    except SavedCredentialMismatch:
+        attempt.finish(False, LOGIN_CREDENTIALS_ERROR)
+        return jsonify(success=False, message=LOGIN_CREDENTIALS_ERROR), 400
     except BindingConflict as exc:
+        attempt.finish(False, str(exc))
         return jsonify(success=False, message=str(exc)), 409
+    attempt.finish(True, message)
     request.environ['urp.wechat_username'] = username
-    return jsonify(success=True, bound=True, username=username, message='学号绑定成功')
+    result = {'success': True, 'bound': True, 'username': username, 'message': '学号绑定成功'}
+    if offline:
+        result.update(offline=True, message=OFFLINE_LOGIN_MESSAGE)
+    return jsonify(result)
 
 
 @wechat_bp.delete('/api/wechat/binding')

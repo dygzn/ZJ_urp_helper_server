@@ -119,6 +119,7 @@ document.addEventListener('DOMContentLoaded', function() {
         switchTab(next.dataset.tab);
         next.focus({preventScroll: true});
     });
+    initializeUrpRoutingForm();
     // 检查是否已登录（从sessionStorage获取）
     const savedKey = sessionStorage.getItem('admin_key');
     if (savedKey) {
@@ -159,6 +160,7 @@ async function handleAdminLogin(event) {
             sessionStorage.setItem('admin_key', key);
             showAdminPanel();
             if (document.getElementById('tab-chat')?.classList.contains('active')) switchTab('chat');
+            else if (document.getElementById('tab-config')?.classList.contains('active')) switchTab('config');
             else loadUsers();
         } else {
             errorDiv.textContent = data.message || '密钥错误';
@@ -182,6 +184,7 @@ function showAdminPanel() {
 function adminLogout() {
     stopUserGrowthRefresh();
     if (typeof AdminChat !== 'undefined') AdminChat.unmount();
+    resetUrpRouting();
     adminKey = null;
     sessionStorage.removeItem('admin_key');
     document.getElementById('admin-login').style.display = 'flex';
@@ -227,7 +230,7 @@ function switchTab(tabName) {
     } else if (tabName === 'activity') {
         loadTodayActivity();
     } else if (tabName === 'config') {
-        loadConfig();
+        loadSystemConfig();
     } else if (tabName === 'members') {
         loadAdminMembers();
         loadConfig();
@@ -739,13 +742,14 @@ function switchChartMode(mode) {
 }
 
 // ==================== 系统配置管理 ====================
+function loadSystemConfig() {
+    loadConfig();
+    loadUrpRouting();
+}
+
 async function loadConfig() {
-    const currentUrlDiv = document.getElementById('current-url');
-    const urlOptionsDiv = document.getElementById('url-options');
-
-    currentUrlDiv.innerHTML = '<div class="loading">加载中</div>';
-    urlOptionsDiv.innerHTML = '<div class="loading">加载中</div>';
-
+    const status = document.getElementById('system-config-status');
+    if (status) status.textContent = '';
     try {
         const response = await fetch('/api/admin/config', {
             headers: {
@@ -758,60 +762,15 @@ async function loadConfig() {
         if (data.success) {
             displayConfig(data.config);
         } else {
-            currentUrlDiv.innerHTML = '<p style="color:var(--error);">加载失败</p>';
-            urlOptionsDiv.innerHTML = '<p style="color:var(--error);">加载失败</p>';
+            if (status) status.textContent = '数据库、学期及功能设置加载失败，请刷新。';
         }
     } catch (error) {
         console.error('加载配置失败:', error);
-        currentUrlDiv.innerHTML = '<p style="color:var(--error);">加载失败</p>';
-        urlOptionsDiv.innerHTML = '<p style="color:var(--error);">加载失败</p>';
+        if (status) status.textContent = '数据库、学期及功能设置加载失败，请刷新。';
     }
 }
 
 function displayConfig(config) {
-    const currentIndex = config.current_url_index || 0;
-    const urls = config.urp_urls || [];
-    const currentUrl = urls[currentIndex] || '未配置';
-
-    // 显示当前URL
-    const currentUrlDiv = document.getElementById('current-url');
-    currentUrlDiv.innerHTML = `
-        <div class="current-url-text">${currentUrl}</div>
-    `;
-
-    // 显示URL选项
-    const urlOptionsDiv = document.getElementById('url-options');
-    let html = '';
-
-    urls.forEach((url, index) => {
-        const isActive = index === currentIndex;
-        const activeClass = isActive ? 'active' : '';
-        const statusHtml = isActive ? '<span class="url-status active">当前使用</span>' : '';
-
-        html += `
-            <div class="url-option ${activeClass}">
-                <div class="url-info">
-                    <div class="url-label">URL ${index + 1}</div>
-                    <div class="url-text">${url}</div>
-                </div>
-                <div>
-                    ${statusHtml}
-                    <button class="switch-url-btn"
-                            onclick="switchUrl(${index})"
-                            ${isActive ? 'disabled' : ''}>
-                        ${isActive ? '使用中' : '切换'}
-                    </button>
-                </div>
-            </div>
-        `;
-    });
-
-    urlOptionsDiv.innerHTML = html;
-
-    // 填充URL编辑表单
-    document.getElementById('url-1').value = urls[0] || '';
-    document.getElementById('url-2').value = urls[1] || '';
-
     // 填充学期起始日期
     const semesterInput = document.getElementById('semester-start');
     if (semesterInput && config.semester_start) {
@@ -1045,76 +1004,244 @@ async function handleUpdateMemberPageEnabled() {
     }
 }
 
-async function switchUrl(urlIndex) {
-    if (!confirm(`确定要切换到URL ${urlIndex + 1}吗？`)) {
-        return;
-    }
+const urpRoutingState = { request: null, loaded: false, dirty: false };
+const urpRoutingStatusLabels = new Map([
+    ['ready', '可用'],
+    ['cooldown', '冷却中'],
+    ['probing', '探测中'],
+    ['disabled', '已停用'],
+    ['standby', '待用'],
+]);
 
-    try {
-        const response = await fetch('/api/admin/config/url', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-Admin-Key': adminKey
-            },
-            body: JSON.stringify({
-                url_index: urlIndex
-            })
+function setUrpRoutingMessage(id, text, error = false) {
+    const message = document.getElementById(id);
+    message.textContent = text;
+    message.classList.toggle('is-error', error);
+}
+
+function markUrpRoutingDirty() {
+    urpRoutingState.dirty = true;
+    setUrpRoutingMessage('urp-routing-config-status', '');
+}
+
+function updateUrpDirectLineLabels() {
+    const lines = document.getElementById('urp-routing-direct-lines').children;
+    Array.from(lines).forEach((line, index) => {
+        const label = `直连地址 ${index + 1}`;
+        line.querySelector('.urp-routing-line-label').textContent = label;
+        line.querySelector('[name="enabled"]').setAttribute('aria-label', `启用${label}`);
+        line.querySelector('button').setAttribute('aria-label', `移除${label}`);
+    });
+    document.getElementById('urp-routing-direct-empty').hidden = lines.length > 0;
+}
+
+function appendUrpDirectLine({ url, enabled }) {
+    const template = document.getElementById('urp-routing-direct-line');
+    const line = template.content.firstElementChild.cloneNode(true);
+    const input = line.querySelector('[name="direct_url"]');
+    input.value = url;
+    line.querySelector('[name="enabled"]').checked = enabled;
+    line.querySelector('button').addEventListener('click', () => {
+        const neighbor = line.nextElementSibling || line.previousElementSibling;
+        line.remove();
+        updateUrpDirectLineLabels();
+        markUrpRoutingDirty();
+        (neighbor?.querySelector('input') || document.getElementById('urp-routing-add')).focus();
+    });
+    document.getElementById('urp-routing-direct-lines').append(line);
+    return input;
+}
+
+function initializeUrpRoutingForm() {
+    const form = document.getElementById('urp-routing-form');
+    if (!form) return;
+    form.addEventListener('input', markUrpRoutingDirty);
+    form.elements.mode.addEventListener('change', () => {
+        form.elements.vpn_url.required = form.elements.mode.value === 'vpn';
+    });
+    document.getElementById('urp-routing-add').addEventListener('click', () => {
+        const input = appendUrpDirectLine({ url: '', enabled: true });
+        updateUrpDirectLineLabels();
+        markUrpRoutingDirty();
+        input.focus();
+    });
+    document.getElementById('urp-routing-refresh').addEventListener('click', loadUrpRouting);
+    form.addEventListener('submit', event => {
+        event.preventDefault();
+        const directUrls = Array.from(form.querySelectorAll('.urp-routing-direct-line'), line => ({
+            url: line.querySelector('[name="direct_url"]').value.trim(),
+            enabled: line.querySelector('[name="enabled"]').checked,
+        }));
+        requestUrpRouting({
+            mode: form.elements.mode.value,
+            direct_urls: directUrls,
+            vpn_url: form.elements.vpn_url.value.trim(),
         });
+    });
+}
 
-        const data = await response.json();
+function fillUrpRoutingForm(form, settings) {
+    form.elements.mode.value = settings.mode;
+    form.elements.vpn_url.value = settings.vpn_url;
+    form.elements.vpn_url.required = settings.mode === 'vpn';
+    document.getElementById('urp-routing-direct-lines').replaceChildren();
+    settings.direct_urls.forEach(appendUrpDirectLine);
+    updateUrpDirectLineLabels();
+    urpRoutingState.loaded = true;
+    urpRoutingState.dirty = false;
+}
 
-        if (data.success) {
-            showAdminToast(data.message || 'URL切换成功', 'success');
-            loadConfig();
-        } else {
-            showAdminToast(data.message || '切换失败', 'error');
-        }
-    } catch (error) {
-        console.error('切换URL失败:', error);
-        showAdminToast('网络错误，请重试', 'error');
+function urpRoutePort(address) {
+    try {
+        const url = new URL(address);
+        return url.port || (url.protocol === 'https:' ? '443' : '80');
+    } catch {
+        return '';
     }
 }
 
-async function handleUpdateUrls(event) {
-    event.preventDefault();
+function renderUrpRoutingUsage(routes, generatedAt) {
+    const table = document.getElementById('urp-routing-table');
+    const headers = table.querySelectorAll('[data-route-field]');
+    const rows = routes.map(route => {
+        const row = document.createElement('tr');
+        row.setAttribute('role', 'row');
+        const identity = document.createElement('th');
+        identity.scope = 'row';
+        identity.setAttribute('role', 'rowheader');
+        const name = document.createElement('strong');
+        const port = urpRoutePort(route.url);
+        const kind = route.kind === 'vpn' ? 'VPN' : '直连';
+        name.textContent = port ? `${kind} · ${port} 端口` : kind;
+        const address = document.createElement('span');
+        address.textContent = route.url;
+        identity.append(name, address);
+        row.append(identity);
 
-    const url1 = document.getElementById('url-1').value.trim();
-    const url2 = document.getElementById('url-2').value.trim();
-
-    if (!url1 || !url2) {
-        showAdminToast('请填写两个URL', 'error');
-        return;
-    }
-
-    if (!confirm('确定要更新URL配置吗？')) {
-        return;
-    }
-
-    try {
-        const response = await fetch('/api/admin/config/url', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-Admin-Key': adminKey
-            },
-            body: JSON.stringify({
-                urls: [url1, url2]
-            })
+        headers.forEach(header => {
+            const field = header.dataset.routeField;
+            const cell = document.createElement('td');
+            cell.setAttribute('role', 'cell');
+            const label = document.createElement('span');
+            label.className = 'urp-routing-cell-label';
+            label.setAttribute('aria-hidden', 'true');
+            label.textContent = header.textContent;
+            const value = document.createElement('span');
+            if (field === 'status') {
+                value.textContent = urpRoutingStatusLabels.get(route.status) || '未知';
+                if (urpRoutingStatusLabels.has(route.status)) value.dataset.routeStatus = route.status;
+            } else if (typeof route[field] === 'number' && Number.isFinite(route[field])) {
+                value.textContent = field === 'p95_ms' ? `${route[field]} ms` : route[field];
+            } else {
+                value.textContent = '暂无';
+            }
+            cell.append(label, value);
+            row.append(cell);
         });
+        return row;
+    });
+    table.tBodies[0].replaceChildren(...rows);
+    table.hidden = rows.length === 0;
+    setUrpRoutingMessage('urp-routing-usage-status', routes.length ? '' : '暂无线路用量');
 
-        const data = await response.json();
-
-        if (data.success) {
-            showAdminToast(data.message || 'URL配置已更新', 'success');
-            loadConfig();
-        } else {
-            showAdminToast(data.message || '更新失败', 'error');
-        }
-    } catch (error) {
-        console.error('更新URL配置失败:', error);
-        showAdminToast('网络错误，请重试', 'error');
+    const snapshot = document.getElementById('urp-routing-snapshot');
+    const date = new Date(generatedAt);
+    snapshot.hidden = !generatedAt || Number.isNaN(date.getTime());
+    if (!snapshot.hidden) {
+        const time = snapshot.querySelector('time');
+        time.dateTime = generatedAt;
+        time.textContent = new Intl.DateTimeFormat('zh-CN', {
+            dateStyle: 'short', timeStyle: 'medium', timeZone: 'Asia/Shanghai',
+        }).format(date);
     }
+}
+
+function loadUrpRouting() {
+    return requestUrpRouting();
+}
+
+async function requestUrpRouting(settings) {
+    if (urpRoutingState.request || !adminKey) return;
+    const saving = settings !== undefined;
+    const form = document.getElementById('urp-routing-form');
+    const fields = form.querySelector('fieldset');
+    const submit = form.querySelector('[type="submit"]');
+    const refresh = document.getElementById('urp-routing-refresh');
+    const restoreSubmitFocus = saving && document.activeElement === submit;
+    const configStatus = 'urp-routing-config-status';
+    const usageStatus = 'urp-routing-usage-status';
+    const status = saving ? configStatus : usageStatus;
+    const failure = saving ? '保存线路配置失败，请重试。' : '线路用量加载失败，请刷新。';
+    const controller = new AbortController();
+    urpRoutingState.request = controller;
+    submit.disabled = true;
+    refresh.setAttribute('aria-disabled', 'true');
+    if (saving) {
+        fields.disabled = true;
+        submit.textContent = '保存中…';
+    } else if (!urpRoutingState.loaded) {
+        setUrpRoutingMessage(configStatus, '正在加载线路配置…');
+    }
+    setUrpRoutingMessage(status, saving ? '' : '正在加载线路用量…');
+    try {
+        const options = {
+            cache: 'no-store',
+            headers: { 'X-Admin-Key': adminKey },
+            signal: controller.signal,
+        };
+        if (saving) {
+            options.method = 'POST';
+            options.headers['Content-Type'] = 'application/json';
+            options.body = JSON.stringify(settings);
+        }
+        const response = await fetch('/api/admin/urp-routing', options);
+        const data = await response.json();
+        if (controller.signal.aborted) return;
+        if (!response.ok || !data.success) {
+            setUrpRoutingMessage(status, data.message || failure, true);
+            return;
+        }
+        if (saving || !urpRoutingState.dirty) {
+            fillUrpRoutingForm(form, data.settings);
+            setUrpRoutingMessage(configStatus, saving ? '线路配置已保存' : '');
+        }
+        renderUrpRoutingUsage(data.routes, data.generated_at);
+        if (saving && data.message) setUrpRoutingMessage(usageStatus, data.message, true);
+    } catch {
+        if (!controller.signal.aborted) setUrpRoutingMessage(status, failure, true);
+    } finally {
+        if (urpRoutingState.request === controller) {
+            urpRoutingState.request = null;
+            refresh.removeAttribute('aria-disabled');
+            submit.disabled = false;
+            submit.textContent = '保存线路配置';
+            fields.disabled = !urpRoutingState.loaded;
+            if (!urpRoutingState.loaded) {
+                setUrpRoutingMessage(configStatus, '线路配置加载失败，请刷新线路用量。', true);
+            }
+            if (restoreSubmitFocus && document.activeElement === document.body) submit.focus();
+        }
+    }
+}
+
+function resetUrpRouting() {
+    const form = document.getElementById('urp-routing-form');
+    if (!form) return;
+    urpRoutingState.request?.abort();
+    urpRoutingState.request = null;
+    urpRoutingState.loaded = false;
+    urpRoutingState.dirty = false;
+    form.reset();
+    form.querySelector('fieldset').disabled = true;
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = false;
+    submit.textContent = '保存线路配置';
+    document.getElementById('urp-routing-direct-lines').replaceChildren();
+    document.getElementById('urp-routing-direct-empty').hidden = true;
+    document.getElementById('urp-routing-refresh').removeAttribute('aria-disabled');
+    renderUrpRoutingUsage([], '');
+    setUrpRoutingMessage('urp-routing-config-status', '');
+    setUrpRoutingMessage('urp-routing-usage-status', '');
 }
 
 async function handleUpdateSemester(event) {

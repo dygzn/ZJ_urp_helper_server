@@ -38,6 +38,7 @@ class TemporaryLoginTests(unittest.TestCase):
         self.config_patch = patch('database.get_config', return_value=self.config)
         self.config_patch.start()
         init_db(self.config)
+        self.enterContext(patch('routes.auth_routes.start_daily_exam_update'))
         self.app = Flask(__name__)
         self.app.register_blueprint(auth_bp)
         self.app.register_blueprint(data_bp)

@@ -2,11 +2,13 @@
 用户绑定管理服务
 """
 from datetime import datetime
+import hmac
+import sqlite3
 import time
 from functools import wraps
 from flask import g, has_request_context, request
 from database import get_db, migrate_account_password
-from services.credential_service import CredentialCipher
+from services.credential_service import CredentialCipher, CredentialError
 from services.temporary_session_service import get_temporary_session
 
 
@@ -109,29 +111,54 @@ def get_user_by_username(username):
         return None
 
 
-def bind_user(device_id, username, password, invitation_token=None):
+class SavedCredentialMismatch(ValueError):
+    """凭据不存在、无法验证或与用户输入不符。"""
+
+
+def require_saved_account_password(conn, username, password):
+    """在创建绑定或会话的事务中核对最新凭据。"""
+    sql = 'SELECT username, password FROM user_account WHERE username = ?'
+    if isinstance(conn, sqlite3.Connection):
+        if not conn.in_transaction:
+            conn.execute('BEGIN IMMEDIATE')
+    else:
+        sql += ' FOR UPDATE'
+    row = conn.execute(sql, (username,)).fetchone()
+    if not row or row['username'] != username or not isinstance(password, str):
+        raise SavedCredentialMismatch
+    try:
+        saved = CredentialCipher().decrypt(row['password'])
+        matches = isinstance(saved, str) and bool(saved) and hmac.compare_digest(
+            saved.encode('utf-8'), password.encode('utf-8')
+        )
+    except (CredentialError, UnicodeError):
+        raise SavedCredentialMismatch from None
+    if not matches:
+        raise SavedCredentialMismatch
+
+
+def bind_user(device_id, username, password, invitation_token=None, *, verify_saved=False):
     """更新账号主表并绑定设备；账号主表是唯一凭据来源。"""
-    invalidate_request_identity()
-    from services.urp_service import invalidate_login_cache
-    invalidate_login_cache(username)
-    password = CredentialCipher().encrypt(password)
     with get_db() as conn:
         now = datetime.now().isoformat()
-        # 先幂等占位，再更新最新凭据；相比“先 SELECT 再 INSERT”，
-        # 两台设备同时绑定同一学号时不会因主键竞争丢失其中一次绑定。
-        conn.execute('''INSERT OR IGNORE INTO user_account
-            (username, password, registered_at, last_bind_time, archived_at)
-            VALUES (?, ?, ?, ?, ?)''',
-            (username, password, now, now, now))
-        conn.execute('''UPDATE user_account
-            SET password = ?,
-                registered_at = CASE
-                    WHEN registered_at IS NULL OR registered_at = '' OR registered_at > ? THEN ?
-                    ELSE registered_at
-                END,
-                last_bind_time = ?, archived_at = ?
-            WHERE username = ?''',
-            (password, now, now, now, now, username))
+        if verify_saved:
+            require_saved_account_password(conn, username, password)
+        else:
+            password = CredentialCipher().encrypt(password)
+            # 先幂等占位，再更新最新凭据，避免并发绑定时竞争账号主键。
+            conn.execute('''INSERT OR IGNORE INTO user_account
+                (username, password, registered_at, last_bind_time, archived_at)
+                VALUES (?, ?, ?, ?, ?)''',
+                (username, password, now, now, now))
+            conn.execute('''UPDATE user_account
+                SET password = ?,
+                    registered_at = CASE
+                        WHEN registered_at IS NULL OR registered_at = '' OR registered_at > ? THEN ?
+                        ELSE registered_at
+                    END,
+                    last_bind_time = ?, archived_at = ?
+                WHERE username = ?''',
+                (password, now, now, now, now, username))
         conn.execute('''
             INSERT OR REPLACE INTO users (device_id, username, password, bind_time)
             VALUES (?, ?, ?, ?)
@@ -145,7 +172,11 @@ def bind_user(device_id, username, password, invitation_token=None):
             if invitation_bound:
                 from services.member_service import ensure_invitation_earnings
                 ensure_invitation_earnings(conn, invitee_username=username)
-        return invitation_bound
+    invalidate_request_identity()
+    if not verify_saved:
+        from services.urp_service import invalidate_login_cache
+        invalidate_login_cache(username)
+    return invitation_bound
 
 
 def unbind_user(device_id, conn=None):

@@ -32,6 +32,7 @@ def _run_with_urp_session(user, urp_url, action):
         {},
         url=urp_url,
     )
+    urp_url = getattr(login_details, 'url', None) or get_current_urp_url()
     probe_uncertain = bool(
         not is_logged_in
         and user.get('temporary')
@@ -58,6 +59,7 @@ def _run_with_urp_session(user, urp_url, action):
         )
         if not is_logged_in:
             return _expired_login_response(user, login_details)
+        urp_url = getattr(login_details, 'url', None) or get_current_urp_url()
         try:
             return action()
         except URPSessionExpiredError:

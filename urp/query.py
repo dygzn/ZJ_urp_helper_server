@@ -12,9 +12,11 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 from urp.login import (
     VPNUnavailableError,
     URPSessionExpiredError,
-    _is_vpn_url,
+    _apply_shared_vpn_cookies,
     _looks_like_urp_login_page,
+    _request_with_origin_guard,
     _response_text,
+    _vpn_origin_for_url,
     is_vpn_failure_response,
     load_shared_vpn_cookies,
     recover_vpn_session,
@@ -40,6 +42,7 @@ _EVAL_HEADERS_BASE = {
 class URP_query:
     def __init__(self, url, account):
         self.url = normalize_urp_url(url)
+        self._vpn_origin = _vpn_origin_for_url(self.url)
         self.account = account
         self.x = requests.session()
         user_cookies, _ = load_user_cookies(
@@ -48,25 +51,25 @@ class URP_query:
             allow_legacy=bool(current_temporary_session(self.account)),
         )
         self.x.cookies.update(user_cookies)
-        if _is_vpn_url(self.url):
-            shared_vpn_cookies = load_shared_vpn_cookies()
-            if shared_vpn_cookies:
-                self.x.cookies.update(shared_vpn_cookies)
+        if self._vpn_origin:
+            shared_vpn_cookies = load_shared_vpn_cookies(self._vpn_origin)
+            _apply_shared_vpn_cookies(self.x, shared_vpn_cookies, self._vpn_origin)
             start_vpn_keepalive()
 
     def _request(self, method, url, **kwargs):
         # 所有教务请求与 VPN 重试都限制等待；保留调用方的更短预算。
         if kwargs.get('timeout') is None:
             kwargs['timeout'] = 10
-        response = self.x.request(method, url, **kwargs)
-        if not _is_vpn_url(self.url) or not is_vpn_failure_response(response):
+        origin = getattr(self, '_vpn_origin', None) or _vpn_origin_for_url(self.url)
+        response = _request_with_origin_guard(self.x.request, origin, url, method, **kwargs)
+        if not origin or not is_vpn_failure_response(response):
             response.raise_for_status()
             self._check_login_response(response)
             return response
 
         fresh = recover_vpn_session(self.x, self.url, force=True)
-        self.x.cookies.update(fresh)
-        retry = self.x.request(method, url, **kwargs)
+        _apply_shared_vpn_cookies(self.x, fresh, origin)
+        retry = _request_with_origin_guard(self.x.request, origin, url, method, **kwargs)
         if is_vpn_failure_response(retry):
             raise VPNUnavailableError(
                 'VPN \u901a\u9053\u6682\u4e0d\u53ef\u7528\uff0c'

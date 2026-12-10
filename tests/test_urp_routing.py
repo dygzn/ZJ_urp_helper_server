@@ -1,0 +1,186 @@
+"""线路配置兼容与会话分流的端到端回归。"""
+
+import json
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from flask import Flask, g, jsonify
+
+from auth import require_login
+from routes.admin_routes import admin_bp
+from services import config_service, urp_routing_store, urp_service
+from urp.login import UpstreamUnavailableMessage
+from urp.session_store import load_user_cookies
+
+
+DIRECT = [f'http://192.168.16.207:{port}/' for port in range(9001, 9005)]
+VPN = 'https://223.112.21.198:6443/7b68f983/'
+
+
+class RoutingConfigurationTests(unittest.TestCase):
+    def test_legacy_campus_routes_expand_and_keep_vpn_separate(self):
+        legacy = {'urp_urls': [DIRECT[0], VPN], 'current_url_index': 1}
+
+        settings = config_service.get_urp_routing(legacy)
+
+        self.assertEqual([row['url'] for row in settings['direct_urls']], DIRECT)
+        self.assertEqual(settings['vpn_url'], VPN)
+        self.assertEqual(settings['mode'], 'vpn')
+
+    def test_vpn_cannot_also_be_configured_as_a_direct_origin(self):
+        with self.assertRaises(ValueError):
+            config_service.validate_urp_routing({
+                'mode': 'direct', 'vpn_url': VPN,
+                'direct_urls': [{'url': 'https://223.112.21.198:6443/', 'enabled': True}],
+            })
+
+
+class URPRoutingIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {'URP_ROUTING_DB_PATH': str(self.root / 'routing.db')}))
+        self.enterContext(patch('urp.session_store.USER_DATA_DIR', self.root / 'users'))
+        self.config = {'urp_routing': {
+            'mode': 'direct', 'direct_urls': [{'url': url, 'enabled': True} for url in DIRECT], 'vpn_url': VPN,
+        }}
+        self.enterContext(patch('services.config_service.get_config', return_value=self.config))
+        self.app = Flask(__name__)
+        self.addCleanup(urp_service.invalidate_login_cache, 'student')
+
+    def test_successful_login_and_protected_query_use_the_same_selected_origin(self):
+        def login(url, username, password, **kwargs):
+            class Gateway:
+                def login(self):
+                    return True, '登录成功', {'JSESSIONID': url}
+
+                def is_logined(self):
+                    cookies, _ = load_user_cookies(username, url)
+                    return cookies.get('JSESSIONID') == url
+
+                class x:
+                    @staticmethod
+                    def close():
+                        pass
+
+                    class cookies:
+                        @staticmethod
+                        def get_dict():
+                            return {'JSESSIONID': url}
+
+            return Gateway()
+
+        @self.app.get('/query')
+        @require_login
+        def query(user):
+            return jsonify(url=config_service.get_current_urp_url())
+
+        with patch('urp.URP_login', side_effect=login) as gateway, \
+                patch('auth.get_user_by_device', return_value={'username': 'student', 'password': 'pw'}):
+            with self.app.test_request_context():
+                self.assertTrue(urp_service.urp_login('another-account', 'pw')[0])
+            with self.app.test_request_context():
+                self.assertTrue(urp_service.urp_login('student', 'pw')[0])
+            actual_url = gateway.call_args.args[0]
+            self.assertNotEqual(actual_url, gateway.call_args_list[0].args[0])
+            response = self.app.test_client().get('/query', headers={'X-Device-ID': 'device'})
+
+        self.assertEqual(response.json['url'], actual_url)
+
+    def test_vpn_mode_only_uses_the_vpn_entry(self):
+        self.config['urp_routing']['mode'] = 'vpn'
+        with self.app.test_request_context(), patch('urp.URP_login') as gateway:
+            gateway.return_value.login.return_value = (True, '登录成功', {'JSESSIONID': 'upstream'})
+            self.assertTrue(urp_service.urp_login('student', 'pw')[0])
+            self.assertEqual(gateway.call_args.args[0], VPN)
+
+    def test_automatic_login_selects_another_line_and_exposes_it_to_the_query(self):
+        occupied = urp_routing_store.reserve_login(DIRECT, source='web')
+        with self.app.test_request_context(), patch('urp.URP_login') as gateway:
+            gateway.return_value.is_logined.return_value = False
+            gateway.return_value.login_check_uncertain = False
+            gateway.return_value.login.return_value = (True, '登录成功', {'JSESSIONID': 'upstream'})
+            success, details = urp_service.check_login_status('student', 'pw')
+            self.assertTrue(success)
+            self.assertNotEqual(details.url, occupied.url)
+            self.assertEqual(config_service.get_current_urp_url(), details.url)
+            self.assertEqual(urp_routing_store.get_affinity('student'), details.url)
+        rows = urp_routing_store.get_login_metrics(self.config['urp_routing'])
+        self.assertEqual(sum(row['success_15m'] for row in rows), 1)
+
+    def test_temporary_status_reuses_the_origin_of_its_cookie(self):
+        session_id = 'a' * 32
+        directory = self.root / session_id
+        directory.mkdir()
+        (directory / 'cookie.json').write_text(json.dumps({
+            'url_fingerprint': config_service.urp_url_fingerprint(DIRECT[2]),
+        }))
+        with self.app.test_request_context(), patch('urp.URP_login') as gateway, \
+                patch('services.temporary_session_service.TEMPORARY_DATA_ROOT', str(self.root)):
+            g.temporary_session = {'session_id': session_id, 'username': 'student'}
+            gateway.return_value.is_logined.return_value = True
+            self.assertTrue(urp_service.check_login_status('student', None)[0])
+            self.assertEqual(gateway.call_args.args[0], DIRECT[2])
+
+    def test_all_disabled_lines_report_outage_without_contacting_the_school(self):
+        for line in self.config['urp_routing']['direct_urls']:
+            line['enabled'] = False
+        with self.app.test_request_context(), patch('urp.URP_login') as gateway:
+            success, message, cookies = urp_service.urp_login('student', 'pw')
+        self.assertFalse(success)
+        self.assertIsInstance(message, UpstreamUnavailableMessage)
+        self.assertIsNone(cookies)
+        gateway.assert_not_called()
+
+    def test_timeout_records_once_and_keeps_route_occupied_until_worker_finishes(self):
+        allow_finish, released = threading.Event(), threading.Event()
+        release_login = urp_routing_store.release_login
+
+        def delayed_login():
+            allow_finish.wait(1)
+            return True, '登录成功', {'JSESSIONID': 'late'}
+
+        def release_and_signal(lease):
+            release_login(lease)
+            released.set()
+
+        with self.app.test_request_context('/api/wechat/bind'), patch('urp.URP_login') as gateway, \
+                patch.object(urp_service, 'INTERACTIVE_LOGIN_TIMEOUT', 0.1), \
+                patch.object(urp_routing_store, 'release_login', side_effect=release_and_signal):
+            gateway.return_value.login.side_effect = delayed_login
+            try:
+                self.assertFalse(urp_service.urp_login('student', 'pw')[0])
+                rows = urp_routing_store.get_login_metrics(self.config['urp_routing'])
+                self.assertEqual(sum(row['in_flight'] for row in rows), 1)
+                self.assertEqual(sum(row['timeouts_15m'] for row in rows), 1)
+            finally:
+                allow_finish.set()
+                self.assertTrue(released.wait(2))
+        rows = urp_routing_store.get_login_metrics(self.config['urp_routing'])
+        self.assertEqual(sum(row['in_flight'] for row in rows), 0)
+        self.assertEqual(sum(row['success_15m'] for row in rows), 0)
+        self.assertIsNone(urp_routing_store.get_affinity('student'))
+
+    def test_admin_saves_and_reads_distinct_direct_and_vpn_settings(self):
+        self.app.register_blueprint(admin_bp)
+        client = self.app.test_client()
+        self.assertEqual(client.get('/api/admin/urp-routing').status_code, 403)
+        headers = {'X-Admin-Key': 'test-operations-key'}
+        settings = self.config['urp_routing']
+        settings['direct_urls'][0]['enabled'] = False
+        with patch.dict(os.environ, {'ADMIN_KEY': headers['X-Admin-Key']}), \
+                patch('services.config_service.CONFIG_FILE', str(self.root / 'config.json')):
+            result = client.post('/api/admin/urp-routing', json=settings, headers=headers)
+            snapshot = client.get('/api/admin/urp-routing', headers=headers)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(snapshot.json['settings'], settings)
+        self.assertEqual(snapshot.json['routes'][0]['status'], 'disabled')
+        self.assertEqual(snapshot.json['routes'][-1]['status'], 'standby')
+        self.assertEqual(json.loads((self.root / 'config.json').read_text())['urp_routing'], settings)
+
+
+if __name__ == '__main__':
+    unittest.main()

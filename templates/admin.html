@@ -223,9 +223,80 @@
                 </section>
 
                 <section id="tab-config" class="tab-content" role="tabpanel" aria-labelledby="tab-config-button">
-                    <div class="section-header"><h2>系统配置</h2><button class="icon-btn" type="button" onclick="loadConfig()">刷新</button></div>
-                    <p class="config-desc">维护数据库、学期与教务系统地址。执行迁移前请先核对说明。</p>
+                    <div class="section-header"><h2>系统配置</h2><button class="icon-btn" type="button" onclick="loadSystemConfig()">刷新</button></div>
+                    <p class="config-desc">维护教务登录线路、数据库和学期设置。</p>
+                    <p id="system-config-status" class="hint-message" role="status"></p>
                     <div class="config-container">
+                        <section class="config-section" aria-labelledby="urp-routing-title">
+                            <h3 id="urp-routing-title">教务登录线路</h3>
+                            <form id="urp-routing-form" class="admin-form">
+                                <fieldset class="urp-routing-fields" disabled>
+                                    <div class="urp-routing-mode">
+                                        <div class="database-field">
+                                            <label for="urp-routing-mode">登录模式</label>
+                                            <select id="urp-routing-mode" name="mode" aria-describedby="urp-routing-mode-hint">
+                                                <option value="direct">直连</option>
+                                                <option value="vpn">VPN</option>
+                                            </select>
+                                        </div>
+                                        <div class="database-field">
+                                            <label for="urp-routing-vpn">VPN 地址</label>
+                                            <input type="url" id="urp-routing-vpn" name="vpn_url" spellcheck="false" autocomplete="off">
+                                        </div>
+                                        <p id="urp-routing-mode-hint" class="config-desc">直连模式在启用的直连线路间分配登录请求。VPN 模式使用单独配置的 VPN 地址。</p>
+                                    </div>
+                                    <div id="urp-routing-direct-lines"></div>
+                                    <p id="urp-routing-direct-empty" class="config-desc" hidden>尚未添加直连地址。</p>
+                                    <div class="urp-routing-actions">
+                                        <button class="btn-secondary" type="button" id="urp-routing-add">添加直连地址</button>
+                                        <button class="btn-primary" type="submit">保存线路配置</button>
+                                    </div>
+                                </fieldset>
+                                <p id="urp-routing-config-status" class="hint-message urp-routing-message" role="status"></p>
+                            </form>
+                            <template id="urp-routing-direct-line">
+                                <div class="urp-routing-direct-line">
+                                    <label class="database-field">
+                                        <span class="urp-routing-line-label"></span>
+                                        <input type="url" name="direct_url" spellcheck="false" autocomplete="off" required>
+                                    </label>
+                                    <label class="urp-routing-line-switch">
+                                        <input type="checkbox" name="enabled">
+                                        <span>启用</span>
+                                    </label>
+                                    <button class="btn-secondary" type="button">移除</button>
+                                </div>
+                            </template>
+                        </section>
+                        <section class="config-section" aria-labelledby="urp-routing-usage-title">
+                            <div class="urp-routing-usage-heading">
+                                <div>
+                                    <h3 id="urp-routing-usage-title">线路使用情况</h3>
+                                    <p id="urp-routing-snapshot" class="config-desc" hidden>统计时间（北京时间） <time></time></p>
+                                </div>
+                                <button class="btn-secondary" id="urp-routing-refresh" type="button">刷新线路用量</button>
+                            </div>
+                            <p id="urp-routing-usage-status" class="hint-message urp-routing-message" role="status"></p>
+                            <div class="urp-routing-usage">
+                                <table id="urp-routing-table" class="urp-routing-table" role="table" aria-labelledby="urp-routing-usage-title" hidden>
+                                    <thead role="rowgroup">
+                                        <tr role="row">
+                                            <th scope="col" role="columnheader">线路</th>
+                                            <th scope="col" role="columnheader" data-route-field="status">状态</th>
+                                            <th scope="col" role="columnheader" data-route-field="in_flight">进行中</th>
+                                            <th scope="col" role="columnheader" data-route-field="attempts_today">今日尝试</th>
+                                            <th scope="col" role="columnheader" data-route-field="attempts_15m">近 15 分钟尝试</th>
+                                            <th scope="col" role="columnheader" data-route-field="success_15m">近 15 分钟成功</th>
+                                            <th scope="col" role="columnheader" data-route-field="timeouts_15m">近 15 分钟超时</th>
+                                            <th scope="col" role="columnheader" data-route-field="failures_15m">近 15 分钟其他连接失败</th>
+                                            <th scope="col" role="columnheader" data-route-field="rejections_15m">近 15 分钟拒登</th>
+                                            <th scope="col" role="columnheader" data-route-field="p95_ms">近 15 分钟 P95 耗时</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody role="rowgroup"></tbody>
+                                </table>
+                            </div>
+                        </section>
                         <div class="config-section">
                             <h3>数据库配置</h3>
                             <p class="config-desc">两台服务器共享充值和会员数据时请选择 MySQL / MariaDB。</p>
@@ -268,16 +339,6 @@
                                     <input type="date" id="semester-start" name="semester_start" required>
                                 </div>
                                 <button type="submit" class="btn-primary btn-full">保存第一周日期</button>
-                            </form>
-                        </div>
-                        <div class="config-section">
-                            <h3>教务系统 URL</h3>
-                            <div id="current-url" class="current-url-display"><div class="loading">加载中...</div></div>
-                            <div id="url-options" class="url-options"><div class="loading">加载中...</div></div>
-                            <form id="url-form" onsubmit="handleUpdateUrls(event)">
-                                <label for="url-1">URL 1</label><input type="url" id="url-1" name="url_1" placeholder="http://urp1.example.com">
-                                <label for="url-2">URL 2</label><input type="url" id="url-2" name="url_2" placeholder="http://urp2.example.com">
-                                <button type="submit" class="btn-primary btn-full">保存 URL 配置</button>
                             </form>
                         </div>
                     </div>

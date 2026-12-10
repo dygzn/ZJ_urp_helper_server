@@ -4,8 +4,8 @@
 import re
 from flask import Blueprint, request, jsonify, current_app
 from database import get_db
-from services.user_service import get_device_id, get_user_by_device, bind_user, unbind_user
-from services.urp_service import urp_login, check_login_status, update_daily_exams
+from services.user_service import SavedCredentialMismatch, get_device_id, get_user_by_device, bind_user, unbind_user
+from services.urp_service import OFFLINE_LOGIN_MESSAGE, urp_login, check_login_status, start_daily_exam_update
 from services.activity_service import record_daily_activity
 from services.config_service import get_current_urp_url
 from services.credential_service import CredentialCipher, CredentialError
@@ -13,6 +13,7 @@ from services.login_rate_limit_service import begin_login_attempt, login_limit_r
 from services.temporary_session_service import (
     delete_temporary_session, save_temporary_session,
 )
+from urp.login import LOGIN_CREDENTIALS_ERROR, UpstreamUnavailableMessage
 
 auth_bp = Blueprint('auth', __name__)
 
@@ -23,7 +24,7 @@ def check_bind():
     user = get_user_by_device(device_id)
 
     if user:
-        update_daily_exams(user)
+        start_daily_exam_update(user)
         resp = {
             'success': True,
             'bound': True,
@@ -75,39 +76,38 @@ def login():
     if attempt.retry_after:
         return login_limit_response(attempt)
     success, message, cookies = urp_login(username, password, persist_cookies=bind_account)
-    attempt.finish(success, message)
+    offline = not success and isinstance(message, UpstreamUnavailableMessage)
+    if not success and not offline:
+        attempt.finish(False, message)
+        return jsonify(success=False, message=message)
 
-    if success:
+    try:
         if bind_account:
-            bind_user(device_id, username, password, invitation_token)
+            bind_user(device_id, username, password, invitation_token, verify_saved=offline)
             delete_temporary_session(device_id)
-            record_daily_activity(username)
-            update_daily_exams({
-                'username': username, 'password': password,
-            })
-            return jsonify({
-                'success': True,
-                'bound': True,
-                'message': '登录成功',
-                'username': username,
-            })
+        else:
+            expires_at = save_temporary_session(
+                device_id, username, cookies, url=get_current_urp_url(),
+                verify_password=password if offline else None,
+            )
+    except SavedCredentialMismatch:
+        attempt.finish(False, LOGIN_CREDENTIALS_ERROR)
+        return jsonify(success=False, message=LOGIN_CREDENTIALS_ERROR)
 
-        expires_at = save_temporary_session(device_id, username, cookies, url=get_current_urp_url())
-        record_daily_activity(username)
-        # 解析新会话后，查询缓存写入临时隔离目录。
-        temporary_user = get_user_by_device(device_id)
-        if temporary_user:
-            update_daily_exams(temporary_user)
-        return jsonify({
-            'success': True,
-            'bound': False,
-            'temporary': True,
-            'expires_at': expires_at,
-            'message': '已登录，本次输入的密码不会保存。登录失效后请重新输入。',
-            'username': username,
-        })
-    else:
-        return jsonify({'success': False, 'message': message})
+    attempt.finish(True, message)
+    record_daily_activity(username)
+    if not offline:
+        # 临时登录先解析会话，让考试缓存写入隔离目录。
+        user = {'username': username, 'password': password} if bind_account else get_user_by_device(device_id)
+        if user:
+            start_daily_exam_update(user)
+
+    result = {'success': True, 'bound': bind_account, 'username': username, 'message': '登录成功'}
+    if not bind_account:
+        result.update(temporary=True, expires_at=expires_at, message='已登录，本次输入的密码不会保存。登录失效后请重新输入。')
+    if offline:
+        result.update(offline=True, message=OFFLINE_LOGIN_MESSAGE)
+    return jsonify(result)
 
 
 @auth_bp.route('/api/request_rebind', methods=['POST'])

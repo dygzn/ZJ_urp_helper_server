@@ -4,6 +4,7 @@ from flask import has_request_context, request
 
 from database import get_db, migrate_account_password
 from services.credential_service import CredentialCipher
+from services.user_service import require_saved_account_password
 
 
 class BindingConflict(ValueError):
@@ -24,10 +25,19 @@ def get_account(openid):
     return None
 
 
-def bind_account(openid, username, password):
-    password = CredentialCipher().encrypt(password)
+def bind_account(openid, username, password, *, verify_saved=False):
     now = datetime.now().isoformat()
     with get_db() as conn:
+        # 先处理账号，再锁定微信绑定。两种登录方式按同一顺序取锁。
+        if verify_saved:
+            require_saved_account_password(conn, username, password)
+        else:
+            password = CredentialCipher().encrypt(password)
+            conn.execute('''INSERT OR IGNORE INTO user_account
+                (username, password, registered_at, last_bind_time, archived_at)
+                VALUES (?, ?, ?, ?, ?)''', (username, password, now, now, now))
+            conn.execute('''UPDATE user_account SET password = ?, last_bind_time = ?, archived_at = ?
+                WHERE username = ?''', (password, now, now, username))
         conn.execute('''INSERT OR IGNORE INTO wechat_account_bindings
             (openid, username, bind_time, updated_at) VALUES (?, NULL, ?, ?)''', (openid, now, now))
         # 条件 UPDATE 防止两个并发绑定把同一微信覆盖到不同学号。
@@ -44,11 +54,6 @@ def bind_account(openid, username, password):
             row = conn.execute('SELECT username FROM wechat_account_bindings WHERE openid = ?', (openid,)).fetchone()
             if not row or row['username'] != username:
                 raise BindingConflict('请先解绑当前学号，再绑定新学号')
-        conn.execute('''INSERT OR IGNORE INTO user_account
-            (username, password, registered_at, last_bind_time, archived_at)
-            VALUES (?, ?, ?, ?, ?)''', (username, password, now, now, now))
-        conn.execute('''UPDATE user_account SET password = ?, last_bind_time = ?, archived_at = ?
-            WHERE username = ?''', (password, now, now, username))
 
 
 def unbind_account(openid):

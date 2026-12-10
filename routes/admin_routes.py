@@ -3,11 +3,15 @@
 """
 from collections import defaultdict
 from datetime import datetime, timedelta
+import sqlite3
 import time
 from flask import Blueprint, request, jsonify, render_template
 from database import get_db, get_database_config, test_database_config, migrate_sqlite_to_current_database
 from auth import require_admin
-from services.config_service import get_config, save_config, is_valid_urp_url, normalize_urp_url, update_config
+from services.config_service import (
+    get_config, get_urp_routing, is_valid_urp_url, normalize_urp_url,
+    save_config, update_config, validate_urp_routing,
+)
 from services.ad_config_service import get_ad_config, validate_ad_config
 
 from services.member_service import ensure_invitation_earnings, record_membership_event, _money, _money_string
@@ -498,6 +502,8 @@ def admin_set_member_page_enabled():
 @admin_bp.route('/api/admin/config/url', methods=['POST'])
 @require_admin
 def admin_switch_url():
+    if 'urp_routing' in get_config():
+        return jsonify(success=False, message='请在系统配置中管理教务线路。'), 409
     data = request.get_json() or {}
 
     if 'urls' in data:
@@ -554,6 +560,32 @@ def admin_switch_url():
         })
 
     return jsonify({'success': False, 'message': '缺少必要参数'})
+
+
+@admin_bp.route('/api/admin/urp-routing', methods=['GET', 'POST'])
+@require_admin
+def admin_urp_routing():
+    from services.urp_routing_store import get_login_metrics
+
+    saved = request.method == 'POST'
+    if saved:
+        try:
+            settings = validate_urp_routing(request.get_json(silent=True))
+        except ValueError as error:
+            return jsonify(success=False, message=str(error)), 400
+        update_config(lambda config: config.update(urp_routing=settings))
+    else:
+        settings = get_urp_routing()
+
+    generated_at = datetime.now(BEIJING_TIME)
+    try:
+        routes = get_login_metrics(settings, now=generated_at.timestamp())
+    except (OSError, sqlite3.Error):
+        if not saved:
+            return jsonify(success=False, message='教务线路统计暂不可用，请稍后刷新。'), 503
+        return jsonify(success=True, settings=settings, routes=[], generated_at=generated_at.isoformat(),
+                       message='线路配置已保存，统计暂不可用。')
+    return jsonify(success=True, settings=settings, routes=routes, generated_at=generated_at.isoformat())
 
 
 @admin_bp.route('/api/admin/semester', methods=['POST'])

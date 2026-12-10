@@ -235,7 +235,7 @@ background: var(--ui-danger);
 background: var(--ui-danger-hover);
 }
 
-:where(body.urp-admin) :is(.url-status.active, .switch-url-btn, .edit-btn, .delete-btn) {
+:where(body.urp-admin) :is(.edit-btn, .delete-btn) {
 color: var(--ui-on-accent);
 }
 
@@ -561,8 +561,7 @@ color: var(--ui-ink);
 
 :where(body.urp-admin) :is(.database-field, .form-group, .ad-editor-fields) input:not([type="checkbox"]),
 :where(body.urp-admin) :is(.database-field, .form-group, .ad-editor-fields) select,
-:where(body.urp-admin) :is(.database-field, .form-group, .ad-editor-fields) textarea,
-:where(body.urp-admin) :where(#url-form) input {
+:where(body.urp-admin) :is(.database-field, .form-group, .ad-editor-fields) textarea {
 min-height: 44px;
     border: 1px solid var(--ui-control-line);
     border-radius: var(--ui-radius-sm);
@@ -617,6 +616,216 @@ color: var(--ui-muted);
 
 :where(body.urp-admin) :is(.admin-check-row, .admin-toggle-row) input[type="checkbox"]:checked {
 background: var(--ui-accent);
+}
+
+:where(body.urp-admin) .urp-routing-fields {
+    min-inline-size: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+:where(body.urp-admin) .urp-routing-mode {
+    display: grid;
+    grid-template-columns: minmax(0, 10rem) minmax(0, 1fr);
+    gap: 8px 14px;
+    margin-block-end: 14px;
+}
+
+:where(body.urp-admin) .urp-routing-mode .config-desc {
+    grid-column: 1 / -1;
+    margin: 0;
+}
+
+:where(body.urp-admin) .urp-routing-mode select {
+    appearance: auto;
+    padding-inline-end: 10px;
+}
+
+:where(body.urp-admin) .urp-routing-direct-line {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: end;
+    gap: 10px;
+    padding-block: 10px;
+    border-block-start: 1px solid var(--admin-line);
+}
+
+:where(body.urp-admin) .urp-routing-line-label {
+    color: var(--ui-ink);
+    font-size: 13px;
+    font-weight: 690;
+}
+
+:where(body.urp-admin) .urp-routing-direct-line input[type="url"] {
+    font-weight: 400;
+}
+
+:where(body.urp-admin) .urp-routing-line-switch {
+    color: var(--ui-ink);
+    border-color: var(--ui-control-line);
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-surface-soft);
+    white-space: nowrap;
+}
+
+:where(body.urp-admin) .urp-routing-actions,
+:where(body.urp-admin) .urp-routing-usage-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+}
+
+:where(body.urp-admin) .urp-routing-actions {
+    margin-block-start: 12px;
+}
+
+:where(body.urp-admin) :is(.urp-routing-fields, .urp-routing-usage-heading) button {
+    min-height: 44px;
+    white-space: nowrap;
+}
+
+:where(body.urp-admin) .urp-routing-usage-heading button[aria-disabled="true"] {
+    opacity: .6;
+    cursor: progress;
+}
+
+:where(body.urp-admin) .urp-routing-usage-heading :is(h3, .config-desc) {
+    margin: 0;
+}
+
+:where(body.urp-admin) .urp-routing-message {
+    margin: 0;
+    color: var(--ui-muted);
+    overflow-wrap: anywhere;
+}
+
+:where(body.urp-admin) .urp-routing-message.is-error {
+    color: var(--ui-danger);
+}
+
+:where(body.urp-admin) .urp-routing-usage {
+    min-width: 0;
+    margin-block-start: 12px;
+}
+
+:where(body.urp-admin) .urp-routing-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+}
+
+:where(body.urp-admin) .urp-routing-table :is(th, td) {
+    padding: 8px;
+    border-block-end: 1px solid var(--admin-line);
+    text-align: end;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+}
+
+:where(body.urp-admin) .urp-routing-table thead th {
+    background: var(--ui-surface-soft);
+    color: var(--ui-muted);
+    font-size: 12px;
+    font-weight: 650;
+}
+
+:where(body.urp-admin) .urp-routing-table :is(th, td):first-child {
+    width: 26%;
+    text-align: start;
+}
+
+:where(body.urp-admin) .urp-routing-table tbody {
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+
+:where(body.urp-admin) .urp-routing-table th[scope="row"] span {
+    display: block;
+    margin-block-start: 2px;
+    font-weight: 400;
+    color: var(--ui-muted);
+}
+
+:where(body.urp-admin) .urp-routing-table [data-route-status="ready"] {
+    color: var(--ui-success);
+}
+
+:where(body.urp-admin) .urp-routing-table :is([data-route-status="cooldown"], [data-route-status="probing"]) {
+    color: var(--ui-warning);
+}
+
+:where(body.urp-admin) .urp-routing-cell-label {
+    display: none;
+}
+
+@media (max-width: 960px) {
+    :where(body.urp-admin) .urp-routing-table:not([hidden]),
+    :where(body.urp-admin) .urp-routing-table tbody {
+        display: grid;
+        gap: 10px;
+    }
+
+    :where(body.urp-admin) .urp-routing-table thead {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+
+    :where(body.urp-admin) .urp-routing-table tbody tr {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-content: start;
+        gap: 6px 14px;
+        padding: 12px;
+        border: 1px solid var(--admin-line);
+        border-radius: var(--ui-radius-sm);
+    }
+
+    :where(body.urp-admin) .urp-routing-table tbody th:first-child {
+        grid-column: 1 / -1;
+        width: auto;
+        padding: 0 0 8px;
+    }
+
+    :where(body.urp-admin) .urp-routing-table td {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: baseline;
+        gap: 5px;
+        padding: 3px 0;
+        border: 0;
+    }
+
+    :where(body.urp-admin) .urp-routing-cell-label {
+        display: block;
+        text-align: start;
+        color: var(--ui-muted);
+    }
+}
+
+@media (max-width: 520px) {
+    :where(body.urp-admin) .urp-routing-mode,
+    :where(body.urp-admin) .urp-routing-table tbody tr {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    :where(body.urp-admin) .urp-routing-direct-line {
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    :where(body.urp-admin) .urp-routing-direct-line .database-field {
+        grid-column: 1 / -1;
+    }
+
+    :where(body.urp-admin) .urp-routing-line-switch {
+        justify-self: start;
+    }
 }
 
 :where(body.urp-admin) .admin-service-status-panel {

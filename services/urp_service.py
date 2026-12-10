@@ -6,17 +6,33 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import threading
 import time
+from concurrent.futures import Future
 from weakref import WeakValueDictionary
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from flask import current_app, g, has_request_context, request
 from services.personal_schedule_service import effective_schedule, context_user, decode_school_schedule, parse_time, CHINA
 from database import get_db
-from services.config_service import get_config, get_current_urp_url, load_json_file, normalize_urp_url, urp_url_fingerprint
-from services.temporary_session_service import current_temporary_session, user_data_file
-from urp.session_store import VPN_COOKIE_PREFIX, delete_user_cookies, user_cookie_exists
-from urp.login import URPSessionExpiredError, _is_vpn_url, _with_login_budget
+from services.config_service import (
+    get_config, get_current_urp_url, load_json_file, normalize_urp_url,
+    set_request_urp_url, urp_login_candidates, urp_url_fingerprint, use_config_snapshot,
+)
+from services import urp_routing_store
+from services.temporary_session_service import current_temporary_session, get_temporary_session, user_data_file
+from urp.session_store import VPN_COOKIE_PREFIX, delete_user_cookies, save_user_cookies, user_cookie_exists
+from urp.login import (
+    URPSessionExpiredError, UpstreamUnavailableMessage, _LOGIN_FAILURE_MESSAGES,
+    _is_vpn_url, _limit_login_deadline, _with_login_budget,
+)
+
+OFFLINE_LOGIN_MESSAGE = '已登录教务助手。教务系统暂不可用，实时查询和更新请稍后重试。'
+INTERACTIVE_LOGIN_TIMEOUT = 3.0
+_interactive_login_slots = threading.BoundedSemaphore(4)
+_LOGIN_TIMEOUT_MESSAGE = UpstreamUnavailableMessage('学校教务系统响应超时，请稍后重试。')
+_NO_LOGIN_ROUTE = UpstreamUnavailableMessage('当前没有可用的教务线路，请稍后重试。')
 
 # 登录状态按学号及 URL 隔离；临时会话不共享持久登录缓存。
 _login_cache = {}
@@ -36,9 +52,10 @@ _auto_update_context = threading.local()
 
 
 class _LoginDetails(dict):
-    def __init__(self, cookies=None, relogged=False):
+    def __init__(self, cookies=None, relogged=False, url=None):
         super().__init__(cookies or {})
         self.relogged = relogged
+        self.url = url
 
 
 def _login_key(username, url):
@@ -134,20 +151,136 @@ def _clear_non_vpn_session_cookies(urp):
             pass
 
 
-def urp_login(username, password, persist_cookies=True, url=None):
-    """
-    登录URP教务系统
-    返回: (success: bool, message: str, cookies: dict)
-    """
-    from urp import URP_login
-    target_url = normalize_urp_url(url or get_current_urp_url())
+def _reserve_login_route(candidates, tracked, source):
+    if not candidates:
+        return None, None
+    if not tracked:
+        return candidates[0], None
     try:
-        urp = URP_login(target_url, username, password, persist_cookies=persist_cookies)
-        success, message, cookies = urp.login()
+        lease = urp_routing_store.reserve_login(candidates, source=source)
+        if lease:
+            return lease.url, lease
+    except (OSError, sqlite3.Error):
+        logging.getLogger(__name__).warning('教务线路调度状态不可用')
+    return None, None
+
+
+def _settle_login_route(lease, success, message, *, release=True):
+    if lease is None:
+        return
+    if success:
+        outcome = 'success'
+    elif isinstance(message, UpstreamUnavailableMessage):
+        outcome = 'timeout' if message == _LOGIN_TIMEOUT_MESSAGE or getattr(message, 'reason', '') == 'timeout' else 'unavailable'
+    elif message in (_LOGIN_FAILURE_MESSAGES['credentials'], _LOGIN_FAILURE_MESSAGES['captcha'], _LOGIN_FAILURE_MESSAGES['locked']):
+        outcome = 'rejected'
+    else:
+        outcome = 'internal'
+    try:
+        urp_routing_store.settle_login(lease, outcome, release=release)
+    except (OSError, sqlite3.Error):
+        logging.getLogger(__name__).warning('无法结算教务线路统计')
+
+
+def _release_login_route(lease):
+    if lease is not None:
+        try:
+            urp_routing_store.release_login(lease)
+        except (OSError, sqlite3.Error):
+            logging.getLogger(__name__).warning('无法释放教务线路占用，等待自动过期')
+
+
+def _remember_login_route(username, lease):
+    if lease is not None:
+        try:
+            urp_routing_store.remember_affinity(username, lease.url, lease.started_at)
+        except (OSError, sqlite3.Error):
+            logging.getLogger(__name__).warning('无法保存教务会话线路')
+
+
+def _session_urp_url(username, temporary, candidates, preferred):
+    """探测已有会话时沿用产生 Cookie 的线路，真正重登时再分配。"""
+    default = preferred if preferred in candidates else candidates[0]
+    if len(candidates) == 1:
+        return default
+    if temporary:
+        data = load_json_file(user_data_file(username, 'cookie.json'))
+        origin = data.get('url_fingerprint') if isinstance(data, dict) else None
+        return next((line for line in candidates if urp_url_fingerprint(line) == origin), default)
+    try:
+        line = urp_routing_store.get_affinity(username)
+        if line in candidates:
+            return line
+    except (OSError, sqlite3.Error):
+        logging.getLogger(__name__).warning('无法读取教务会话线路')
+    if not user_cookie_exists(username, default):
+        return next((line for line in candidates if user_cookie_exists(username, line)), default)
+    return default
+
+
+def urp_login(username, password, persist_cookies=True, url=None):
+    """主动登录共享一个截止时间，超时后由调用方决定是否使用本地凭据。"""
+    from urp import URP_login
+    deadline = time.monotonic() + INTERACTIVE_LOGIN_TIMEOUT
+    preferred = normalize_urp_url(url or get_current_urp_url())
+    candidates, tracked = urp_login_candidates(preferred)
+    config = get_config()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not _interactive_login_slots.acquire(timeout=remaining):
+        return False, _LOGIN_TIMEOUT_MESSAGE, None
+
+    source = 'miniprogram' if has_request_context() and request.path.startswith('/api/wechat/') else 'web'
+    target_url, lease = _reserve_login_route(candidates, tracked, source)
+    if not target_url:
+        _interactive_login_slots.release()
+        return False, _NO_LOGIN_ROUTE, None
+
+    pending = Future()
+
+    def worker():
+        try:
+            if time.monotonic() >= deadline:
+                pending.set_result((False, _LOGIN_TIMEOUT_MESSAGE, None))
+                return
+            with _limit_login_deadline(deadline), use_config_snapshot(config):
+                helper = URP_login(target_url, username, password, persist_cookies=False)
+                try:
+                    pending.set_result(helper.login())
+                finally:
+                    helper.x.close()
+        except Exception as exc:
+            if not pending.done():
+                pending.set_exception(exc)
+        finally:
+            _interactive_login_slots.release()
+            _release_login_route(lease)
+
+    try:
+        threading.Thread(target=worker, daemon=True, name='urp-interactive-login').start()
+    except Exception:
+        _interactive_login_slots.release()
+        _settle_login_route(lease, False, None)
+        logging.getLogger(__name__).warning('教务登录服务异常')
+        return False, '登录服务暂时出现异常，请稍后重试或联系管理员。', None
+
+    try:
+        success, message, cookies = pending.result(timeout=max(0, deadline - time.monotonic()))
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        _settle_login_route(lease, success, message, release=False)
         if success:
+            # 只有期限内的成功才会保存账号 Cookie，迟到的结果不能覆盖已有会话。
+            if persist_cookies:
+                save_user_cookies(username, target_url, cookies)
+                _remember_login_route(username, lease)
+            set_request_urp_url(target_url)
             invalidate_login_cache(username, target_url)
         return success, message, cookies
+    except TimeoutError:
+        _settle_login_route(lease, False, _LOGIN_TIMEOUT_MESSAGE, release=False)
+        return False, _LOGIN_TIMEOUT_MESSAGE, None
     except Exception:
+        _settle_login_route(lease, False, None, release=False)
         logging.getLogger(__name__).warning('教务登录服务异常')
         return False, '登录服务暂时出现异常，请稍后重试或联系管理员。', None
 
@@ -160,18 +293,27 @@ def check_login_status(username, password, cookies=None, url=None):
     """
     from urp import URP_login
 
-    target_url = normalize_urp_url(url or get_current_urp_url())
+    preferred = normalize_urp_url(url or get_current_urp_url())
+    candidates, tracked = urp_login_candidates(preferred)
+    if not candidates:
+        return False, {'message': _NO_LOGIN_ROUTE, 'retryable': True}
     temporary = current_temporary_session(username)
+    target_url = _session_urp_url(username, temporary, candidates, preferred)
+    set_request_urp_url(target_url)
     key = _status_key(username, target_url)
     if _has_fresh_login_cache(username, target_url, time.time()):
-        return True, {}
+        return True, _LoginDetails(url=target_url)
 
     with _hold_login_lock(key) as acquired:
         if not acquired:
             return False, {'retryable': True, 'message': '登录检查进行中，请稍后重试。'}
+        if len(candidates) > 1:
+            target_url = _session_urp_url(username, temporary, candidates, preferred)
+            set_request_urp_url(target_url)
+            key = _status_key(username, target_url)
         now = time.time()
         if _has_fresh_login_cache(username, target_url, now):
-            return True, {}
+            return True, _LoginDetails(url=target_url)
         failed = _login_failures.get(key)
         if failed and 0 <= now - failed[0] < LOGIN_FAILURE_TTL:
             return False, dict(failed[1])
@@ -180,7 +322,7 @@ def check_login_status(username, password, cookies=None, url=None):
         if urp.is_logined():
             _remember_login(key, time.time())
             _login_failures.pop(key, None)
-            return True, _LoginDetails(urp.x.cookies.get_dict())
+            return True, _LoginDetails(urp.x.cookies.get_dict(), url=target_url)
 
         uncertain = getattr(urp, 'login_check_uncertain', False) is True
         if uncertain and (temporary or _is_vpn_url(target_url)):
@@ -194,22 +336,32 @@ def check_login_status(username, password, cookies=None, url=None):
         if temporary:
             return False, {}
 
+        login_url, lease = _reserve_login_route(candidates, tracked, 'automatic')
+        if not login_url:
+            return _login_failure(key, _NO_LOGIN_ROUTE, retryable=True)
         invalidate_login_cache(username, target_url)
         # 普通地址的探测端点可能单独不可用；仍尝试正常登录流程。
         # 未确认失效时仅清理本次 Session，磁盘 Cookie 留到登录成功后原子替换。
         if not uncertain:
             delete_user_cookies(username, target_url)
-        _clear_non_vpn_session_cookies(urp)
         try:
+            if login_url == target_url:
+                _clear_non_vpn_session_cookies(urp)
+            else:
+                urp = URP_login(login_url, username, password, stored_password=True)
             success, message, new_cookies = urp.login()
         except Exception:
+            _settle_login_route(lease, False, None)
             logging.getLogger(__name__).warning('教务重新登录异常')
             return _login_failure(key, '登录服务暂时出现异常，请稍后重试或联系管理员。', retryable=True)
+        _settle_login_route(lease, success, message)
         if not success:
-            return _login_failure(key, message, retryable=uncertain)
+            return _login_failure(key, message, retryable=uncertain or isinstance(message, UpstreamUnavailableMessage))
 
-        _remember_login(key, time.time())
-        return True, _LoginDetails(new_cookies or urp.x.cookies.get_dict(), relogged=True)
+        _remember_login_route(username, lease)
+        set_request_urp_url(login_url)
+        _remember_login(_status_key(username, login_url), time.time())
+        return True, _LoginDetails(new_cookies or urp.x.cookies.get_dict(), relogged=True, url=login_url)
 
 
 def _get_freshman_year():
@@ -513,7 +665,7 @@ def get_urgent_event(username):
 
 
 def update_daily_exams(user):
-    """登录入口同步更新当日考试；账号/临时会话隔离，失败保留缓存。"""
+    """刷新当日考试缓存，维持账号和临时会话之间的数据隔离。"""
     username = user['username']
     marker = user_data_file(username, 'daily_exams.json')
     try:
@@ -567,12 +719,44 @@ def update_daily_exams(user):
                 ):
                     return
                 from urp import URP_query
+                url = getattr(details, 'url', None) or get_current_urp_url()
                 URP_query(url, username).exam_cx()
                 if not logged_in:
                     mark_login_verified(username, url)
                 save({'date': today, 'semester': semester})
     except Exception:
         logging.getLogger(__name__).warning('每日考试安排更新失败，保留已有缓存')
+
+
+def start_daily_exam_update(user):
+    """独立刷新考试缓存，避免把教务数据请求算进登录等待。"""
+    app = current_app._get_current_object()
+    temporary = current_temporary_session(user['username'])
+    if user.get('temporary') and not temporary:
+        return
+    key = ('daily-exams', user['username'], temporary and temporary['session_id'])
+    if not _try_start_auto_update(key):
+        return
+
+    def worker():
+        try:
+            with app.test_request_context():
+                if temporary:
+                    active = get_temporary_session(temporary['device_id'])
+                    if not active or active['session_id'] != temporary['session_id']:
+                        return
+                    g.temporary_session = active
+                update_daily_exams(user)
+        except Exception:
+            logging.getLogger(__name__).warning('每日考试安排后台更新失败')
+        finally:
+            _finish_auto_update(key)
+
+    try:
+        threading.Thread(target=worker, daemon=True, name='urp-daily-exams').start()
+    except Exception:
+        _finish_auto_update(key)
+        logging.getLogger(__name__).warning('每日考试安排更新任务启动失败')
 
 
 def is_auto_update_running(username):
@@ -664,11 +848,11 @@ def _perform_auto_update(username, password, url=None):
 
     try:
         from urp import URP_query
-        logged_in, _ = check_login_status(username, password, {}, url=target_url)
+        logged_in, details = check_login_status(username, password, {}, url=target_url)
         if not logged_in:
             return False, '自动更新失败：教务登录不可用'
 
-        query = URP_query(target_url, username)
+        query = URP_query(getattr(details, 'url', None) or target_url, username)
         query.schedule_cx()
         query.exam_cx()
 

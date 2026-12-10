@@ -40,6 +40,12 @@ Thumbs.db
 !/tests/test_schedule_navigation.js
 !/tests/test_schedule_update_fallback.py
 !/tests/test_temporary_login.py
+!/tests/test_offline_login.py
+!/tests/test_daily_exam_update.py
+!/tests/test_urp_routing.py
+!/tests/test_urp_routing_store.py
+!/tests/test_vpn_routing.py
+!/tests/browser_admin_urp_routing.cjs
 !/tests/test_chat_database.py
 !/tests/test_member_service.py
 !/tests/test_urp_query_performance.py

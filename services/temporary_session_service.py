@@ -41,12 +41,12 @@ def _forget_runtime_state(device_id, username):
         _logger.exception('清理临时登录的进程内状态失败')
 
 
-def save_temporary_session(device_id, username, cookies, url=None):
+def save_temporary_session(device_id, username, cookies, url=None, *, verify_password=None):
     """只保存会话标识、学号、到期时间和教务 Cookie。"""
     from services.config_service import get_current_urp_url, normalize_urp_url, urp_url_fingerprint
     from urp.session_store import _filter_user_cookies, save_user_cookies
 
-    from services.user_service import invalidate_request_identity
+    from services.user_service import invalidate_request_identity, require_saved_account_password
     invalidate_request_identity()
     target_url = normalize_urp_url(url or get_current_urp_url())
     origin = urp_url_fingerprint(target_url)
@@ -54,19 +54,22 @@ def save_temporary_session(device_id, username, cookies, url=None):
     directory = _session_directory(session_id)
     os.makedirs(directory, mode=0o700, exist_ok=False)
     try:
-        filtered_cookies = _filter_user_cookies(cookies)
-        cookie_fd = os.open(os.path.join(directory, 'cookie.json'), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(cookie_fd, 'w', encoding='utf-8') as stream:
-            json.dump({'url_fingerprint': origin, 'cookies': filtered_cookies},
-                      stream, ensure_ascii=False)
-        save_user_cookies(
-            username,
-            target_url,
-            filtered_cookies,
-            cookie_path=os.path.join(directory, 'cookies', f'{origin}.json'),
-        )
+        if verify_password is None:
+            filtered_cookies = _filter_user_cookies(cookies)
+            cookie_fd = os.open(os.path.join(directory, 'cookie.json'), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(cookie_fd, 'w', encoding='utf-8') as stream:
+                json.dump({'url_fingerprint': origin, 'cookies': filtered_cookies},
+                          stream, ensure_ascii=False)
+            save_user_cookies(
+                username,
+                target_url,
+                filtered_cookies,
+                cookie_path=os.path.join(directory, 'cookies', f'{origin}.json'),
+            )
         expires_at = int(time.time()) + TEMPORARY_SESSION_SECONDS
         with get_db() as conn:
+            if verify_password is not None:
+                require_saved_account_password(conn, username, verify_password)
             old = conn.execute(
                 'SELECT session_id, username FROM temporary_sessions WHERE device_id = ?',
                 (device_id,),

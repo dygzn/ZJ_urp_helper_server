@@ -8,6 +8,7 @@ import threading
 import tempfile
 import time
 from html.parser import HTMLParser
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 from urllib.parse import urljoin, urlparse
@@ -15,17 +16,21 @@ from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 from services.credential_service import CredentialCipher
-from services.config_service import normalize_urp_url
+from services.config_service import get_config, get_urp_routing, normalize_urp_url, urp_url_fingerprint
 from urp.session_store import load_user_cookies, save_user_cookies
 import urllib3
+from urllib3.util import parse_url
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 VPN_HOST = '223.112.21.198'
 VPN_PORT = 6443
 VPN_BASE_URL = f'https://{VPN_HOST}:{VPN_PORT}'
-VPN_LOGIN_PAGE = f'{VPN_BASE_URL}/vpn/theme/auth_home.html'
-VPN_PORTAL_PAGE = f'{VPN_BASE_URL}/vpn/theme/portal_home.html'
-VPN_AUTH_URL = f'{VPN_BASE_URL}/vpn/user/auth/password'
+_VPN_LOGIN_PATH = '/vpn/theme/auth_home.html'
+_VPN_PORTAL_PATH = '/vpn/theme/portal_home.html'
+_VPN_AUTH_PATH = '/vpn/user/auth/password'
+VPN_LOGIN_PAGE = VPN_BASE_URL + _VPN_LOGIN_PATH
+VPN_PORTAL_PAGE = VPN_BASE_URL + _VPN_PORTAL_PATH
+VPN_AUTH_URL = VPN_BASE_URL + _VPN_AUTH_PATH
 VPN_COOKIE_FILE = os.path.join('data', 'vpn_cookie.json')
 VPN_KEEPALIVE_URL = f'{VPN_BASE_URL}/7b68f983/'
 VPN_KEEPALIVE_INTERVAL = 300
@@ -47,15 +52,25 @@ _VPN_FAILURES = {}
 _LOGIN_DEADLINE = ContextVar('urp_login_deadline', default=None)
 
 
+class _LoginBudgetExhausted(requests.Timeout):
+    pass
+
+
+@contextmanager
+def _limit_login_deadline(deadline):
+    existing = _LOGIN_DEADLINE.get()
+    token = _LOGIN_DEADLINE.set(deadline if existing is None else min(existing, deadline))
+    try:
+        yield
+    finally:
+        _LOGIN_DEADLINE.reset(token)
+
+
 def _with_login_budget(function):
     @wraps(function)
     def wrapped(*args, **kwargs):
-        existing = _LOGIN_DEADLINE.get()
-        token = _LOGIN_DEADLINE.set(existing if existing is not None else time.monotonic() + 45)
-        try:
+        with _limit_login_deadline(time.monotonic() + 45):
             return function(*args, **kwargs)
-        finally:
-            _LOGIN_DEADLINE.reset(token)
     return wrapped
 
 
@@ -65,7 +80,7 @@ def _request_timeout(maximum):
         return maximum
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise requests.Timeout('login time budget exhausted')
+        raise _LoginBudgetExhausted('login time budget exhausted')
     return min(maximum, remaining)
 
 
@@ -79,6 +94,19 @@ class VPNUnavailableError(RuntimeError):
 
 class LoginPageUnavailableError(RuntimeError):
     """教务登录页不可用；异常消息只包含面向用户的提示。"""
+
+
+class UpstreamUnavailableMessage(str):
+    """标记可回退的上游故障，保持现有登录结果的三元组接口。"""
+
+    def __new__(cls, message, reason='unavailable'):
+        result = super().__new__(cls, message)
+        result.reason = reason
+        return result
+
+
+class _UpstreamUnavailableError(RuntimeError):
+    pass
 
 
 class CaptchaUnavailableError(RuntimeError):
@@ -96,6 +124,11 @@ _LOGIN_FAILURE_MESSAGES = {
     'unknown': '教务登录失败，请稍后重试，或先到学校教务系统确认账号能否登录。',
 }
 _logger = logging.getLogger(__name__)
+
+
+def _check_upstream_availability(response):
+    if response.status_code in (502, 503, 504):
+        raise _UpstreamUnavailableError(_LOGIN_FAILURE_MESSAGES['unavailable'])
 
 
 def _login_failure_reason(response):
@@ -205,9 +238,57 @@ class LoginFormParser(HTMLParser):
         return ''.join(self.title_parts).strip()
 
 
+def _http_origin(url):
+    try:
+        parsed = parse_url(url)
+    except ValueError:
+        return None
+    if parsed.scheme not in ('http', 'https') or not parsed.host or parsed.auth is not None:
+        return None
+    default_port = 443 if parsed.scheme == 'https' else 80
+    port = '' if parsed.port in (None, default_port) else f':{parsed.port}'
+    return f'{parsed.scheme}://{parsed.host}{port}'
+
+
+def _vpn_origin_for_url(url, config=None):
+    origin = _http_origin(url)
+    if not origin or not origin.startswith('https://'):
+        return None
+    config = get_config() if config is None else config
+    vpn_url = get_urp_routing(config)['vpn_url']
+    if normalize_urp_url(url) == vpn_url:
+        return origin
+    if 'urp_routing' not in config and origin == VPN_BASE_URL:
+        return origin
+    return None
+
+
 def _is_vpn_url(url):
-    parsed = urlparse(url)
-    return parsed.hostname == VPN_HOST and parsed.port == VPN_PORT
+    return _vpn_origin_for_url(url) is not None
+
+
+def _reject_cross_origin_redirect(response, **_):
+    # Requests 在跟随跳转前调用响应钩子，因此 307/308 也无法重放密码。
+    if not response.is_redirect:
+        return
+    try:
+        # 与 Requests 解析 Location 的规则一致。
+        location = response.headers['Location'].encode('latin-1').decode('utf-8')
+        target_origin = _http_origin(urljoin(response.url, location))
+    except ValueError:
+        target_origin = None
+    if target_origin is None or target_origin != _http_origin(response.url):
+        if response.raw is not None:
+            response.close()
+        raise VPNUnavailableError('VPN 网关返回了跨站跳转。')
+
+
+def _request_with_origin_guard(send, origin, url, *args, **kwargs):
+    if origin is not None:
+        if _http_origin(url) != origin:
+            raise VPNUnavailableError('VPN 请求地址与网关不一致。')
+        kwargs['hooks'] = {'response': _reject_cross_origin_redirect}
+    return send(*args, url, **kwargs)
 
 
 def _normalize_captcha(value):
@@ -256,22 +337,31 @@ def _extract_shared_cookies(payload):
     return _filter_shared_vpn_cookies(payload)
 
 
-def load_shared_vpn_cookies():
-    if not os.path.exists(VPN_COOKIE_FILE):
-        return {}
+def _vpn_cookie_file(origin):
+    if origin == VPN_BASE_URL:
+        return VPN_COOKIE_FILE
+    basename, extension = os.path.splitext(VPN_COOKIE_FILE)
+    return f'{basename}-{urp_url_fingerprint(origin)}{extension}'
+
+
+def load_shared_vpn_cookies(origin=VPN_BASE_URL):
     try:
-        with open(VPN_COOKIE_FILE, 'r', encoding='utf-8') as f:
-            return _extract_shared_cookies(json.load(f))
-    except Exception:
+        with open(_vpn_cookie_file(origin), 'r', encoding='utf-8') as f:
+            payload = json.load(f)
+    except (OSError, ValueError):
         return {}
+    if not isinstance(payload, dict) or payload.get('origin', VPN_BASE_URL) != origin:
+        return {}
+    return _extract_shared_cookies(payload)
 
 
-def save_shared_vpn_cookies(cookies):
-    directory = os.path.dirname(VPN_COOKIE_FILE) or '.'
+def save_shared_vpn_cookies(cookies, origin=VPN_BASE_URL):
+    cookie_file = _vpn_cookie_file(origin)
+    directory = os.path.dirname(cookie_file) or '.'
     os.makedirs(directory, exist_ok=True)
     shared_cookies = _filter_shared_vpn_cookies(cookies)
     descriptor, temporary_path = tempfile.mkstemp(
-        prefix=f'.{os.path.basename(VPN_COOKIE_FILE)}.',
+        prefix=f'.{os.path.basename(cookie_file)}.',
         suffix='.tmp',
         dir=directory,
         text=True,
@@ -281,14 +371,14 @@ def save_shared_vpn_cookies(cookies):
         descriptor = None
         with stream:
             json.dump(
-                {'cookies': shared_cookies, 'updated_at': time.time()},
+                {'origin': origin, 'cookies': shared_cookies, 'updated_at': time.time()},
                 stream,
                 ensure_ascii=False,
                 indent=4,
             )
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary_path, VPN_COOKIE_FILE)
+        os.replace(temporary_path, cookie_file)
     except Exception:
         if descriptor is not None:
             os.close(descriptor)
@@ -299,13 +389,35 @@ def save_shared_vpn_cookies(cookies):
         raise
 
 
-def clear_shared_vpn_cookies():
-    _VPN_HEALTH.clear()
+def clear_shared_vpn_cookies(origin=VPN_BASE_URL):
+    cookie_file = _vpn_cookie_file(origin)
+    absolute_path = os.path.abspath(cookie_file)
+    for key in list(_VPN_HEALTH):
+        if key[0][0] == absolute_path:
+            _VPN_HEALTH.pop(key, None)
     try:
-        if os.path.exists(VPN_COOKIE_FILE):
-            os.remove(VPN_COOKIE_FILE)
-    except Exception:
+        os.remove(cookie_file)
+    except OSError:
         pass
+
+
+def _set_vpn_cookie(session, origin, name, value):
+    host = urlparse(origin).hostname
+    domain = f'[{host}]' if ':' in host else host
+    # http.cookiejar 使用 .local 作为单段主机名的有效域。
+    if '.' not in domain:
+        domain += '.local'
+    session.cookies.set(name, value, domain=domain, path='/', secure=True)
+
+
+def _apply_shared_vpn_cookies(session, cookies, origin):
+    if not cookies:
+        return
+    for cookie in list(session.cookies):
+        if cookie.name.upper().startswith(VPN_COOKIE_PREFIX):
+            session.cookies.clear(cookie.domain, cookie.path, cookie.name)
+    for name, value in _filter_shared_vpn_cookies(cookies).items():
+        _set_vpn_cookie(session, origin, name, value)
 
 
 def _looks_like_vpn_auth_page(resp):
@@ -374,20 +486,6 @@ def is_vpn_failure_response(resp):
     return _looks_like_vpn_auth_page(resp) or _looks_like_vpn_error_page(resp)
 
 
-def _html_hint(resp):
-    url = str(getattr(resp, 'url', '') or '')
-    content_type = resp.headers.get('Content-Type', '') if hasattr(resp, 'headers') else ''
-    text = getattr(resp, 'text', '') or ''
-    snippet = ' '.join(text.split())[:180]
-    if _looks_like_vpn_auth_page(resp):
-        page_type = 'VPN_AUTH_PAGE'
-    elif 'loginAction.do' in url or 'validateCodeAction.do' in text:
-        page_type = 'URP_LOGIN_PAGE'
-    else:
-        page_type = 'HTML_PAGE'
-    return f'{page_type}; URL={url}; Content-Type={content_type}; Body={snippet}'
-
-
 def _looks_like_image(resp):
     content_type = (resp.headers.get('Content-Type') or '').lower()
     content = resp.content or b''
@@ -415,10 +513,13 @@ def _ocr_dependency_diagnostics():
             results.append(f'{package_name}=FAIL({type(exc).__name__}: {exc})')
     return '; '.join(results)
 def vpn_session_alive(session, url=VPN_KEEPALIVE_URL):
+    origin = _vpn_origin_for_url(url)
+    if origin is None:
+        return False
     try:
-        resp = session.get(
-            url,
-            headers={'Referer': VPN_PORTAL_PAGE},
+        resp = _request_with_origin_guard(
+            session.get, origin, url,
+            headers={'Referer': origin + _VPN_PORTAL_PATH},
             verify=False,
             timeout=_request_timeout(8),
         )
@@ -430,17 +531,24 @@ def vpn_session_alive(session, url=VPN_KEEPALIVE_URL):
 
 
 def _vpn_keepalive_once():
+    config = get_config()
+    routing = get_urp_routing(config)
+    if 'urp_routing' in config and routing['mode'] != 'vpn':
+        return
+    url = routing['vpn_url'] or VPN_KEEPALIVE_URL
+    origin = _vpn_origin_for_url(url, config)
+    if origin is None:
+        return
     with _VPN_LOCK:
-        cookies = load_shared_vpn_cookies()
+        cookies = load_shared_vpn_cookies(origin)
         if not cookies:
             return
-        session = requests.session()
-        session.verify = False
-        session.cookies.update(cookies)
-        if vpn_session_alive(session):
-            save_shared_vpn_cookies(session.cookies.get_dict())
-        else:
-            clear_shared_vpn_cookies()
+        with requests.session() as session:
+            _apply_shared_vpn_cookies(session, cookies, origin)
+            if vpn_session_alive(session, url):
+                save_shared_vpn_cookies(session.cookies.get_dict(), origin)
+            else:
+                clear_shared_vpn_cookies(origin)
 
 
 def _vpn_keepalive_loop():
@@ -484,7 +592,10 @@ def recover_vpn_session(session, url=VPN_KEEPALIVE_URL, *, force=False):
     HTTP Session 始终属于调用方，仅 VSG_ Cookie 在账号之间共享。
     """
     global _VPN_RECOVERY_GENERATION, _VPN_LAST_RECOVERY_FAILURE
-    channel = (os.path.abspath(VPN_COOKIE_FILE), normalize_urp_url(url))
+    origin = _vpn_origin_for_url(url)
+    if origin is None:
+        raise VPNUnavailableError('VPN 请求地址与网关不一致。')
+    channel = (os.path.abspath(_vpn_cookie_file(origin)), normalize_urp_url(url))
     observed_generation = _VPN_RECOVERY_GENERATION
     failed_version = _vpn_cookie_version(session.cookies.get_dict()) if force else None
 
@@ -494,15 +605,16 @@ def recover_vpn_session(session, url=VPN_KEEPALIVE_URL, *, force=False):
         # 若另一请求已经恢复到新版本，旧请求不再重复认证。
         stale_failure = force and failed_version == version and observed_generation == _VPN_RECOVERY_GENERATION
         if current and not stale_failure and _VPN_HEALTH.get(key, 0) > time.monotonic():
-            session.cookies.update(current)
+            _apply_shared_vpn_cookies(session, current, origin)
             return True
         return False
 
-    current = load_shared_vpn_cookies()
+    current = load_shared_vpn_cookies(origin)
     if reuse(current):
         return current
     with _VPN_LOCK:
-        current = load_shared_vpn_cookies()
+        _request_timeout(1)
+        current = load_shared_vpn_cookies(origin)
         if reuse(current):
             return current
         version = _vpn_cookie_version(current)
@@ -510,7 +622,7 @@ def recover_vpn_session(session, url=VPN_KEEPALIVE_URL, *, force=False):
         if failure and time.monotonic() < failure[0] and version in failure[1]:
             raise VPNUnavailableError(failure[2])
         if current:
-            session.cookies.update(current)
+            _apply_shared_vpn_cookies(session, current, origin)
             must_recover = force and failed_version == version and observed_generation == _VPN_RECOVERY_GENERATION
             if not must_recover and vpn_session_alive(session, url):
                 _VPN_LAST_RECOVERY_FAILURE = None
@@ -518,18 +630,19 @@ def recover_vpn_session(session, url=VPN_KEEPALIVE_URL, *, force=False):
                 _remember_vpn_health((channel, version))
                 return current
 
-        clear_shared_vpn_cookies()
+        clear_shared_vpn_cookies(origin)
         helper = URP_login(url, '', '')
         try:
-            success, message = helper._vpn_password_auth()
+            with helper.x:
+                success, message = helper._vpn_password_auth()
             if not success:
                 raise VPNUnavailableError(_vpn_unavailable_message(message))
-            fresh = load_shared_vpn_cookies()
+            fresh = load_shared_vpn_cookies(origin)
             if not fresh:
                 raise VPNUnavailableError(_vpn_unavailable_message('VPN 认证未返回有效会话'))
-            session.cookies.update(fresh)
+            _apply_shared_vpn_cookies(session, fresh, origin)
             if not vpn_session_alive(session, url):
-                clear_shared_vpn_cookies()
+                clear_shared_vpn_cookies(origin)
                 raise VPNUnavailableError(_vpn_unavailable_message('VPN 重连后仍无法访问教务系统'))
         except Exception as exc:
             error = exc if isinstance(exc, VPNUnavailableError) else VPNUnavailableError(_vpn_unavailable_message(str(exc)))
@@ -550,6 +663,7 @@ def recover_vpn_session(session, url=VPN_KEEPALIVE_URL, *, force=False):
 class URP_login:
     def __init__(self, url, account, password, cookie_path=None, persist_cookies=True, stored_password=False):
         self.url = normalize_urp_url(url).rstrip('/')
+        self._vpn_origin = _vpn_origin_for_url(self.url)
         self.account = account
         self._password = password
         self._stored_password = stored_password
@@ -578,21 +692,26 @@ class URP_login:
         if not self.persist_cookies:
             return
         return save_user_cookies(self.account, self.url, self.x.cookies.get_dict(), cookie_path=self.cookie_path)
-    def _requires_vpn_auth(self):
-        return _is_vpn_url(self.url)
 
-    def _load_shared_vpn_cookies(self):
-        cookies = load_shared_vpn_cookies()
-        if cookies:
-            self.x.cookies.update(cookies)
-        return cookies
+    def _requires_vpn_auth(self):
+        return self._vpn_origin is not None
+
+    def _request(self, send, url, **kwargs):
+        return _request_with_origin_guard(send, self._vpn_origin, url, **kwargs)
 
     def _set_vpn_bootstrap_cookies(self):
-        self.x.cookies.set('VSG_VERIFYCODE_CONF', '0-0', domain=VPN_HOST, path='/')
-        self.x.cookies.set('VSG_CLIENT_RUNNING', 'false', domain=VPN_HOST, path='/')
-        self.x.cookies.set('VSG_LANGUAGE', 'zh_CN', domain=VPN_HOST, path='/')
+        for name, value in (
+            ('VSG_VERIFYCODE_CONF', '0-0'),
+            ('VSG_CLIENT_RUNNING', 'false'),
+            ('VSG_LANGUAGE', 'zh_CN'),
+        ):
+            _set_vpn_cookie(self.x, self._vpn_origin, name, value)
 
     def _vpn_password_auth(self):
+        origin = self._vpn_origin
+        if origin is None:
+            return False, '未配置有效的 VPN 网关。'
+        login_page = origin + _VPN_LOGIN_PATH
         vpn_username, vpn_password, auth_body = _load_vpn_credentials(self.account, self.password)
         if not auth_body:
             if not vpn_username or not vpn_password:
@@ -601,24 +720,24 @@ class URP_login:
             password = base64.b64encode(vpn_password.encode('utf-8')).decode('ascii')
             auth_body = f'username={username}&password={password}&encode=1&rmbpwd_browser=0'
         self._set_vpn_bootstrap_cookies()
-        self.x.get(VPN_LOGIN_PAGE, timeout=_request_timeout(20))
-        resp = self.x.post(
-            VPN_AUTH_URL,
+        self._request(self.x.get, login_page, timeout=_request_timeout(20))
+        resp = self._request(
+            self.x.post, origin + _VPN_AUTH_PATH,
             headers={
                 'Accept': 'application/xml, text/xml, */*; q=0.01',
                 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
                 'X-Requested-With': 'XMLHttpRequest',
-                'Origin': VPN_BASE_URL,
-                'Referer': VPN_LOGIN_PAGE,
+                'Origin': origin,
+                'Referer': login_page,
             },
             data=auth_body,
             timeout=_request_timeout(20),
         )
         resp.encoding = 'utf-8'
         if resp.status_code != 200 or '0x00000000' not in resp.text:
-            return False, f'VPN auth failed; status={resp.status_code}; {_html_hint(resp)}'
-        self.x.get(VPN_PORTAL_PAGE, timeout=_request_timeout(20))
-        save_shared_vpn_cookies(self.x.cookies.get_dict())
+            return False, f'VPN auth failed; status={resp.status_code}'
+        self._request(self.x.get, origin + _VPN_PORTAL_PATH, timeout=_request_timeout(20))
+        save_shared_vpn_cookies(self.x.cookies.get_dict(), origin)
         start_vpn_keepalive()
         return True, 'VPN auth success'
 
@@ -636,12 +755,15 @@ class URP_login:
             return False, self._vpn_recovery_failure
 
     def _get_login_page(self):
-        headers = {'Referer': VPN_PORTAL_PAGE} if self._requires_vpn_auth() else {}
+        headers = {'Referer': self._vpn_origin + _VPN_PORTAL_PATH} if self._vpn_origin else {}
         for _ in range(2):
-            resp = self.x.get(self._url(), headers=headers, timeout=_request_timeout(20))
+            resp = self._request(self.x.get, self._url(), headers=headers, timeout=_request_timeout(20))
+            _check_upstream_availability(resp)
             resp.encoding = 'gbk'
             reason = _login_failure_reason(resp)
-            if reason in ('maintenance', 'unavailable'):
+            if reason == 'maintenance':
+                raise _UpstreamUnavailableError(_LOGIN_FAILURE_MESSAGES[reason])
+            if reason == 'unavailable':
                 raise LoginPageUnavailableError(_LOGIN_FAILURE_MESSAGES[reason])
             if is_vpn_failure_response(resp):
                 raise VPNUnavailableError(_LOGIN_FAILURE_MESSAGES['vpn'])
@@ -652,12 +774,13 @@ class URP_login:
         raise LoginPageUnavailableError('暂时无法打开学校教务登录页，请稍后重试。')
 
     def _read_captcha(self, ocr, allow_vpn_retry=True):
-        resp = self.x.get(
-            self._url('validateCodeAction.do'),
+        resp = self._request(
+            self.x.get, self._url('validateCodeAction.do'),
             params={'random': str(random.random())},
             headers={'Referer': self._url()},
             timeout=_request_timeout(20),
         )
+        _check_upstream_availability(resp)
         if not _looks_like_image(resp):
             if self._requires_vpn_auth() and allow_vpn_retry:
                 recover_vpn_session(self.x, self._url(), force=True)
@@ -673,11 +796,11 @@ class URP_login:
             'mm': self.password,
             'v_yzm': captcha_text,
         })
-        resp = self.x.post(
-            login_url,
+        resp = self._request(
+            self.x.post, login_url,
             data=data,
             headers={
-                'Origin': VPN_BASE_URL if self._requires_vpn_auth() else self.url,
+                'Origin': self._vpn_origin or self.url,
                 'Referer': form_url,
                 'Content-Type': 'application/x-www-form-urlencoded',
             },
@@ -694,7 +817,7 @@ class URP_login:
             success, _ = self._ensure_vpn_session()
             if not success:
                 _logger.warning('教务登录失败: stage=vpn')
-                return False, _LOGIN_FAILURE_MESSAGES['vpn'], None
+                return False, UpstreamUnavailableMessage(_LOGIN_FAILURE_MESSAGES['vpn']), None
 
             stage = 'ocr'
             import ddddocr
@@ -710,13 +833,16 @@ class URP_login:
                     continue
                 stage = 'submit'
                 last_response = self._submit_login(form_url, parser, captcha_text)
+                _check_upstream_availability(last_response)
                 if _looks_logged_in(last_response):
                     stage = 'save_cookies'
                     self._save_cookies()
                     if self._requires_vpn_auth():
-                        save_shared_vpn_cookies(self.x.cookies.get_dict())
+                        save_shared_vpn_cookies(self.x.cookies.get_dict(), self._vpn_origin)
                     return True, '登录成功', self.x.cookies.get_dict()
                 reason = _login_failure_reason(last_response)
+                if reason == 'maintenance':
+                    raise _UpstreamUnavailableError(_LOGIN_FAILURE_MESSAGES[reason])
                 if reason and reason != 'captcha':
                     _logger.warning('教务登录失败: reason=%s HTTP=%s', reason, last_response.status_code)
                     return False, _LOGIN_FAILURE_MESSAGES[reason], None
@@ -729,12 +855,18 @@ class URP_login:
                 _logger.warning('教务登录失败: reason=%s HTTP=%s', reason, last_response.status_code)
                 return False, _LOGIN_FAILURE_MESSAGES[reason], None
             return False, '登录验证码自动识别未成功，请重试。', None
-        except requests.Timeout:
+        except _LoginBudgetExhausted:
             message = '学校教务系统响应超时，请稍后重试。'
+        except requests.Timeout:
+            message = UpstreamUnavailableMessage('学校教务系统响应超时，请稍后重试。', reason='timeout')
+        except requests.ConnectionError:
+            message = UpstreamUnavailableMessage('暂时无法连接学校教务系统，请稍后重试。')
         except requests.RequestException:
             message = '暂时无法连接学校教务系统，请稍后重试。'
         except VPNUnavailableError:
-            message = _LOGIN_FAILURE_MESSAGES['vpn']
+            message = UpstreamUnavailableMessage(_LOGIN_FAILURE_MESSAGES['vpn'])
+        except _UpstreamUnavailableError as exc:
+            message = UpstreamUnavailableMessage(str(exc))
         except (LoginPageUnavailableError, CaptchaUnavailableError) as exc:
             message = str(exc)
         except Exception:
@@ -761,18 +893,18 @@ class URP_login:
                 return False
 
         try:
-            response = self.x.get(self._url('menu/top.jsp'), timeout=_request_timeout(5), verify=False)
+            response = self._request(self.x.get, self._url('menu/top.jsp'), timeout=_request_timeout(5), verify=False)
             # VPN 的短期健康缓存可能刚好过期，真实响应已失效时必须强制恢复。
             if self._requires_vpn_auth() and is_vpn_failure_response(response):
                 fresh = recover_vpn_session(self.x, self._url(), force=True)
-                self.x.cookies.update(fresh)
-                response = self.x.get(self._url('menu/top.jsp'), timeout=_request_timeout(5), verify=False)
+                _apply_shared_vpn_cookies(self.x, fresh, self._vpn_origin)
+                response = self._request(self.x.get, self._url('menu/top.jsp'), timeout=_request_timeout(5), verify=False)
 
             result = self._classify_login_probe(response)
             if result is None:
                 # top.jsp 在会话过期时可能抛出 JSP 错误或只返回提示页。
                 # 通过首页确认登录表单，不能把这种状态永久归为网络不可用。
-                response = self.x.get(self._url(), timeout=_request_timeout(5), verify=False)
+                response = self._request(self.x.get, self._url(), timeout=_request_timeout(5), verify=False)
                 result = self._classify_login_probe(response, allow_home_frameset=True)
         except VPNUnavailableError:
             self.login_check_uncertain = True

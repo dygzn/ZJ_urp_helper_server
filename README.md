@@ -93,11 +93,16 @@ set +a
 
 ```json
 {
-  "urp_url": "https://urp.example.edu.cn/",
-  "urp_urls": [
-    "https://urp.example.edu.cn/"
-  ],
-  "current_url_index": 0,
+  "urp_routing": {
+    "mode": "direct",
+    "direct_urls": [
+      {"url": "http://192.168.16.207:9001/", "enabled": true},
+      {"url": "http://192.168.16.207:9002/", "enabled": true},
+      {"url": "http://192.168.16.207:9003/", "enabled": true},
+      {"url": "http://192.168.16.207:9004/", "enabled": true}
+    ],
+    "vpn_url": "https://223.112.21.198:6443/7b68f983/"
+  },
   "server_url": "https://urp-helper.example.com",
   "semester_start": "2026-09-01",
   "grades_require_member": false,
@@ -112,7 +117,9 @@ set +a
 - 将教务域名替换为学校实际地址，保留真实的应用路径；不要填写账号登录后的功能页面地址。
 - 将 `server_url` 改为本服务的公网 HTTPS 根地址，支付通知与返回地址会使用它。
 - `semester_start` 是示例日期，请按目标学校校历修改。
-- `urp_urls` 可配置多个有效入口，`current_url_index` 从 `0` 开始；也可在管理员后台维护和切换。
+- 在后台「系统配置 → 教务登录线路」维护多个直连地址，单独保存 HTTPS VPN 入口。`mode` 为 `direct` 时只在启用的直连线路之间分配，为 `vpn` 时只使用 VPN。旧的 `urp_urls` 和 `current_url_index` 仍可读取，后台保存线路后使用 `urp_routing`。
+- 新登录按当前并发数和近一分钟的尝试量选择线路。登录成功后，实时教务操作继续沿用对应来源的 Cookie。主动登录共用 3 秒期限，超时后可使用已保存的账号密码登录助手。
+- 同一台服务器的 worker 默认共享 `data/urp_routing.db`。可通过 `URP_ROUTING_DB_PATH` 指定同机共享的 SQLite 文件。线路使用记录滚动保留两天，统计不保存学号、密码或 Cookie。多台独立服务器上的统计和分配各自计算。
 - 上例关闭成绩会员限制并隐藏会员入口，仍需满足生产启动的环境变量要求。
 
 ### 适配其他学校的 URP
