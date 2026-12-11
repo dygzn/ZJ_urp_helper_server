@@ -24,3 +24,9 @@ class UrpAccessLogger(Logger):
 
 
 logger_class = UrpAccessLogger
+
+
+
+def post_worker_init(worker):
+    from services.urp_route_probe import start_route_probes
+    start_route_probes()

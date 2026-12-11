@@ -749,11 +749,11 @@ background: var(--ui-accent);
     color: var(--ui-muted);
 }
 
-:where(body.urp-admin) .urp-routing-table [data-route-status="ready"] {
+:where(body.urp-admin) .urp-routing-table [data-route-status="verified"] {
     color: var(--ui-success);
 }
 
-:where(body.urp-admin) .urp-routing-table :is([data-route-status="cooldown"], [data-route-status="probing"]) {
+:where(body.urp-admin) .urp-routing-table :is([data-route-status="cooldown"], [data-route-status="probing"], [data-route-status="quarantined"]) {
     color: var(--ui-warning);
 }
 

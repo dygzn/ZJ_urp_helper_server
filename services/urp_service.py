@@ -194,6 +194,13 @@ def _release_login_route(lease):
             logging.getLogger(__name__).warning('无法释放教务线路占用，等待自动过期')
 
 
+def mark_urp_query_route_unavailable(url, started_at):
+    try:
+        urp_routing_store.mark_route_unavailable(normalize_urp_url(url), started_at)
+    except (OSError, sqlite3.Error):
+        logging.getLogger(__name__).warning('无法记录教务数据查询的线路故障')
+
+
 def _remember_login_route(username, lease):
     if lease is not None:
         try:
@@ -245,7 +252,7 @@ def _try_interactive_login(username, password, candidates, tracked, source, dead
                 with _limit_login_deadline(deadline), use_config_snapshot(config):
                     helper = URP_login(target_url, username, password, persist_cookies=False)
                     try:
-                        result = helper.login()
+                        result = helper.login(verify_data=True) if lease else helper.login()
                     finally:
                         helper.x.close()
         except Exception as exc:
@@ -394,7 +401,7 @@ def check_login_status(username, password, cookies=None, url=None):
                 _clear_non_vpn_session_cookies(urp)
             else:
                 urp = URP_login(login_url, username, password, stored_password=True)
-            success, message, new_cookies = urp.login()
+            success, message, new_cookies = urp.login(verify_data=True) if lease else urp.login()
         except Exception:
             _settle_login_route(lease, False, None)
             logging.getLogger(__name__).warning('教务重新登录异常')

@@ -43,7 +43,98 @@ class RoutingStoreTests(unittest.TestCase):
         return routing.reserve_login(urls, source='web', now=now)
 
     def metrics(self, now=NOW):
-        return {row['url']: row for row in routing.get_login_metrics(self.settings, now=now)}
+        return {row['url']: row for row in routing.get_login_metrics(self.settings, now=now, require_verified=False)}
+
+    def test_legacy_login_only_verification_requires_new_data_check(self):
+        url = URLS[0]
+        routing.get_login_metrics(self.settings, now=NOW, require_verified=True)
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute('INSERT INTO route_verification VALUES (?, ?, ?)', (url, 'verified', NOW))
+        self.assertEqual(routing.get_login_metrics(self.settings, now=NOW, require_verified=True)[0]['status'], 'unverified')
+        self.assertIsNone(routing.reserve_login([url], source='web', now=NOW, require_verified=True))
+
+    def test_verified_mode_excludes_unverified_and_failed_lines_until_successful_probe(self):
+        url = URLS[0]
+        self.assertIsNone(routing.reserve_login([url], source='web', now=NOW, require_verified=True))
+        self.assertEqual(routing.get_login_metrics(self.settings, now=NOW, require_verified=True)[0]['status'], 'unverified')
+        probe = routing.claim_route_probe(url, now=NOW)
+        self.assertIsNone(routing.claim_route_probe(URLS[1], now=NOW + 1))
+        self.assertIsNone(routing.reserve_login([url], source='web', now=NOW + 1, require_verified=True))
+        routing.finish_route_probe(probe, success=True)
+        lease = routing.reserve_login([url], source='web', now=NOW + 2, require_verified=True)
+        self.assertIsNotNone(lease)
+        routing.settle_login(lease, 'unavailable', now=NOW + 3, require_verified=True)
+        self.assertEqual(routing.get_login_metrics(self.settings, now=NOW + 40, require_verified=True)[0]['status'], 'quarantined')
+        self.assertIsNone(routing.reserve_login([url], source='web', now=NOW + 40, require_verified=True))
+        self.assertTrue(routing.all_routes_in_cooldown([url], now=NOW + 40, require_verified=True))
+        self.assertFalse(routing.all_routes_in_cooldown(URLS, now=NOW + 40, require_verified=True))
+        failed = routing.claim_route_probe(url, now=NOW + 61)
+        routing.finish_route_probe(failed, success=False)
+        self.assertIsNone(routing.reserve_login([url], source='web', now=NOW + 62, require_verified=True))
+        recovered = routing.claim_route_probe(url, now=NOW + 122)
+        routing.finish_route_probe(recovered, success=True)
+        self.assertIsNotNone(routing.reserve_login([url], source='web', now=NOW + 123, require_verified=True))
+
+    def test_direct_health_is_default_and_normal_success_can_verify(self):
+        with patch('services.config_service.get_urp_routing', return_value=self.settings), \
+                patch.dict(os.environ, {'URP_PROBE_USERNAME': '', 'URP_PROBE_PASSWORD': ''}):
+            lease = self.reserve()
+            self.assertIsNotNone(lease)
+            routing.settle_login(lease, 'success', now=NOW + 1)
+            self.assertEqual(routing.get_login_metrics(self.settings, now=NOW + 1)[0]['status'], 'verified')
+            failed = self.reserve(now=NOW + 2)
+            routing.settle_login(failed, 'unavailable', now=NOW + 3)
+            self.assertIsNone(self.reserve(now=NOW + 50))
+            self.assertIsNotNone(self.reserve(now=NOW + 50, urls=[VPN_URL]))
+
+    def test_due_probe_rotates_across_workers(self):
+        first = routing.claim_due_probe(URLS[:2], now=NOW)
+        self.assertEqual(first[0], URLS[0])
+        self.assertIsNone(routing.claim_due_probe(URLS[:2], now=NOW + 1))
+        second = routing.claim_due_probe(URLS[:2], now=NOW + 60)
+        self.assertEqual(second[0], URLS[1])
+        self.assertIsNone(routing.claim_due_probe(URLS[:2], now=NOW + 120))
+        self.assertEqual(routing.claim_due_probe(URLS[:2], now=NOW + 300)[0], URLS[0])
+
+    def test_stale_verified_line_waits_for_new_probe_and_allows_no_user_trial(self):
+        url = URLS[0]
+        routing.finish_route_probe(routing.claim_route_probe(url, now=NOW), success=True)
+        with patch.object(routing, 'can_probe_url', return_value=True):
+            self.assertIsNotNone(routing.reserve_login([url], source='web', now=NOW + 899, require_verified=True))
+            self.assertIsNone(routing.reserve_login([url], source='web', now=NOW + 900, require_verified=True))
+            self.assertEqual(routing.get_login_metrics(self.settings, now=NOW + 900)[0]['status'], 'unverified')
+            self.assertFalse(routing.all_routes_in_cooldown([url], now=NOW + 900, require_verified=True))
+
+    def test_account_rejection_pauses_dedicated_probe_without_quarantining_route(self):
+        url = URLS[0]
+        probe = routing.claim_route_probe(url, now=NOW)
+        routing.finish_route_probe(probe, success=None, account_rejected=True)
+        self.assertIsNone(routing.claim_due_probe(URLS, now=NOW + 899))
+        self.assertEqual(routing.get_login_metrics(self.settings, now=NOW + 899)[0]['status'], 'unverified')
+        self.assertIsNotNone(routing.claim_due_probe(URLS, now=NOW + 900))
+
+    def test_old_login_failure_cannot_undo_newer_successful_probe(self):
+        url = URLS[0]
+        routing.finish_route_probe(routing.claim_route_probe(url, now=NOW), success=True)
+        old = routing.reserve_login([url], source='web', now=NOW + 55, require_verified=True)
+        routing.finish_route_probe(routing.claim_route_probe(url, now=NOW + 61), success=True)
+        routing.settle_login(old, 'timeout', now=NOW + 62, require_verified=True)
+        self.assertEqual(routing.get_login_metrics(self.settings, now=NOW + 63, require_verified=True)[0]['status'], 'verified')
+
+    def test_in_flight_probe_cannot_restore_a_route_after_it_is_quarantined(self):
+        url = URLS[0]
+        routing.finish_route_probe(routing.claim_route_probe(url, now=NOW), success=True)
+        login = routing.reserve_login([url], source='web', now=NOW + 59, require_verified=True)
+        early_probe = routing.claim_route_probe(url, now=NOW + 60)
+
+        routing.settle_login(login, 'unavailable', now=NOW + 61, require_verified=True)
+        self.assertEqual(routing.get_login_metrics(self.settings, now=NOW + 61)[0]['status'], 'quarantined')
+        self.assertFalse(routing.finish_route_probe(early_probe, success=True))
+        self.assertIsNone(routing.reserve_login([url], source='web', now=NOW + 121, require_verified=True))
+
+        new_probe = routing.claim_route_probe(url, now=NOW + 121)
+        self.assertTrue(routing.finish_route_probe(new_probe, success=True))
+        self.assertEqual(routing.get_login_metrics(self.settings, now=NOW + 122)[0]['status'], 'verified')
 
     def test_multiple_processes_reserve_evenly_with_unique_leases(self):
         context = multiprocessing.get_context('spawn')

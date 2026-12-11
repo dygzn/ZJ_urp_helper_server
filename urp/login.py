@@ -332,6 +332,17 @@ def _looks_logged_in(response):
     return _looks_like_urp_home_page(response)
 
 
+def _has_academic_semester(soup):
+    for option in soup.select('select[name="jxzxjh"] option[value]'):
+        value = option['value'].strip()
+        label = option.get_text(' ', strip=True)
+        if (value not in ('', '0', '-1') and label
+                and not label.startswith(('请选', '全部', '暂无'))
+                and re.search(r'(?:19|20)\d{2}|学期|学年', f'{value} {label}')):
+            return True
+    return False
+
+
 def _extract_shared_cookies(payload):
     if isinstance(payload, dict) and isinstance(payload.get('cookies'), dict):
         return _filter_shared_vpn_cookies(payload['cookies'])
@@ -816,8 +827,22 @@ class URP_login:
         resp.encoding = 'gbk'
         return resp
 
+    def _verify_academic_data(self):
+        """用刚建立的会话确认考试成绩入口能返回真实学期数据。"""
+        response = self._request(
+            self.x.get, self._url('cjSearchAction.do'),
+            params={'oper': 'getKscjList', 'yzxh': self.account},
+            timeout=_request_timeout(5), allow_redirects=False,
+        )
+        if response.status_code == 200 and not (
+            _looks_like_urp_login_page(response) or is_vpn_failure_response(response)
+        ):
+            if _has_academic_semester(BeautifulSoup(_response_text(response), 'html.parser')):
+                return
+        raise _UpstreamUnavailableError('已登录，但该线路暂时无法读取教务信息，请稍后重试。')
+
     @_with_login_budget
-    def login(self):
+    def login(self, *, verify_data=False):
         stage = 'vpn'
         submitted = False
         try:
@@ -843,6 +868,9 @@ class URP_login:
                 last_response = self._submit_login(form_url, parser, captcha_text)
                 _check_upstream_availability(last_response)
                 if _looks_logged_in(last_response):
+                    if verify_data:
+                        stage = 'academic_data'
+                        self._verify_academic_data()
                     stage = 'save_cookies'
                     self._save_cookies()
                     if self._requires_vpn_auth():
@@ -865,6 +893,8 @@ class URP_login:
             return False, '登录验证码自动识别未成功，请重试。', None
         except _LoginBudgetExhausted:
             message = '学校教务系统响应超时，请稍后重试。'
+            if stage == 'academic_data':
+                message = UpstreamUnavailableMessage(message, reason='timeout')
         except requests.Timeout:
             message = UpstreamUnavailableMessage('学校教务系统响应超时，请稍后重试。', reason='timeout')
         except requests.ConnectionError:

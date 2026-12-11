@@ -35,7 +35,7 @@ async function checkRouting(browser, width, colorScheme) {
                     success: true,
                     settings,
                     routes: showRoutes ? [{
-                        url: displayUrl, kind: 'direct', status: 'ready', in_flight: 1,
+                        url: displayUrl, kind: 'direct', status: 'verified', in_flight: 1,
                         attempts_15m: 3, attempts_today: 72, success_15m: 2, timeouts_15m: 0,
                         failures_15m: 0, rejections_15m: 1, p95_ms: 200,
                     }] : [],
@@ -60,7 +60,7 @@ async function checkRouting(browser, width, colorScheme) {
         await table.getByText(displayUrl, { exact: true }).waitFor();
         assert.equal(await table.getByText('连接', { exact: true }).count(), 0);
         assert.equal(await table.getByRole('cell', { name: /72/ }).count(), 1);
-        assert.equal(await table.getByText('可用', { exact: true }).count(), 1);
+        assert.equal(await table.getByText('登录及数据均已验证', { exact: true }).count(), 1);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
         if (process.env.URP_ROUTING_SCREENSHOT_DIR) {
             const output = process.env.URP_ROUTING_SCREENSHOT_DIR;

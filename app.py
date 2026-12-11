@@ -89,6 +89,8 @@ def snapshot_request_urp_url():
 def ensure_temporary_session_cleanup():
     if request.endpoint != 'static':
         start_temporary_session_cleanup()
+        from services.urp_route_probe import start_route_probes
+        start_route_probes()
 
 # 注册只使用内存的今日活跃计数
 init_activity_tracking(app)

@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 from collections import defaultdict
 from datetime import date
 
@@ -13,6 +14,8 @@ from urp.login import (
     VPNUnavailableError,
     URPSessionExpiredError,
     _apply_shared_vpn_cookies,
+    _has_academic_semester,
+    _http_origin,
     _looks_like_urp_login_page,
     _request_with_origin_guard,
     _response_text,
@@ -61,7 +64,14 @@ class URP_query:
         if kwargs.get('timeout') is None:
             kwargs['timeout'] = 10
         origin = getattr(self, '_vpn_origin', None) or _vpn_origin_for_url(self.url)
-        response = _request_with_origin_guard(self.x.request, origin, url, method, **kwargs)
+        started_at = time.time()
+        try:
+            response = _request_with_origin_guard(self.x.request, origin, url, method, **kwargs)
+        except (requests.Timeout, requests.ConnectionError) as error:
+            self._report_upstream_failure(getattr(error.request, 'url', None) or url, started_at)
+            raise
+        if response.status_code in (502, 503, 504):
+            self._report_upstream_failure(response.url or url, started_at)
         if not origin or not is_vpn_failure_response(response):
             response.raise_for_status()
             self._check_login_response(response)
@@ -79,6 +89,12 @@ class URP_query:
         retry.raise_for_status()
         self._check_login_response(retry)
         return retry
+
+    def _report_upstream_failure(self, url, started_at):
+        origin = _http_origin(self.url)
+        if origin and origin == _http_origin(url):
+            from services.urp_service import mark_urp_query_route_unavailable
+            mark_urp_query_route_unavailable(self.url, started_at)
 
     def _check_login_response(self, response):
         if _looks_like_urp_login_page(response):
@@ -227,12 +243,15 @@ class URP_query:
 
     def get_exam_sessions(self, timeout=10):
         """获取考试成绩查询页面的所有学期及考试名称列表"""
+        started_at = time.time()
         response = self._request('GET', f'{self.url}cjSearchAction.do', params={
             'oper': 'getKscjList', 'yzxh': self.account
         }, verify=False, timeout=timeout)
         response.raise_for_status()
         html = _response_text(response)
         soup = BeautifulSoup(html, 'html.parser')
+        if not _has_academic_semester(soup):
+            self._report_upstream_failure(response.url, started_at)
         semesters = []
         select = soup.find('select', {'name': 'jxzxjh'})
         if select is None:

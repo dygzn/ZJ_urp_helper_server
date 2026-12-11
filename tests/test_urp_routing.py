@@ -8,12 +8,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import requests
 from flask import Flask, g, jsonify
 
 from auth import require_login
 from routes.admin_routes import admin_bp
 from services import config_service, urp_routing_store, urp_service
 from urp.login import UpstreamUnavailableMessage
+from urp.query import URP_query
 from urp.session_store import load_user_cookies
 
 
@@ -51,10 +53,39 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         self.app = Flask(__name__)
         self.addCleanup(urp_service.invalidate_login_cache, 'student')
 
+    def test_gateway_error_on_data_query_quarantines_the_route_immediately(self):
+        url = DIRECT[0]
+        urp_routing_store.finish_route_probe(urp_routing_store.claim_route_probe(url), success=True)
+        query = URP_query(url, 'student')
+        self.addCleanup(query.x.close)
+        response = requests.Response()
+        response.url = url + 'cjSearchAction.do'
+        response.status_code = 503
+        with patch.object(query.x, 'request', return_value=response), self.assertRaises(requests.HTTPError):
+            query.get_exam_sessions()
+
+        rows = urp_routing_store.get_login_metrics(self.config['urp_routing'])
+        self.assertEqual(rows[0]['status'], 'quarantined')
+        self.assertIsNone(urp_routing_store.reserve_login(DIRECT[:1], source='web', require_verified=True))
+
+    def test_semester_query_with_no_real_data_quarantines_the_route(self):
+        url = DIRECT[0]
+        urp_routing_store.finish_route_probe(urp_routing_store.claim_route_probe(url), success=True)
+        query = URP_query(url, 'student')
+        self.addCleanup(query.x.close)
+        response = requests.Response()
+        response.url = url + 'cjSearchAction.do'
+        response.status_code = 200
+        response._content = b'<html><p>temporary page</p></html>'
+        with patch.object(query.x, 'request', return_value=response), self.assertRaises(RuntimeError):
+            query.get_exam_sessions()
+
+        self.assertEqual(urp_routing_store.get_login_metrics(self.config['urp_routing'])[0]['status'], 'quarantined')
+
     def test_successful_login_and_protected_query_use_the_same_selected_origin(self):
         def login(url, username, password, **kwargs):
             class Gateway:
-                def login(self):
+                def login(self, *, verify_data=False):
                     return True, '登录成功', {'JSESSIONID': url}
 
                 def is_logined(self):
@@ -77,6 +108,11 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         @require_login
         def query(user):
             return jsonify(url=config_service.get_current_urp_url())
+
+        # Balance between routes already verified by the monitor.
+        for offset, url in enumerate(DIRECT):
+            probe = urp_routing_store.claim_route_probe(url, now=100 + 60 * offset)
+            urp_routing_store.finish_route_probe(probe, success=True)
 
         with patch('urp.URP_login', side_effect=login) as gateway, \
                 patch('auth.get_user_by_device', return_value={'username': 'student', 'password': 'pw'}):
@@ -139,7 +175,7 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         allow_finish, released = threading.Event(), threading.Event()
         release_login = urp_routing_store.release_login
 
-        def delayed_login():
+        def delayed_login(**kwargs):
             allow_finish.wait(1)
             return True, '登录成功', {'JSESSIONID': 'late'}
 

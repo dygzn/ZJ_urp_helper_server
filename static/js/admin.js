@@ -1006,7 +1006,10 @@ async function handleUpdateMemberPageEnabled() {
 
 const urpRoutingState = { request: null, loaded: false, dirty: false };
 const urpRoutingStatusLabels = new Map([
-    ['ready', '可用'],
+    ['ready', '可分流（未验证）'],
+    ['unverified', '待验证登录及数据'],
+    ['verified', '登录及数据均已验证'],
+    ['quarantined', '已隔离'],
     ['cooldown', '冷却中'],
     ['probing', '探测中'],
     ['disabled', '已停用'],

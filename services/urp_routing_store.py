@@ -21,6 +21,9 @@ _COOLDOWN = 30
 _SOURCES = {'web', 'miniprogram', 'automatic'}
 _UPSTREAM_FAILURES = {'timeout', 'unavailable'}
 _OUTCOMES = _UPSTREAM_FAILURES | {'success', 'rejected', 'internal'}
+_PROBE_INTERVAL = 60
+_ROUTE_RECHECK_INTERVAL = 300
+_ROUTE_VERIFICATION_TTL = 900
 
 _SCHEMA = '''
 BEGIN IMMEDIATE;
@@ -65,8 +68,27 @@ def _transaction(*, write=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=0.15, isolation_level=None)) as connection, connection:
         connection.row_factory = sqlite3.Row
-        if connection.execute('PRAGMA user_version').fetchone()[0] == 0:
+        version = connection.execute('PRAGMA user_version').fetchone()[0]
+        if version == 0:
             connection.executescript(_SCHEMA)
+        if version < 3:
+            connection.executescript('''
+                BEGIN IMMEDIATE;
+                CREATE TABLE IF NOT EXISTS route_verification (
+                    url TEXT PRIMARY KEY, state TEXT NOT NULL, checked_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS route_probe_lock (
+                    id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, started_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS route_probe_history (
+                    url TEXT PRIMARY KEY, attempted_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS route_probe_pause (
+                    id INTEGER PRIMARY KEY CHECK (id = 1), until_at REAL NOT NULL
+                );
+                PRAGMA user_version = 3;
+                COMMIT;
+            ''')
         connection.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         yield connection
 
@@ -89,13 +111,126 @@ def _status(health, now):
     return 'ready'
 
 
-def all_routes_in_cooldown(urls, *, now=None):
+def verification_enabled(mode=None, *, urls=()):
+    """Configured direct routes use health-based routing by default."""
+    if mode is not None:
+        return mode == 'direct'
+    from services.config_service import get_urp_routing
+    settings = get_urp_routing()
+    direct = {line['url'] for line in settings['direct_urls']}
+    return settings['mode'] == 'direct' and bool(urls) and set(urls) <= direct
+
+
+def probe_credentials_configured():
+    return bool(os.environ.get('URP_PROBE_USERNAME') and os.environ.get('URP_PROBE_PASSWORD'))
+
+
+def can_probe_url(url):
+    return probe_credentials_configured() and (
+        url.startswith('https://') or os.environ.get('URP_PROBE_ALLOW_HTTP') == '1'
+    )
+
+
+def _verified_status(connection, url, *, now=None):
+    row = connection.execute(
+        'SELECT state, checked_at FROM route_verification WHERE url = ?', (url,),
+    ).fetchone()
+    if row is None or row['state'] == 'verified':
+        return 'unverified'
+    if row['state'] == 'data_verified':
+        if now is not None and can_probe_url(url) and now - row['checked_at'] >= _ROUTE_VERIFICATION_TTL:
+            return 'unverified'
+        return 'verified'
+    return row['state']
+
+
+def _verification_record(connection, url, state, now):
+    # 区分只确认过登录页的旧记录和已经读取过教务数据的新记录。
+    state = 'data_verified' if state == 'verified' else state
+    return bool(connection.execute("""
+        INSERT INTO route_verification (url, state, checked_at) VALUES (?, ?, ?)
+        ON CONFLICT(url) DO UPDATE SET state = excluded.state, checked_at = excluded.checked_at
+        WHERE route_verification.checked_at <= excluded.checked_at
+    """, (url, state, now)).rowcount)
+
+
+def _quarantine(connection, url, started_at, detected_at):
+    if _verification_record(connection, url, 'quarantined', started_at):
+        # 保留全局探测间隔，但作废隔离前已开始的本线路探测。
+        connection.execute("UPDATE route_probe_lock SET url = '' WHERE url = ? AND started_at <= ?",
+                           (url, detected_at))
+
+
+def mark_route_unavailable(url, started_at):
+    """用实时教务查询观察到的故障隔离直连线路。"""
+    if verification_enabled(urls=(url,)):
+        with _transaction(write=True) as connection:
+            _quarantine(connection, url, started_at, time.time())
+
+
+def _claim_probe(urls, now, *, scheduled):
+    urls = tuple(dict.fromkeys(urls))
+    if not urls:
+        return None
+    with _transaction(write=True) as connection:
+        pause = connection.execute('SELECT until_at FROM route_probe_pause WHERE id = 1').fetchone()
+        if pause and now < pause['until_at']:
+            return None
+        row = connection.execute('SELECT started_at FROM route_probe_lock WHERE id = 1').fetchone()
+        if row and now - row['started_at'] < _PROBE_INTERVAL:
+            return None
+        url = urls[0]
+        if scheduled:
+            history = dict(connection.execute('SELECT url, attempted_at FROM route_probe_history'))
+            url = min(urls, key=lambda candidate: history.get(candidate, float('-inf')))
+            if url in history and now - history[url] < _ROUTE_RECHECK_INTERVAL:
+                return None
+        connection.execute("""
+            INSERT INTO route_probe_lock (id, url, started_at) VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET url = excluded.url, started_at = excluded.started_at
+        """, (url, now))
+        connection.execute("""
+            INSERT INTO route_probe_history (url, attempted_at) VALUES (?, ?)
+            ON CONFLICT(url) DO UPDATE SET attempted_at = excluded.attempted_at
+        """, (url, now))
+        return url, now
+
+
+def claim_route_probe(url, *, now=None):
+    return _claim_probe((url,), time.time() if now is None else now, scheduled=False)
+
+
+def claim_due_probe(urls, *, now=None):
+    return _claim_probe(urls, time.time() if now is None else now, scheduled=True)
+
+
+def finish_route_probe(probe, *, success, account_rejected=False):
+    url, started_at = probe
+    with _transaction(write=True) as connection:
+        row = connection.execute('SELECT url, started_at FROM route_probe_lock WHERE id = 1').fetchone()
+        if not row or (row['url'], row['started_at']) != probe:
+            return False
+        if account_rejected:
+            connection.execute("""
+                INSERT INTO route_probe_pause (id, until_at) VALUES (1, ?)
+                ON CONFLICT(id) DO UPDATE SET until_at = excluded.until_at
+            """, (started_at + 900,))
+        if success is None:
+            return True
+        state = 'verified' if success else 'quarantined'
+        return _verification_record(connection, url, state, started_at)
+
+
+def all_routes_in_cooldown(urls, *, now=None, require_verified=None):
     """只有每条指定线路都仍在故障冷却期，才视为已确认不可用。"""
     urls = tuple(dict.fromkeys(urls))
     if not urls:
         return False
+    require_verified = verification_enabled(urls=urls) if require_verified is None else require_verified
     placeholders = ','.join('?' for _ in urls)
     with _transaction() as connection:
+        if require_verified:
+            return all(_verified_status(connection, url) == 'quarantined' for url in urls)
         now = time.time() if now is None else now
         failures = connection.execute(
             f'SELECT COUNT(*) FROM route_health WHERE url IN ({placeholders}) AND cooldown_until > ?',
@@ -122,20 +257,32 @@ def _load(connection, url, now):
     return _in_flight(connection, url, now), recent, last['id'] if last else 0
 
 
-def reserve_login(urls, *, source, now=None):
+def reserve_login(urls, *, source, now=None, require_verified=None):
     """原子选择并占用一个已启用路径，全部冷却或探测时返回 None。"""
     urls = tuple(dict.fromkeys(urls))
     if not urls:
         return None
 
+    allow_bootstrap = require_verified is None
+    require_verified = verification_enabled(urls=urls) if require_verified is None else require_verified
     with _transaction(write=True) as connection:
         now = time.time() if now is None else now
         connection.execute('DELETE FROM login_attempts WHERE started_at < ?', (now - _ATTEMPT_RETENTION,))
         candidates = {}
+        unknown = {}
         for url in urls:
             health = _health(connection, url, now)
-            if _status(health, now) == 'ready':
+            if not require_verified:
+                if _status(health, now) == 'ready':
+                    candidates[url] = health
+                continue
+            state = _verified_status(connection, url, now=now)
+            if state == 'verified':
                 candidates[url] = health
+            elif state == 'unverified' and not can_probe_url(url) and allow_bootstrap:
+                unknown[url] = health
+        if not candidates and unknown:
+            candidates = unknown
         if not candidates:
             return None
 
@@ -144,7 +291,7 @@ def reserve_login(urls, *, source, now=None):
             INSERT INTO login_attempts (url, source, started_at) VALUES (?, ?, ?)
         ''', (url, source if source in _SOURCES else 'unknown', now))
         health = candidates[url]
-        if health is not None and health['cooldown_until'] is not None:
+        if not require_verified and health is not None and health['cooldown_until'] is not None:
             connection.execute('UPDATE route_health SET probe_id = ? WHERE url = ?', (attempt.lastrowid, url))
         return LoginLease(url, attempt.lastrowid, now)
 
@@ -178,11 +325,12 @@ def _update_health(connection, lease, outcome, now):
     ''', (lease.url, failures, cooldown_until))
 
 
-def settle_login(lease, outcome, *, release=True, now=None):
+def settle_login(lease, outcome, *, release=True, now=None, require_verified=None):
     """只接受首个有效结算，允许超时后继续占用路径直到工作线程退出。"""
     if outcome not in _OUTCOMES:
         raise ValueError('无法识别教务登录结果')
 
+    require_verified = verification_enabled(urls=(lease.url,)) if require_verified is None else require_verified
     with _transaction(write=True) as connection:
         now = time.time() if now is None else now
         attempt = connection.execute('''
@@ -190,7 +338,13 @@ def settle_login(lease, outcome, *, release=True, now=None):
             WHERE id = ? AND outcome IS NULL AND started_at > ?
         ''', (outcome, max(0, round((now - lease.started_at) * 1000)), lease.id, now - _LEASE_TTL))
         if attempt.rowcount:
-            _update_health(connection, lease, outcome, now)
+            if require_verified and outcome in _UPSTREAM_FAILURES:
+                _quarantine(connection, lease.url, lease.started_at, now)
+            elif (require_verified and outcome == 'success'
+                  and _verified_status(connection, lease.url) != 'quarantined'):
+                _verification_record(connection, lease.url, 'verified', lease.started_at)
+            elif not require_verified:
+                _update_health(connection, lease, outcome, now)
         if release:
             _release(connection, lease)
         return bool(attempt.rowcount)
@@ -249,7 +403,7 @@ def _route_metrics(connection, url, now, today):
     }
 
 
-def get_login_metrics(settings, *, now=None):
+def get_login_metrics(settings, *, now=None, require_verified=None):
     """读取当前配置下各条路径的一致快照，今日统计按上海时间零点滚动。"""
     now = time.time() if now is None else now
     today = datetime.fromtimestamp(now, _SHANGHAI_TIME).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
@@ -257,6 +411,7 @@ def get_login_metrics(settings, *, now=None):
     if settings['vpn_url']:
         routes.append((settings['vpn_url'], 'vpn', True))
 
+    require_verified = verification_enabled(settings['mode']) if require_verified is None else require_verified
     rows = []
     with _transaction() as connection:
         for url, kind, enabled in routes:
@@ -264,6 +419,8 @@ def get_login_metrics(settings, *, now=None):
                 status = 'disabled'
             elif settings['mode'] != kind:
                 status = 'standby'
+            elif require_verified:
+                status = _verified_status(connection, url, now=now)
             else:
                 status = _status(_health(connection, url, now), now)
             rows.append({'url': url, 'kind': kind, 'status': status, **_route_metrics(connection, url, now, today)})

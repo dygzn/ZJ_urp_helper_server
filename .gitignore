@@ -44,6 +44,7 @@ Thumbs.db
 !/tests/test_daily_exam_update.py
 !/tests/test_urp_routing.py
 !/tests/test_urp_routing_store.py
+!/tests/test_urp_route_probe.py
 !/tests/test_vpn_routing.py
 !/tests/browser_admin_urp_routing.cjs
 !/tests/test_chat_database.py
