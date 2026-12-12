@@ -10,11 +10,14 @@ from database import get_db, get_database_config, test_database_config, migrate_
 from auth import require_admin
 from services.config_service import (
     get_config, get_urp_routing, is_valid_urp_url, normalize_urp_url,
-    save_config, update_config, validate_urp_routing,
+    update_config, validate_urp_routing,
 )
 from services.ad_config_service import get_ad_config, validate_ad_config
 
-from services.member_service import ensure_invitation_earnings, record_membership_event, _money, _money_string
+from services.member_service import (
+    beijing_datetime as _beijing_datetime, extend_membership, lock_membership, member_now,
+    membership_status, ensure_invitation_earnings, record_membership_event, _money, _money_string,
+)
 from services.ad_service import get_ad_click_stats
 from services.activity_service import BEIJING_TIME, get_today_activity
 from services.binding_archive_service import preview_archive, execute_archive, historical_users, _table_names
@@ -43,9 +46,7 @@ def admin_advertisement():
         ad = validate_ad_config(request.get_json(silent=True))
     except ValueError as error:
         return jsonify(success=False, message=str(error)), 400
-    config = get_config()
-    config['advertisement'] = ad
-    save_config(config)
+    update_config(lambda config: config.update(advertisement=ad))
     return jsonify(success=True, message='广告配置已保存', data=ad)
 
 
@@ -163,16 +164,8 @@ def _registration_day(value):
 
 
 def _membership_rates(rows, memberships, now):
-    active = set()
-    for member in memberships:
-        try:
-            expiry = datetime.fromisoformat(str(member['expire_time']))
-            if expiry.tzinfo is None:
-                expiry = expiry.replace(tzinfo=BEIJING_TIME)
-            if expiry >= now:
-                active.add(member['username'])
-        except (ValueError, TypeError):
-            continue
+    active = {m['username'] for m in memberships
+              if (expiry := _beijing_datetime(m['expire_time'])) is not None and expiry >= now}
 
     groups = {name: defaultdict(lambda: {'users': 0, 'members': 0})
               for name in ('grades', 'majors', 'grade_majors')}
@@ -201,22 +194,31 @@ def _membership_rates(rows, memberships, now):
     }
 
 
-def _beijing_datetime(value):
-    if not value:
-        return None
-    if isinstance(value, datetime):
-        dt = value
-    else:
-        try:
-            dt = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
-        except (TypeError, ValueError):
-            return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=BEIJING_TIME)
-    return dt.astimezone(BEIJING_TIME)
+def _legacy_paid_orders(conn, members, events, baseline):
+    """只为缺失事件且近期付过款的老会员回放完整历史。"""
+    eligible = {name for name, row in members.items()
+                if name not in events and (created := _beijing_datetime(row['create_time']))
+                and created < baseline}
+    if not eligible:
+        return
+    # 预留两天处理 UTC 及其他偏移量，最终边界由 _membership_growth 精确判断。
+    cutoff = (baseline.date() - timedelta(days=2)).isoformat()
+    recent = conn.execute(
+        "SELECT DISTINCT username FROM orders WHERE status='paid' "
+        "AND (pay_time >= ? OR ((pay_time IS NULL OR pay_time='') AND create_time >= ?))",
+        (cutoff, cutoff),
+    )
+    names = [row['username'] for row in recent if row['username'] in eligible]
+    for start in range(0, len(names), 400):
+        batch = names[start:start + 400]
+        params = ','.join('?' for _ in batch)
+        yield from conn.execute(
+            f"SELECT username, pay_time, create_time FROM orders WHERE status='paid' AND username IN ({params})",
+            tuple(batch),
+        )
 
 
-def _membership_growth(rows, memberships, now, events=None, paid_orders=None):
+def _membership_growth(rows, memberships, now, events=None, paid_orders=None, order_conn=None):
     users = {row['username'] for row in rows}
     now_bj = _beijing_datetime(now) or datetime.now(BEIJING_TIME)
     today = now_bj.date()
@@ -251,6 +253,8 @@ def _membership_growth(rows, memberships, now, events=None, paid_orders=None):
             earliest_event[username] = (event_at, event_id, event)
     first_event_after_baseline = {username: item[2] for username, item in earliest_event.items()}
 
+    if order_conn is not None:
+        paid_orders = _legacy_paid_orders(order_conn, member_map, first_event_after_baseline, baseline_at)
     orders_by_user = defaultdict(list)
     for order in paid_orders or ():
         username = order['username']
@@ -316,7 +320,6 @@ def admin_users():
     try:
         generated_at = datetime.now(BEIJING_TIME)
         events = []
-        paid_orders = []
         with get_db() as conn:
             existing_tables = _table_names(conn)
             rows = historical_users(conn, existing=existing_tables)
@@ -328,10 +331,10 @@ def admin_users():
                     'WHERE created_at >= ? ORDER BY created_at ASC, id ASC',
                     (cutoff,),
                 ).fetchall()
-            if 'orders' in existing_tables:
-                paid_orders = conn.execute(
-                    "SELECT username, pay_time, create_time FROM orders WHERE status = 'paid'"
-                ).fetchall()
+            growth = _membership_growth(
+                rows, memberships, generated_at, events=events,
+                order_conn=conn if 'orders' in existing_tables else None,
+            )
 
         total = len(rows)
         daily_counts = defaultdict(int)
@@ -360,9 +363,7 @@ def admin_users():
 
         response = jsonify({'success': True, 'total': total, 'classes': class_list, 'daily': daily,
                             'membership_rates': _membership_rates(rows, memberships, generated_at),
-                            'membership_growth': _membership_growth(
-                                rows, memberships, generated_at, events=events, paid_orders=paid_orders
-                            ),
+                            'membership_growth': growth,
                             'date': generated_at.date().isoformat(),
                             'generated_at': generated_at.isoformat(timespec='seconds')})
         response.headers['Cache-Control'] = 'no-store'
@@ -461,8 +462,7 @@ def admin_set_database_config():
     if not ok:
         return jsonify({'success': False, 'message': f'数据库连接失败: {message}'})
 
-    config['database'] = database_config
-    save_config(config)
+    config = update_config(lambda latest: latest.update(database=database_config))
     return jsonify({'success': True, 'message': message, 'config': _public_config(config)})
 @admin_bp.route('/api/admin/config/database/migrate_sqlite', methods=['POST'])
 @require_admin
@@ -476,27 +476,25 @@ def admin_migrate_sqlite_to_database():
 @require_admin
 def admin_set_grades_member_required():
     data = request.get_json() or {}
-    require_member = bool(data.get('grades_require_member', True))
-    config = get_config()
-    config['grades_require_member'] = require_member
-    save_config(config)
+    require_member = data.get('grades_require_member') if isinstance(data, dict) else None
+    if not isinstance(require_member, bool):
+        return jsonify(success=False, message='成绩会员开关必须是布尔值'), 400
+    update_config(lambda config: config.update(grades_require_member=require_member))
     message = '查成绩已设置为需要会员' if require_member else '查成绩已设置为无需会员'
-    return jsonify({'success': True, 'message': message, 'config': config})
+    return jsonify(success=True, message=message, grades_require_member=require_member)
 
 
 @admin_bp.route('/api/admin/config/member_page', methods=['POST'])
 @require_admin
 def admin_set_member_page_enabled():
     data = request.get_json() or {}
-    enabled = data.get('member_page_enabled')
+    enabled = data.get('member_page_enabled') if isinstance(data, dict) else None
     if not isinstance(enabled, bool):
         return jsonify({'success': False, 'message': '前端充值页面开关必须是布尔值'}), 400
 
-    config = get_config()
-    config['member_page_enabled'] = enabled
-    save_config(config)
+    update_config(lambda config: config.update(member_page_enabled=enabled))
     message = '前端充值页面已开启' if enabled else '前端充值页面已隐藏'
-    return jsonify({'success': True, 'message': message, 'config': _public_config(config)})
+    return jsonify(success=True, message=message, member_page_enabled=enabled)
 
 
 @admin_bp.route('/api/admin/config/url', methods=['POST'])
@@ -601,12 +599,64 @@ def admin_set_semester_start():
             return jsonify({'success': False, 'message': '日期必须是星期一'})
     except ValueError:
         return jsonify({'success': False, 'message': '日期格式错误，应为 YYYY-MM-DD'})
-    config = get_config()
-    if config.get('semester_start') != date_str:
-        config['semester_cache_reset_at_ns'] = time.time_ns()
-    config['semester_start'] = date_str
-    save_config(config)
+    def set_semester(config):
+        if config.get('semester_start') != date_str:
+            config['semester_cache_reset_at_ns'] = time.time_ns()
+            config['semester_start'] = date_str
+
+    update_config(set_semester)
     return jsonify({'success': True, 'message': f'学期起始日期已设置为: {date_str}'})
+
+
+def _membership_expiry(rows, now):
+    limits = [timedelta(days=d) for d in (7, 30, 90, 180, 365)]
+    counts = [0] * (len(limits) + 1)
+    months = defaultdict(int)
+    expired = invalid = unbound = 0
+    for row in rows:
+        expiry = _beijing_datetime(row['expire_time'])
+        if expiry is None:
+            invalid += 1
+        elif expiry < now:
+            expired += 1
+        else:
+            if 'unbound' in row.keys() and row['unbound']:
+                unbound += 1
+            remaining = expiry - now
+            index = next((i for i, limit in enumerate(limits) if remaining <= limit), len(limits))
+            counts[index] += 1
+            months[expiry.strftime('%Y-%m')] += 1
+
+    return {
+        'generated_at': now.isoformat(timespec='seconds'),
+        'active': sum(counts), 'expired': expired, 'invalid': invalid, 'unbound': unbound,
+        'durations': [
+            {'max_days': limit.days if limit else None, 'count': count}
+            for limit, count in zip(limits + [None], counts)
+        ],
+        'months': [{'month': month, 'count': months[month]} for month in sorted(months)],
+    }
+
+
+@admin_bp.route('/api/admin/members/expiry', methods=['GET'])
+@require_admin
+def admin_members_expiry():
+    with get_db() as conn:
+        tables = _table_names(conn)
+        # 先合并去重，避免按会员反复扫描没有学号索引的旧设备表。
+        sources = [f'SELECT username FROM {table}'
+                   for table in ('users', 'user_account', 'user_account_archive', 'user_accounts')
+                   if table in tables]
+        if sources:
+            history = ' UNION ALL '.join(sources)
+            rows = conn.execute(
+                'SELECT m.expire_time, (h.username IS NULL) AS unbound FROM memberships m '
+                f'LEFT JOIN (SELECT DISTINCT username FROM ({history}) AS history) h ON h.username=m.username'
+            )
+        else:
+            rows = conn.execute('SELECT expire_time, 1 AS unbound FROM memberships')
+        stats = _membership_expiry(rows, datetime.now(BEIJING_TIME))
+    return jsonify(success=True, data=stats), 200, {'Cache-Control': 'no-store'}
 
 
 @admin_bp.route('/api/admin/members', methods=['GET'])
@@ -635,7 +685,7 @@ def admin_members():
         'username': username,
         'user_exists': bool(user),
         'bind_time': user['bind_time'] if user else None,
-        'membership': dict(member) if member else None,
+        'membership': {**dict(member), 'status': membership_status(member)} if member else None,
         'recent_orders': [dict(r) for r in paid_orders]
     }
     return jsonify({'success': True, 'data': data})
@@ -644,57 +694,60 @@ def admin_members():
 @admin_bp.route('/api/admin/members/grant', methods=['POST'])
 @require_admin
 def admin_members_grant():
-    data = request.get_json() or {}
-    username = data.get('username', '').strip()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get('username'), str) or not data['username'].strip():
+        return jsonify(success=False, message='请提供学号'), 400
+    username = data['username'].strip()
     member_type = data.get('member_type', 'basic')
-    days = int(data.get('days', MEMBER_DURATION_DAYS))
-
-    if not username:
-        return jsonify({'success': False, 'message': '请提供学号'})
+    days = data.get('days', MEMBER_DURATION_DAYS)
+    if type(days) is not int or not 1 <= days <= 3652059:
+        return jsonify(success=False, message='开通天数须为有效范围内的正整数'), 400
     if member_type not in ('basic', 'advanced'):
-        return jsonify({'success': False, 'message': '无效的会员类型'})
+        return jsonify(success=False, message='无效的会员类型'), 400
 
-    now_dt = datetime.now()
-    now_iso = now_dt.isoformat()
-    new_expire = (now_dt + timedelta(days=days)).isoformat()
-    with get_db() as conn:
-        existing = conn.execute(
-            'SELECT expire_time, create_time FROM memberships WHERE username = ?',
-            (username,),
-        ).fetchone()
-        before_expire = existing['expire_time'] if existing else None
-        if existing:
-            conn.execute(
-                'UPDATE memberships SET member_type = ?, expire_time = ? WHERE username = ?',
-                (member_type, new_expire, username),
-            )
-        else:
-            conn.execute(
-                'INSERT INTO memberships (username, member_type, expire_time, create_time) VALUES (?, ?, ?, ?)',
-                (username, member_type, new_expire, now_iso),
-            )
-        record_membership_event(conn, username, 'grant', before_expire, new_expire, now_iso)
-
-    type_name = '初级会员' if member_type == 'basic' else '高级会员'
-    return jsonify({'success': True, 'message': f'已为 {username} 授权 {days} 天{type_name}'})
+    request_id = data.get('request_id')
+    if request_id is not None and (not isinstance(request_id, str) or not request_id.isascii()
+                                   or not 16 <= len(request_id) <= 64 or not request_id.isalnum()):
+        return jsonify(success=False, message='操作编号无效，请重新查询'), 400
+    try:
+        with get_db() as conn:
+            # 操作回执与会员权益在同一事务内写入。旧版调用方没有编号时仍可开通。
+            if request_id:
+                claim = conn.execute(
+                    'INSERT OR IGNORE INTO admin_grants (request_id, username, requested_type, days) VALUES (?, ?, ?, ?)',
+                    (request_id, username, member_type, days),
+                )
+                if claim.rowcount != 1:
+                    receipt = conn.execute('SELECT * FROM admin_grants WHERE request_id=?', (request_id,)).fetchone()
+                    if not receipt or (receipt['username'], receipt['requested_type'], receipt['days']) != (username, member_type, days):
+                        return jsonify(success=False, message='操作编号冲突，请重新查询'), 409
+                    return jsonify(success=True, expire_time=receipt['expire_time'], message='此操作已完成，未重复增加天数')
+            final_type, expiry = extend_membership(conn, username, member_type, days, 'grant',
+                                                  expected_expiry=data.get('expected_expiry', ...))
+            if request_id:
+                conn.execute('UPDATE admin_grants SET final_type=?, expire_time=? WHERE request_id=?',
+                             (final_type, expiry, request_id))
+    except ValueError as exc:
+        return jsonify(success=False, message=str(exc)), 400
+    type_name = '基础会员' if final_type == 'basic' else '支持版'
+    return jsonify(success=True, expire_time=expiry,
+                   message=f'已为 {username} 增加 {days} 天{type_name}，到期时间 {expiry[:19].replace("T", " ")}')
 
 
 @admin_bp.route('/api/admin/members/revoke', methods=['POST'])
 @require_admin
 def admin_members_revoke():
-    data = request.get_json() or {}
-    username = data.get('username', '').strip()
-    if not username:
-        return jsonify({'success': False, 'message': '请提供学号'})
+    data = request.get_json(silent=True)
+    username = data.get('username') if isinstance(data, dict) else None
+    if not isinstance(username, str) or not username.strip():
+        return jsonify(success=False, message='请提供学号'), 400
+    username = username.strip()
     with get_db() as conn:
-        existing = conn.execute(
-            'SELECT expire_time FROM memberships WHERE username = ?',
-            (username,),
-        ).fetchone()
+        existing = lock_membership(conn, username)
         result = conn.execute('DELETE FROM memberships WHERE username = ?', (username,))
         if result.rowcount and existing:
             record_membership_event(
-                conn, username, 'revoke', existing['expire_time'], None, datetime.now().isoformat()
+                conn, username, 'revoke', existing['expire_time'], None, member_now().isoformat()
             )
     if result.rowcount:
         return jsonify({'success': True, 'message': f'已撤销 {username} 的会员'})
@@ -721,12 +774,19 @@ def today_activity():
     return response
 
 
+@admin_bp.route('/api/admin/commission/reconcile', methods=['POST'])
+@require_admin
+def admin_reconcile_commission():
+    with get_db() as conn:
+        count = ensure_invitation_earnings(conn)
+    return jsonify(success=True, message=f'核对完成，补记 {count} 笔邀请佣金')
+
+
 @admin_bp.route('/api/admin/withdrawals', methods=['GET'])
 @require_admin
 def admin_withdrawals():
     try:
         with get_db() as conn:
-            ensure_invitation_earnings(conn)
             rows = conn.execute('SELECT * FROM withdrawals').fetchall()
             earnings_rows = conn.execute('SELECT username, amount FROM invitation_earnings').fetchall()
             milestone_rows = conn.execute('SELECT username, amount FROM invitation_milestone_rewards').fetchall()
@@ -772,23 +832,24 @@ def admin_withdrawals():
 @admin_bp.route('/api/admin/withdrawals/<int:withdrawal_id>/approve', methods=['POST'])
 @require_admin
 def admin_withdrawals_approve(withdrawal_id):
-    with get_db() as conn:
-        conn.execute(
-            "UPDATE withdrawals SET status = 'approved', review_time = ? WHERE id = ?",
-            (datetime.now().isoformat(), withdrawal_id)
-        )
-    return jsonify({'success': True, 'message': '已审核通过'})
+    return _review_withdrawal(withdrawal_id, 'approved')
 
 
 @admin_bp.route('/api/admin/withdrawals/<int:withdrawal_id>/reject', methods=['POST'])
 @require_admin
 def admin_withdrawals_reject(withdrawal_id):
+    return _review_withdrawal(withdrawal_id, 'rejected')
+
+
+def _review_withdrawal(withdrawal_id, status):
     with get_db() as conn:
-        conn.execute(
-            "UPDATE withdrawals SET status = 'rejected', review_time = ? WHERE id = ?",
-            (datetime.now().isoformat(), withdrawal_id)
+        result = conn.execute(
+            "UPDATE withdrawals SET status=?, review_time=? WHERE id=? AND status='pending'",
+            (status, member_now().isoformat(), withdrawal_id),
         )
-    return jsonify({'success': True, 'message': '已拒绝'})
+        if result.rowcount != 1:
+            return jsonify(success=False, message='申请已处理或不存在，请核对最新状态'), 409
+    return jsonify(success=True, message='已审核通过' if status == 'approved' else '已拒绝')
 
 
 @admin_bp.route('/api/admin/commission_stats', methods=['GET'])
@@ -796,7 +857,6 @@ def admin_withdrawals_reject(withdrawal_id):
 def admin_commission_stats():
     try:
         with get_db() as conn:
-            ensure_invitation_earnings(conn)
             earnings = conn.execute('SELECT username, invitee_username, amount, create_time FROM invitation_earnings').fetchall()
             milestone_earnings = conn.execute('SELECT username, amount, create_time FROM invitation_milestone_rewards').fetchall()
             withdrawals = conn.execute('SELECT username, amount, status FROM withdrawals').fetchall()

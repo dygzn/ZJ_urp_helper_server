@@ -850,6 +850,12 @@ def init_db(config_override=None):
         _create_indexes(conn)
         _create_wechat_account_bindings(conn, db_config['type'])
         _create_lab_credentials(conn, db_config['type'])
+        suffix = ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' if db_config['type'] == 'mysql' else ''
+        conn.execute('''CREATE TABLE IF NOT EXISTS admin_grants (
+            request_id VARCHAR(64) PRIMARY KEY, username VARCHAR(64) NOT NULL,
+            requested_type VARCHAR(16) NOT NULL, days INTEGER NOT NULL,
+            final_type VARCHAR(16), expire_time VARCHAR(32)
+        )''' + suffix)
         from services.personal_schedule_service import create_personal_tables
         create_personal_tables(conn, db_config['type'])
         _exec_ignore(conn, 'CREATE INDEX idx_temporary_sessions_session_id ON temporary_sessions(session_id)')
@@ -978,6 +984,8 @@ def test_database_config(database_config):
     except Exception as exc:
         return False, str(exc)
 MIGRATION_TABLES = {
+    'admin_grants': ['request_id', 'username', 'requested_type', 'days', 'final_type', 'expire_time'],
+    'lab_credentials': ['username', 'password_ciphertext', 'updated_at'],
     'personal_schedule_state': ['owner_key', 'semester_key', 'revision'],
     'personal_schedule_items': ['id', 'owner_key', 'semester_key', 'kind', 'source_id', 'series_id', 'original_week', 'event_json', 'version', 'updated_at'],
     'wechat_account_bindings': ['openid', 'username', 'bind_time', 'updated_at'],
@@ -1157,6 +1165,15 @@ def migrate_sqlite_to_current_database(sqlite_path=None):
                                             if index == password_index else value
                                             for index, value in enumerate(row_values))
                                       for row_values in values]
+                        if table == 'lab_credentials':
+                            # 目标环境需能读取原密文，验证失败时回滚，避免迁移成功后无法使用。
+                            from services.lab_service import _cipher
+                            try:
+                                cipher = _cipher()
+                                for row in rows:
+                                    cipher.extract_timestamp(row['password_ciphertext'].encode())
+                            except Exception:
+                                raise ValueError('实验站绑定密文校验失败，请核对 LAB_CREDENTIAL_KEY 与源库是否一致') from None
                         account_rows = None
                         if table == 'users':
                             # 先从旧设备记录提取账号资料，再把兼容表中的密码

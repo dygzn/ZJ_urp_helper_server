@@ -42,6 +42,25 @@ class ChatDatabaseTests(unittest.TestCase):
               patch.object(database, 'init_db')):
             return database.migrate_sqlite_to_current_database(self.source_path)
 
+    def test_lab_binding_migration_requires_matching_key_and_preserves_ciphertext(self):
+        from cryptography.fernet import Fernet
+        key = Fernet.generate_key()
+        token = Fernet(key).encrypt(b'fixture').decode()
+        database.init_db(self.target_config)
+        database.init_db(self.source_config)
+        with database.get_db(self.source_config) as conn:
+            conn.execute("INSERT INTO lab_credentials VALUES ('student', ?, '123')", (token,))
+        with patch.dict('os.environ', LAB_CREDENTIAL_KEY=Fernet.generate_key().decode()):
+            self.assertFalse(self.migrate()[0])
+        with database.get_db(self.target_config) as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM lab_credentials').fetchone()[0], 0)
+        with patch.dict('os.environ', LAB_CREDENTIAL_KEY=key.decode()):
+            success, message, result = self.migrate()
+            self.assertTrue(success, message)
+            self.assertEqual(result['lab_credentials'], 1)
+        with database.get_db(self.target_config) as conn:
+            self.assertEqual(conn.execute('SELECT password_ciphertext FROM lab_credentials').fetchone()[0], token)
+
     def seed_source(self):
         database.init_db(self.source_config)
         with database.get_db(self.source_config) as conn:

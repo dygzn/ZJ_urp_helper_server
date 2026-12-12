@@ -1,6 +1,6 @@
 """固定邀请链接和邀请关系归因服务。"""
 import secrets
-from datetime import datetime
+from services.member_service import member_now
 from urllib.parse import urlencode
 
 
@@ -31,7 +31,7 @@ def get_or_create_invitation_link(conn, username, server_url):
         token = secrets.token_urlsafe(TOKEN_BYTES)
         cursor = conn.execute(
             'INSERT OR IGNORE INTO invitation_links (username, token, create_time) VALUES (?, ?, ?)',
-            (username, token, datetime.now().isoformat()),
+            (username, token, member_now().isoformat()),
         )
         saved = get_invitation_link(conn, username)
         if saved:
@@ -52,6 +52,11 @@ def bind_invitation_by_token(conn, invitee_username, invitation_token):
     if not link or link['username'] == invitee_username:
         return False
 
+    # 已有有效付费的用户不能通过重新绑定建立新邀请关系。
+    if conn.execute("SELECT 1 FROM orders WHERE username=? AND status='paid' AND amount + 0 > 0 LIMIT 1",
+                    (invitee_username,)).fetchone():
+        return False
+
     already = conn.execute(
         'SELECT id FROM invitations WHERE invitee_username = ?',
         (invitee_username,),
@@ -61,6 +66,6 @@ def bind_invitation_by_token(conn, invitee_username, invitation_token):
 
     cursor = conn.execute(
         'INSERT OR IGNORE INTO invitations (inviter_username, invitee_username, create_time) VALUES (?, ?, ?)',
-        (link['username'], invitee_username, datetime.now().isoformat()),
+        (link['username'], invitee_username, member_now().isoformat()),
     )
     return cursor.rowcount == 1

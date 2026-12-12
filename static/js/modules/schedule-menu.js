@@ -25,6 +25,7 @@ export function mountScheduleMenu() {
     const copies = new Map();
     let enabled = false;
     let restoreOnClose = true;
+    let opener = null;
 
     function isEnabled() {
         return enabled;
@@ -37,7 +38,7 @@ export function mountScheduleMenu() {
     function restoreFocus() {
         if (!page.classList.contains('active') || document.querySelector('dialog[open], .modal.active')) return;
         const desktopTrigger = document.getElementById('schedule-more')?.querySelector('summary');
-        const target = [activeTrigger(), trigger, desktopTrigger].find(element => element?.getClientRects().length);
+        const target = [opener, activeTrigger(), trigger, desktopTrigger].find(element => element?.getClientRects().length);
         target?.focus({ preventScroll: true });
     }
 
@@ -111,6 +112,7 @@ export function mountScheduleMenu() {
         if (!isExclusive()) hideScheduleActions(false);
         renderActions();
         restoreOnClose = true;
+        opener = document.activeElement;
         menu.showModal();
         positionMenu();
         trigger.setAttribute('aria-expanded', 'true');

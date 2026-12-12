@@ -1,5 +1,4 @@
 """微信小程序登录、独立绑定及专用数据接口。"""
-from datetime import datetime
 import re
 from flask import Blueprint, jsonify, request, current_app
 from auth import require_wechat_session, require_admin
@@ -12,6 +11,7 @@ from services.wechat_account_service import get_account, bind_account, unbind_ac
 from services.wechat_access import require_wechat_account
 from services import urp_service as urp
 from services.ad_config_service import get_ad_config
+from services.member_service import membership_status
 from services.ad_service import EVENT_COLUMNS, record_ad_event
 from services.config_service import get_current_urp_url
 from services.login_rate_limit_service import begin_login_attempt, login_limit_response
@@ -26,30 +26,14 @@ def body():
 
 
 def membership_summary(username):
-    summary = {'is_member': False, 'member_type': None, 'expire_time': None, 'is_expired': False}
     if not username:
-        return summary
+        return membership_status(None)
     with get_db() as conn:
         row = conn.execute(
             'SELECT member_type, expire_time FROM memberships WHERE username = ?',
             (username,),
         ).fetchone()
-    if not row:
-        return summary
-    expire_time = row['expire_time']
-    expire_value = expire_time.isoformat() if isinstance(expire_time, datetime) else (str(expire_time) if expire_time is not None else None)
-    try:
-        expire_dt = expire_time if isinstance(expire_time, datetime) else datetime.fromisoformat(expire_value)
-        is_expired = datetime.now() > expire_dt
-    except (TypeError, ValueError):
-        is_expired = True
-    summary.update({
-        'is_member': not is_expired,
-        'member_type': row['member_type'] if not is_expired else None,
-        'expire_time': expire_value,
-        'is_expired': is_expired,
-    })
-    return summary
+    return membership_status(row)
 
 
 @wechat_bp.post('/api/wechat/session')
@@ -181,7 +165,13 @@ def refresh_events(account):
 @wechat_bp.get('/api/wechat/exams')
 @require_wechat_account()
 def exams(account):
-    return jsonify(success=True, exams=urp.get_exams(account['username']))
+    return _exam_response(account['username'])
+
+
+def _exam_response(username, message=''):
+    stale = urp.is_calendar_cache_stale(username, 'exams')
+    return jsonify(success=True, exams=[] if stale else urp.get_exams(username),
+                   cache_stale=stale, message='学期已变更，请更新考试安排' if stale else message)
 
 
 @wechat_bp.post('/api/wechat/update_exams')
@@ -190,7 +180,7 @@ def update_exams(account):
     from urp import URP_query
     query = URP_query(get_current_urp_url(), account['username'])
     query.exam_cx()
-    return jsonify(success=True, exams=urp.get_exams(account['username']), message='考试安排已更新')
+    return _exam_response(account['username'], '考试安排已更新')
 
 
 @wechat_bp.get('/api/wechat/historical_schedule')

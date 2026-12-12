@@ -324,8 +324,25 @@ def get_current_urp_url():
     return current
 
 
+@contextmanager
+def _config_file_lock():
+    """锁住独立文件，确保替换配置文件时多个 worker 仍使用同一把锁。"""
+    path = os.path.abspath(CONFIG_FILE) + '.lock'
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'a+b') as stream:
+        if os.name == 'nt':
+            import msvcrt
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream, fcntl.LOCK_EX)
+        # 关闭文件描述符时释放锁。
+        yield
+
+
 def update_config(mutator):
-    with _CONFIG_LOCK:
+    with _CONFIG_LOCK, _config_file_lock():
         if has_request_context():
             request.environ.pop('urp.config_snapshot', None)
         config = get_config()

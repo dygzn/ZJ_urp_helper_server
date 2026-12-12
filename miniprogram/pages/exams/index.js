@@ -14,7 +14,7 @@ Page({
 
   onShow() {
     app.watchAccountPage(this);
-    if (!this.hasLoaded) return this.loadExams();
+    if (!this.data.updating) return this.loadExams();
   },
 
   onUnload() {
@@ -23,7 +23,6 @@ Page({
   },
 
   clearAccountData() {
-    this.hasLoaded = false;
     this.pendingRefresh = null;
     this.setData({ loading: false, bound: false, errorMessage: '', updating: false, exams: [] });
   },
@@ -50,7 +49,7 @@ Page({
       })
       .then(response => {
         if (!response || !app.isCurrentAccountRequest(this, context)) return null;
-        this.showExams(response.exams || []);
+        this.showExams(response);
         return response;
       })
       .catch(error => {
@@ -64,8 +63,12 @@ Page({
       });
   },
 
-  showExams(items) {
-    this.hasLoaded = true;
+  showExams(response) {
+    const items = response.exams || [];
+    if (response.cache_stale) {
+      this.setData({ loading: false, bound: true, exams: [], errorMessage: '学期已变更，请点击右上角“更新”获取本学期考试安排。' });
+      return;
+    }
     this.setData({
       bound: true,
       loading: false,
@@ -97,7 +100,7 @@ Page({
         }
         if (!Array.isArray(response.exams)) return this.loadExams();
         app.beginAccountRequest(this);
-        this.showExams(response.exams);
+        this.showExams(response);
         return response;
       })
       .catch(error => {

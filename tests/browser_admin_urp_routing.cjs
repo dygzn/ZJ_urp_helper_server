@@ -54,6 +54,8 @@ async function checkRouting(browser, width, colorScheme) {
         await page.goto('http://urp-admin.test/');
         await page.locator('#admin-key').fill('routing-test-key');
         await page.locator('#admin-login-form button[type="submit"]').click();
+        await page.locator('#admin-panel').waitFor();
+        if (await page.locator('.admin-nav-toggle').isVisible()) await page.locator('.admin-nav-toggle').click();
         await page.getByRole('tab', { name: '系统配置' }).click();
 
         const table = page.getByRole('table', { name: '线路使用情况' });

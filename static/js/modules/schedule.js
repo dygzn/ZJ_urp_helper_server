@@ -604,6 +604,34 @@ export function syncWeekSelectLabels() {
     }
 }
 
+function syncScheduleClock(panel) {
+    const times = state.userIsFreshman ? PERIOD_TIMES_FRESHMAN : PERIOD_TIMES_DEFAULT;
+    const now = Date.now();
+    const local = new Date(now + 8 * 3600000);
+    const minute = local.getUTCHours() * 60 + local.getUTCMinutes();
+    const minutes = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
+    const slot = times.findIndex(time => minutes(time.start) <= minute && minute < minutes(time.end));
+    const today = panel.querySelector('.schedule-column-today');
+    panel.querySelectorAll('.course-live').forEach(card => card.classList.remove('course-live'));
+    panel.querySelectorAll('.has-clock').forEach(item => item.classList.remove('has-clock'));
+    if (!today) return;
+    const rows = panel.querySelector('.schedule-grid')?.classList.contains('has-evening') ? 10 : 8;
+    if (slot >= 0 && slot < rows) {
+        const offset = (minute - minutes(times[slot].start)) / (minutes(times[slot].end) - minutes(times[slot].start));
+        today.style.setProperty('--clock-position', (slot + offset) * 100 / rows + '%');
+        today.classList.add('has-clock');
+    }
+    today.querySelectorAll('button[data-course-id]').forEach(card => {
+        const course = state.currentScheduleMap.get(card.dataset.courseId);
+        if (!course || course.kind === 'exam') return;
+        const raw = course.raw;
+        const active = raw?.start_at && raw?.end_at
+            ? Date.parse(raw.start_at) <= now && now < Date.parse(raw.end_at)
+            : slot >= 0 && slot + 1 >= course.section && slot + 1 < course.section + course.duration;
+        card.classList.toggle('course-live', active);
+    });
+}
+
 export function updateScheduleDates(week) {
     // 同步下拉框
     const select = document.getElementById('week-select');
@@ -614,6 +642,12 @@ export function updateScheduleDates(week) {
 
     const activeStart = currentSemesterStartValue();
     const today = getCalendarChinaToday();
+    const compact = window.matchMedia?.('(max-width: 768px)')?.matches;
+    const quickRange = document.querySelector('.week-quickbar span');
+    if (quickRange) {
+        const short = day => getCalendarDate(activeStart, week, day).slice(5).replace('-', '/');
+        quickRange.textContent = activeStart ? `${short(1)} – ${short(7)}` : '本周课表';
+    }
     const range = document.getElementById('schedule-desktop-range');
     if (range) {
         range.textContent = activeStart
@@ -652,7 +686,8 @@ export function updateScheduleDates(week) {
             const [, month, dayOfMonth] = date.split('-');
             const m = Number(month);
             const d = Number(dayOfMonth);
-            dateEl.textContent = `${m}月${d}日`;
+            dateEl.textContent = compact ? `${m}/${d}` : `${m}月${d}日`;
+            dateEl.setAttribute('aria-label', `${m}月${d}日`);
 
             // 高亮今天
             if (dayEl) {
@@ -660,6 +695,7 @@ export function updateScheduleDates(week) {
             }
             if (column) column.classList.toggle('schedule-column-today', date === today);
         }
+        syncScheduleClock(panel);
     });
 }
 
@@ -671,9 +707,22 @@ export function mountSchedule(container, { scheduleWeek = null } = {}) {
     initScheduleSwipe();
     initScheduleActions();
     mountScheduleMenu();
+    let clockDate = getCalendarChinaToday();
+    const tick = () => {
+        if (!state.currentWeek || document.hidden) return;
+        const today = getCalendarChinaToday();
+        if (today !== clockDate) {
+            clockDate = today;
+            updateScheduleDates(state.currentWeek);
+        } else {
+            document.querySelectorAll('.schedule-week-panel.is-current').forEach(syncScheduleClock);
+        }
+    };
+    resources.setInterval(tick, 30000);
+    resources.listen(document, 'visibilitychange', tick);
     mountScheduleEditor();
     const mobileQuery = typeof window !== 'undefined' ? window.matchMedia?.('(max-width: 768px)') : null;
-    if (mobileQuery) resources.listen(mobileQuery, 'change', syncWeekSelectLabels);
+    if (mobileQuery) resources.listen(mobileQuery, 'change', () => updateScheduleDates(state.currentWeek));
     return refreshScheduleDisplay(scheduleWeek);
 }
 

@@ -117,8 +117,12 @@ document.addEventListener('DOMContentLoaded', function() {
         event.preventDefault();
         const next = buttons[nextIndex];
         switchTab(next.dataset.tab);
-        next.focus({preventScroll: true});
+        next.focus();
+        next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
+    const nav = document.querySelector('.admin-nav-toggle');
+    const selected = document.querySelector('.tab-btn.active');
+    if (nav && selected) nav.firstElementChild.textContent = selected.textContent.trim();
     initializeUrpRoutingForm();
     // 检查是否已登录（从sessionStorage获取）
     const savedKey = sessionStorage.getItem('admin_key');
@@ -182,9 +186,18 @@ function showAdminPanel() {
 }
 
 function adminLogout() {
+    if (adHasChanges() && !confirm('退出将丢弃未保存的广告草稿，确认退出？')) return;
     stopUserGrowthRefresh();
     if (typeof AdminChat !== 'undefined') AdminChat.unmount();
     resetUrpRouting();
+    expiryController?.abort();
+    expiryController = null;
+    resetAdvertisementDraft();
+    pendingGrant = null;
+    resetMemberQuery();
+    document.getElementById('grant-username').value = '';
+    memberExpiry = null;
+    document.getElementById('expiry-report').replaceChildren();
     adminKey = null;
     sessionStorage.removeItem('admin_key');
     document.getElementById('admin-login').style.display = 'flex';
@@ -192,7 +205,21 @@ function adminLogout() {
 }
 
 // ==================== 标签页切换 ====================
+function toggleAdminNavigation(button, open = button.getAttribute('aria-expanded') !== 'true') {
+    button.setAttribute('aria-expanded', String(open));
+    button.lastElementChild.textContent = open ? '收起栏目' : '切换栏目';
+    document.getElementById('admin-nav').classList.toggle('expanded', open);
+}
+
 function switchTab(tabName) {
+    const toggle = document.querySelector('.admin-nav-toggle');
+    if (toggle) {
+        const current = document.querySelector(`.tab-btn[data-tab="${tabName}"]`);
+        if (current) document.getElementById('admin-nav-current').textContent = current.textContent.trim();
+        if (toggle.offsetWidth && !document.activeElement?.matches('.tab-btn:focus-visible')) {
+            toggleAdminNavigation(toggle, false);
+        }
+    }
     if (tabName !== 'users') stopUserGrowthRefresh();
     if (tabName !== 'chat' && typeof AdminChat !== 'undefined') AdminChat.unmount();
     const tabBtns = document.querySelectorAll('.tab-btn');
@@ -232,11 +259,10 @@ function switchTab(tabName) {
     } else if (tabName === 'config') {
         loadSystemConfig();
     } else if (tabName === 'members') {
-        loadAdminMembers();
+        refreshMemberPanel();
         loadConfig();
     } else if (tabName === 'withdrawals') {
-        loadAdminWithdrawals();
-        loadCommissionStats();
+        refreshWithdrawals();
     }
 }
 
@@ -782,7 +808,7 @@ function displayConfig(config) {
         const required = config.grades_require_member !== false;
         gradesMemberRequired.checked = required;
         if (gradesMemberStatus) {
-            gradesMemberStatus.textContent = required ? '当前：需要初级会员' : '当前：无需会员';
+            gradesMemberStatus.textContent = required ? '当前：需要基础会员' : '当前：无需会员';
         }
     }
     const memberPageEnabled = document.getElementById('member-page-enabled');
@@ -886,7 +912,7 @@ async function handleUpdateDatabase(event) {
 async function handleMigrateSqliteData() {
     const status = document.getElementById('database-config-status');
     const sqlitePath = document.getElementById('database-sqlite-path').value.trim() || 'data/urp_helper.db';
-    if (!confirm('确定要把本机 SQLite 数据导入当前数据库吗？已有相同主键的数据会被覆盖。')) {
+    if (!confirm('确定要把本机 SQLite 数据导入当前数据库吗？已有相同主键的数据会被覆盖。若包含实验站绑定，请确保 LAB_CREDENTIAL_KEY 与源库一致。')) {
         return;
     }
     if (status) {
@@ -906,7 +932,7 @@ async function handleMigrateSqliteData() {
         if (data.success) {
             const total = Object.values(data.data || {}).reduce((sum, value) => sum + (typeof value === 'number' ? value : 0), 0);
             if (status) {
-                status.textContent = `${data.message || '导入完成'}，共导入 ${total} 条记录`;
+                status.textContent = `${data.message || '导入完成'}，共导入 ${total} 条记录，其中实验站绑定 ${data.data?.lab_credentials || 0} 条`;
                 status.className = 'config-inline-status config-inline-status-success';
             }
         } else {
@@ -928,6 +954,7 @@ async function handleUpdateGradesMemberRequired() {
     const checkbox = document.getElementById('grades-member-required');
     const status = document.getElementById('grades-member-status');
     const required = !!checkbox.checked;
+    checkbox.disabled = true;
     if (status) {
         status.textContent = '保存中...';
     }
@@ -944,7 +971,7 @@ async function handleUpdateGradesMemberRequired() {
         const data = await response.json();
         if (data.success) {
             if (status) {
-                status.textContent = required ? '当前：需要初级会员' : '当前：无需会员';
+                status.textContent = required ? '当前：需要基础会员' : '当前：无需会员';
             }
         } else {
             checkbox.checked = !required;
@@ -959,6 +986,8 @@ async function handleUpdateGradesMemberRequired() {
             status.textContent = '保存失败';
         }
         console.error('保存查成绩权限失败:', error);
+    } finally {
+        checkbox.disabled = false;
         showAdminToast('网络错误，请重试', 'error');
     }
 }
@@ -969,6 +998,7 @@ async function handleUpdateMemberPageEnabled() {
     if (!checkbox) return;
 
     const enabled = !!checkbox.checked;
+    checkbox.disabled = true;
     if (status) {
         status.textContent = '保存中...';
     }
@@ -1001,6 +1031,8 @@ async function handleUpdateMemberPageEnabled() {
         }
         console.error('保存前端充值页面显示设置失败:', error);
         showAdminToast('网络错误，请重试', 'error');
+    } finally {
+        checkbox.disabled = false;
     }
 }
 
@@ -1681,13 +1713,112 @@ function loadTodayActivity() {
 }
 
 // ==================== 会员管理 ====================
+let memberExpiry = null;
+let expiryController = null;
+let memberQueryId = 0;
+let memberDetail = null;
+let pendingGrant = null;
+
+function showMemberView(button) {
+    document.querySelectorAll('.member-views button').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+    document.querySelectorAll('.member-pane').forEach(panel => { panel.hidden = panel.dataset.pane !== button.dataset.view; });
+    if (button.dataset.view === 'report') loadMemberExpiry();
+}
+
+function hideMemberActions() {
+    memberDetail = null;
+    const form = document.querySelector?.('.member-grant-form');
+    if (form) form.hidden = true;
+    const history = document.getElementById('member-history');
+    if (history) {
+        history.hidden = true;
+        history.open = false;
+        history.querySelector('.withdraw-history').replaceChildren();
+    }
+}
+
+function resetMemberQuery() {
+    memberQueryId++;
+    hideMemberActions();
+    document.getElementById('members-list').replaceChildren();
+    document.getElementById('grant-member-msg').textContent = '';
+}
+
+function refreshMemberPanel(username = '') {
+    if ((username || !document.querySelector('[data-pane="lookup"]').hidden)
+        && (!username || document.getElementById('grant-username').value.trim() === username)) {
+        loadAdminMembers(username);
+    }
+    if (!document.querySelector('[data-pane="report"]').hidden) loadMemberExpiry();
+}
+
+async function loadMemberExpiry() {
+    const report = document.getElementById('expiry-report');
+    expiryController?.abort();
+    const controller = new AbortController();
+    expiryController = controller;
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    memberExpiry = null;
+    report.textContent = '正在统计会员到期时间…';
+    try {
+        const response = await fetch('/api/admin/members/expiry', {
+            headers: { 'X-Admin-Key': adminKey }, cache: 'no-store', signal: controller.signal
+        });
+        const result = await response.json();
+        if (controller !== expiryController) return;
+        if (!response.ok || !result.success) throw new Error();
+        memberExpiry = result.data;
+        renderMemberExpiry();
+    } catch {
+        if (controller !== expiryController) return;
+        memberExpiry = null;
+        report.textContent = '到期分布加载失败，请点击刷新重试。';
+    } finally {
+        clearTimeout(timeout);
+        if (controller === expiryController) expiryController = null;
+    }
+}
+
+function renderMemberExpiry() {
+    if (!memberExpiry) return;
+    const { active, expired, invalid, unbound, durations, months, generated_at } = memberExpiry;
+    const monthly = document.getElementById('expiry-view').value === 'months';
+    const week = durations[0].count;
+    const metrics = [['有效会员', active], ['7 天内到期', week],
+        ['30 天内到期', week + durations[1].count], ['已过期', expired]];
+    const bars = (monthly ? months : durations).map(({ month, max_days, count }, i) => {
+        const lower = i ? durations[i - 1]?.max_days : 0;
+        const label = monthly ? month : !i ? '7 天内' :
+            max_days ? `${lower}–${max_days} 天` : `超过 ${lower} 天`;
+        const percent = active ? count / active * 100 : 0;
+        const share = percent > 0 && percent < 0.1 ? '&lt;0.1' : percent.toFixed(1);
+        return `<div class="expiry-row">
+            <span>${escapeHtml(label)}</span>
+            <div class="expiry-track" aria-hidden="true"><div style="width:${percent}%"></div></div>
+            <strong>${count} 人</strong><span>${share}%</span>
+        </div>`;
+    }).join('');
+    const time = escapeHtml(generated_at.slice(0, 16).replace('T', ' '));
+    const note = monthly ? '仅列出有会员到期的月份' : '每段含上限，不含下限，7 天内含当前时刻';
+    document.getElementById('expiry-report').innerHTML = `
+        <div class="expiry-metrics">${metrics.map(([name, value]) =>
+            `<div>${name}<strong>${value}</strong></div>`).join('')}</div>
+        ${active ? `<div class="expiry-bars">${bars}</div>` : '<p>暂无有效会员</p>'}
+        <div class="config-desc">占比按有效会员计算。30 天内含 7 天内到期人数。${note}。</div>
+        ${unbound ? `<div class="config-desc">有效会员中有 ${unbound} 人无历史绑定记录，不计入用户统计页的会员人数。</div>` : ''}
+        <div class="config-desc">截至 ${time}（北京时间）· 按会员表每人统计一次，不含已撤销记录${invalid ? ` · 到期时间异常 ${invalid} 人，已排除` : ''}</div>`;
+}
+
 async function loadAdminMembers(usernameArg = '') {
     const listDiv = document.getElementById('members-list');
     const input = document.getElementById('grant-username');
     const username = (usernameArg || (input ? input.value : '') || '').trim();
+    const queryId = ++memberQueryId;
+    hideMemberActions();
+    const isCurrent = () => queryId === memberQueryId && input.value.trim() === username;
 
     if (!username) {
-        listDiv.innerHTML = '<div class="empty-state">\u8f93\u5165\u5b66\u53f7\u540e\u67e5\u8be2\u6216\u8c03\u6574\u4f1a\u5458\u72b6\u6001</div>';
+        listDiv.textContent = '查询后可查看到期时间、办理续费或撤销会员。';
         return;
     }
 
@@ -1695,17 +1826,20 @@ async function loadAdminMembers(usernameArg = '') {
     try {
         const resp = await fetch(`/api/admin/members?username=${encodeURIComponent(username)}`, { headers: { 'X-Admin-Key': adminKey } });
         const data = await resp.json();
+        if (!isCurrent()) return;
         if (!data.success) {
-            listDiv.innerHTML = `<p style="color:var(--error);">${data.message || '\u67e5\u8be2\u5931\u8d25'}</p>`;
+            listDiv.textContent = data.message || '查询失败';
             return;
         }
         renderAdminMemberDetail(data.data);
     } catch (e) {
+        if (!isCurrent()) return;
         listDiv.innerHTML = '<p style="color:var(--error);">\u7f51\u7edc\u9519\u8bef\uff0c\u8bf7\u91cd\u8bd5</p>';
     }
 }
 
 function queryAdminMember() {
+    document.getElementById('grant-member-msg').textContent = '';
     loadAdminMembers();
 }
 
@@ -1716,25 +1850,22 @@ function renderAdminMemberDetail(data) {
         return;
     }
 
-    const typeMap = { basic: '\u521d\u7ea7\u4f1a\u5458', advanced: '\u9ad8\u7ea7\u4f1a\u5458' };
+    const typeMap = { basic: '基础会员', advanced: '支持版' };
     const member = data.membership;
-    const now = new Date();
     let statusHtml = '<span class="member-status-expired">\u975e\u4f1a\u5458</span>';
     let memberRows = `
         <div class="withdraw-history-item"><span>\u5b66\u53f7</span><strong>${escapeHtml(data.username)}</strong></div>
-        <div class="withdraw-history-item"><span>\u7528\u6237\u7ed1\u5b9a</span><strong>${data.user_exists ? '\u5df2\u7ed1\u5b9a' : '\u672a\u5728 users \u8868\u627e\u5230'}</strong></div>`;
+        <div class="withdraw-history-item"><span>\u7528\u6237\u7ed1\u5b9a</span><strong>${data.user_exists ? '\u5df2\u7ed1\u5b9a' : '未在账号主表找到'}</strong></div>`;
 
     if (member) {
-        const expire = new Date(member.expire_time);
-        const valid = expire > now;
-        statusHtml = valid
-            ? '<span class="member-status-valid">\u6709\u6548</span>'
-            : '<span class="member-status-expired">\u5df2\u8fc7\u671f</span>';
+        const status = member.status;
+        statusHtml = status.is_member
+            ? '<span class="member-status-valid">有效</span>'
+            : `<span class="member-status-expired">${status.invalid_expiry ? '到期时间异常' : '已过期'}</span>`;
         memberRows += `
             <div class="withdraw-history-item"><span>\u4f1a\u5458\u7c7b\u578b</span><strong>${typeMap[member.member_type] || escapeHtml(member.member_type)}</strong></div>
-            <div class="withdraw-history-item"><span>\u5230\u671f\u65f6\u95f4</span><strong>${member.expire_time ? member.expire_time.slice(0, 19).replace('T', ' ') : '-'}</strong></div>
-            <div class="withdraw-history-item"><span>\u5f00\u901a\u65f6\u95f4</span><strong>${member.create_time ? member.create_time.slice(0, 19).replace('T', ' ') : '-'}</strong></div>`;
-        fillGrantForm(member.username, member.member_type, { preserveMessage: true });
+            <div class="withdraw-history-item"><span>\u5230\u671f\u65f6\u95f4</span><strong>${status.expire_time ? status.expire_time.slice(0, 19).replace('T', ' ') + '（北京时间）' : '-'}</strong></div>
+            <div class="withdraw-history-item"><span>\u5f00\u901a\u65f6\u95f4</span><strong>${member.create_time ? escapeHtml(member.create_time.slice(0, 19).replace('T', ' ')) : '-'}</strong></div>`;
     } else {
         memberRows += '<div class="withdraw-history-item"><span>\u4f1a\u5458\u72b6\u6001</span><strong>\u6682\u65e0\u4f1a\u5458\u8bb0\u5f55</strong></div>';
     }
@@ -1744,7 +1875,7 @@ function renderAdminMemberDetail(data) {
         ordersHtml = data.recent_orders.map(o => `
             <div class="withdraw-history-item">
                 <span>${typeMap[o.member_type] || escapeHtml(o.member_type || '-')} \u00a5${o.amount || '0'}</span>
-                <strong>${escapeHtml(o.status || '-')}</strong>
+                <strong>${escapeHtml(({ paid: '已支付', pending: '待支付', failed: '已失效' })[o.status] || o.status || '-')}</strong>
                 <span class="commission-muted">${o.create_time ? o.create_time.slice(0, 10) : ''}</span>
             </div>`).join('');
     }
@@ -1756,17 +1887,20 @@ function renderAdminMemberDetail(data) {
                 <strong>${statusHtml}</strong>
             </div>
             <div class="withdraw-history">${memberRows}</div>
-            <div class="withdraw-history-title">\u8fd1\u671f\u8ba2\u5355</div>
-            <div class="withdraw-history">${ordersHtml}</div>
         </div>`;
-}
-
-function fillGrantForm(username, memberType, { preserveMessage = false } = {}) {
-    document.getElementById('grant-username').value = username;
-    document.getElementById('grant-type').value = memberType || 'basic';
-    document.getElementById('grant-days').value = 180;
-    if (!preserveMessage) {
-        document.getElementById('grant-member-msg').textContent = '';
+    memberDetail = data;
+    const form = document.querySelector?.('.member-grant-form');
+    if (form) {
+        form.hidden = false;
+        const submit = form.querySelector('button[type="submit"]');
+        submit.disabled = Boolean(member?.status.invalid_expiry);
+        submit.textContent = member?.status.is_member ? '确认续费' : '确认开通';
+        form.querySelector('.btn-secondary').hidden = !member;
+        form.querySelector('.config-desc').textContent = member?.status.is_member && member.member_type === 'advanced'
+            ? '支持版仍有效，选择基础会员续费也会保留支持版。' : '有效期内从原到期日顺延，过期后从现在起算。';
+        const history = document.getElementById('member-history');
+        history.hidden = false;
+        history.querySelector('.withdraw-history').innerHTML = ordersHtml;
     }
 }
 
@@ -1774,8 +1908,27 @@ async function handleGrantMember(event) {
     event.preventDefault();
     const username = document.getElementById('grant-username').value.trim();
     const memberType = document.getElementById('grant-type').value;
-    const days = parseInt(document.getElementById('grant-days').value);
+    const days = document.getElementById('grant-days').valueAsNumber;
     const msgDiv = document.getElementById('grant-member-msg');
+    if (!memberDetail || memberDetail.username !== username || !Number.isSafeInteger(days) || days < 1) return;
+    const member = memberDetail.membership;
+    const before = member?.status.expire_time;
+    if (member?.status.invalid_expiry) return;
+    const target = new Date(Math.max(Date.now(), before ? Date.parse(before) : 0) + days * 86400000);
+    if (!Number.isFinite(target.getTime()) || new Date(target.getTime() + 8 * 3600000).getUTCFullYear() > 9999) {
+        msgDiv.textContent = '天数超出可用范围。';
+        return;
+    }
+    const newDate = new Date(target.getTime() + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
+    const type = memberType === 'advanced' || (member?.status.is_member && member.member_type === 'advanced') ? '支持版' : '基础会员';
+    const payload = { username, member_type: memberType, days, expected_expiry: member?.expire_time ?? null };
+    const fingerprint = JSON.stringify(payload);
+    if (!confirm(`确认为 ${username} 增加 ${days} 天${type}？\n原到期时间　${before?.slice(0, 16).replace('T', ' ') || '未开通'}\n预计到期　　${newDate}（北京时间）${memberDetail.user_exists ? '' : '\n注意：当前学号没有绑定记录。'}`)) return;
+    if (pendingGrant?.fingerprint !== fingerprint) {
+        const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+        pendingGrant = { fingerprint, id };
+    }
+    payload.request_id = pendingGrant.id;
     const submitBtn = document.querySelector?.('.member-grant-form button[type="submit"]') || null;
     if (submitBtn?.disabled) return;
     if (submitBtn) {
@@ -1788,25 +1941,30 @@ async function handleGrantMember(event) {
         const resp = await fetch('/api/admin/members/grant', {
             method: 'POST',
             headers: { 'X-Admin-Key': adminKey, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username, member_type: memberType, days })
+            body: JSON.stringify(payload)
         });
         const data = await resp.json();
+        if (memberDetail?.username !== username) return;
         if (data.success) {
+            pendingGrant = null;
             msgDiv.className = 'member-form-msg member-form-msg-success';
             msgDiv.textContent = data.message;
             showAdminToast(data.message || '会员开通成功', 'success');
-            loadAdminMembers(username);
+            refreshMemberPanel(username);
         } else {
             msgDiv.className = 'member-form-msg member-form-msg-error';
             msgDiv.textContent = data.message || '\u64cd\u4f5c\u5931\u8d25';
         }
     } catch (e) {
+        if (memberDetail?.username !== username) return;
+        hideMemberActions();
+        document.getElementById('members-list').replaceChildren();
         msgDiv.className = 'member-form-msg member-form-msg-error';
-        msgDiv.textContent = '\u7f51\u7edc\u9519\u8bef\uff0c\u8bf7\u91cd\u8bd5';
+        msgDiv.textContent = '操作结果待核实，请先查询最新到期时间，避免重复续费。';
     } finally {
         if (submitBtn) {
             submitBtn.disabled = false;
-            submitBtn.textContent = '确认开通';
+            submitBtn.textContent = member?.status.is_member ? '确认续费' : '确认开通';
         }
     }
 }
@@ -1835,7 +1993,7 @@ async function revokeMember(username) {
             const msgDiv = document.getElementById('grant-member-msg');
             msgDiv.className = 'member-form-msg member-form-msg-success';
             msgDiv.textContent = data.message;
-            loadAdminMembers(username);
+            refreshMemberPanel(username);
         } else {
             showAdminToast(data.message || '\u64a4\u9500\u5931\u8d25', 'error');
         }
@@ -1847,6 +2005,29 @@ async function revokeMember(username) {
 // ==================== 提现审核 ====================
 let cachedAdminWithdrawals = new Map();
 const pendingWithdrawalReviews = new Set();
+
+function refreshWithdrawals() {
+    loadAdminWithdrawals();
+    loadCommissionStats();
+}
+
+async function reconcileCommission(button) {
+    if (button.disabled || !confirm('确认对历史首付订单进行核对并补记缺失的佣金和里程碑奖励？')) return;
+    button.disabled = true;
+    try {
+        const response = await fetch('/api/admin/commission/reconcile', {
+            method: 'POST', headers: { 'X-Admin-Key': adminKey }
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error();
+        showAdminToast(data.message, 'success');
+        refreshWithdrawals();
+    } catch {
+        showAdminToast('佣金核对失败，请重试', 'error');
+    } finally {
+        button.disabled = false;
+    }
+}
 
 async function loadAdminWithdrawals() {
     const listDiv = document.getElementById('withdrawals-list');
@@ -1918,11 +2099,10 @@ async function approveWithdrawal(id) {
         const data = await resp.json();
         if (data.success) {
             showAdminToast('提现审核已通过', 'success');
-            loadAdminWithdrawals();
-            loadCommissionStats();
         } else {
             showAdminToast(data.message || '操作失败', 'error');
         }
+        if (data.success || resp.status === 409) refreshWithdrawals();
     } catch (e) {
         showAdminToast('网络错误，请重试', 'error');
     } finally {
@@ -1945,11 +2125,10 @@ async function rejectWithdrawal(id) {
         const data = await resp.json();
         if (data.success) {
             showAdminToast('提现申请已拒绝', 'success');
-            loadAdminWithdrawals();
-            loadCommissionStats();
         } else {
             showAdminToast(data.message || '操作失败', 'error');
         }
+        if (data.success || resp.status === 409) refreshWithdrawals();
     } catch (e) {
         showAdminToast('网络错误，请重试', 'error');
     } finally {

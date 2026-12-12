@@ -224,12 +224,14 @@
                 <div class="home-columns">
                     <div class="home-overview-stage">
                         <section class="urgent-card" aria-labelledby="home-next-title">
-                            <div class="urgent-header"><h2 id="home-next-title">接下来</h2><button class="refresh-btn" type="button" onclick="refreshUrgentEvent()" aria-label="刷新课程和考试安排"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+                            <div class="urgent-header"><h2 id="home-next-title">接下来</h2><button class="refresh-btn" type="button" onclick="refreshUrgentEvent()" aria-label="刷新提醒"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
   <path d="M21 3v5h-5" />
   <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-  <path d="M8 16H3v5" /></svg><span>刷新</span></button></div>
+  <path d="M8 16H3v5" /></svg><span>刷新提醒</span></button></div>
                             <div id="urgent-content" class="urgent-content"><div class="loading">正在读取课程和考试安排…</div></div>
                         </section>
+                        <div class="home-followup" id="home-followup" hidden></div>
+                        <div class="home-source" id="home-source" hidden></div>
                         <section class="home-exams" id="home-exams" aria-labelledby="home-exams-title" hidden>
                             <div class="home-exams-heading"><h2 id="home-exams-title">两周内考试</h2><button class="home-agenda-link" type="button" onclick="openHomeShortcut('exams')">全部考试 <span aria-hidden="true">→</span></button></div>
                             <ol class="home-agenda-list" id="home-exams-list"></ol>
@@ -238,7 +240,7 @@
                     <div class="home-tools">
                         <section class="home-tool-group home-pro-group" aria-labelledby="home-pro-title">
                             <div class="home-group-head">
-                                <h2 id="home-pro-title">实用教务工具</h2>
+                                <h2 id="home-pro-title">实用教务工具</h2><span id="tools-unlocked" hidden>已解锁</span>
                                 {% if member_page_enabled | default(true) %}
                                 <button class="home-group-link" type="button" onclick="openHomeShortcut('member')">会员权益 <span aria-hidden="true">→</span></button>
                                 {% endif %}
@@ -269,7 +271,7 @@
                         {% if member_page_enabled | default(true) %}
                         <section id="home-member-banner" class="home-member-banner" aria-labelledby="home-member-title">
                             <div class="home-member-copy">
-                                <strong id="home-member-title">初级会员 3 元 / 半年，解锁以上实用功能</strong>
+                                <strong id="home-member-title">基础会员 3 元 / 180 天，解锁以上实用功能</strong>
                                 <time id="home-member-expiry" hidden></time>
                                 <span id="home-member-desc">开通即用、续费顺延，邀请同学还可赚返佣</span>
                             </div>
@@ -335,6 +337,11 @@
             <div id="page-schedule" class="page">
                 <div class="page-access-gate" data-page-access-gate hidden></div>
                 <div class="schedule-container">
+                    <div class="week-quickbar">
+                        <span></span>
+                        <button type="button" onclick="returnToCurrentScheduleWeek()">回到本周</button>
+                        <button id="schedule-quick-action" type="button" aria-haspopup="dialog" aria-controls="schedule-action-menu" onclick="window.ScheduleActionsMenu?.toggle()">课表操作</button>
+                    </div>
                     <div id="schedule-message" class="schedule-message" style="display:none;"></div>
                     <div id="schedule-content" class="schedule-content schedule-swipe-viewport" aria-label="日程表周次切换区域" tabindex="-1">
                         <div id="schedule-swipe-track" class="schedule-swipe-track">
@@ -678,14 +685,14 @@
                         <section class="member-offer" aria-labelledby="member-basic-title">
                             <div class="member-offer-head">
                                 <h3 id="member-basic-title">基础会员</h3>
-                                <p class="member-offer-price"><strong>¥3</strong><span>/ 半年</span></p>
+                                <p class="member-offer-price"><strong>¥3</strong><span>/ 180 天</span></p>
                             </div>
                             <div class="member-offer-body">
                                 <ul class="member-benefits" role="list">
                                     {{ member_tool_benefits(grades_require_member | default(true)) }}
                                 </ul>
                                 <div class="member-offer-action">
-                                    <button class="btn-primary" type="button" onclick="showPayDialog('basic')">开通基础会员</button>
+                                    <button class="btn-primary" type="button" id="member-buy" onclick="showPayDialog('basic')">开通基础会员</button>
                                     <p>到期前续费，有效期自动顺延</p>
                                 </div>
                             </div>
@@ -695,11 +702,11 @@
                             <section class="member-support" aria-labelledby="member-support-title">
                                 <div class="member-support-head">
                                     <h3 id="member-support-title">支持项目维护</h3>
-                                    <p class="member-offer-price"><strong>¥5</strong><span>/ 半年</span></p>
+                                    <p class="member-offer-price"><strong>¥5</strong><span>/ 180 天</span></p>
                                 </div>
-                                <p class="member-support-note">你什么也不会额外得到，但是会让管理员很开心</p>
+                                <p class="member-support-note">多付的 2 元用于支持项目维护，两种方案的会员权益相同。</p>
                                 <div class="member-support-action">
-                                    <span>含相同的基础会员权益</span>
+                                    <span>支持版 · 180 天</span>
                                     <button class="btn-secondary" type="button" onclick="showPayDialog('advanced')">支持维护</button>
                                 </div>
                             </section>

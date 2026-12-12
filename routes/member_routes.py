@@ -5,11 +5,12 @@ import os
 import hmac
 import traceback
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 from flask import Blueprint, request, jsonify
 from database import get_db
 from auth import require_binding
 from services.member_service import (
+    extend_membership, member_now, membership_status, projected_expiry, _parse_datetime,
     _generate_md5,
     _get_server_url,
     _money,
@@ -19,7 +20,6 @@ from services.member_service import (
     get_invitation_earning_total,
     get_referral_milestone_status,
     get_referral_progress,
-    record_membership_event,
 )
 from services.invitation_service import build_invitation_url, get_invitation_link, get_or_create_invitation_link
 from constants import PAY_API_URL, MERCHANT_NUM, PAY_SECRET_KEY, MEMBER_PRICES, MEMBER_DURATION_DAYS, DATA_DIR
@@ -58,28 +58,6 @@ def _lock_order(conn, order_no):
     ).fetchone()
 
 
-def _lock_membership_state(conn, username):
-    """锁定同一学号的会员状态，避免不同订单并发续费互相覆盖。"""
-    if hasattr(conn, 'conn'):
-        # user_account 是每个学号唯一的一行；锁它可以把同一账号的
-        # 不同订单串行化。随后对会员行使用当前读，确保看见前一笔续费。
-        conn.execute(
-            'SELECT username FROM user_account WHERE username = ? FOR UPDATE',
-            (username,),
-        ).fetchone()
-        return conn.execute(
-            'SELECT member_type, expire_time FROM memberships WHERE username = ? FOR UPDATE',
-            (username,),
-        ).fetchone()
-
-    # SQLite 的 _lock_order 已经通过 BEGIN IMMEDIATE 锁住整个写事务，
-    # 这里保持同一查询接口即可。
-    return conn.execute(
-        'SELECT member_type, expire_time FROM memberships WHERE username = ?',
-        (username,),
-    ).fetchone()
-
-
 @member_bp.route('/api/member/status', methods=['GET'])
 @require_binding
 def member_status(user):
@@ -89,19 +67,14 @@ def member_status(user):
             'SELECT member_type, expire_time, create_time FROM memberships WHERE username = ?',
             (username,)
         ).fetchone()
-    if not row:
-        return jsonify({'success': True, 'data': {'is_member': False, 'member_type': None, 'expire_time': None}})
-    expire_dt = datetime.fromisoformat(row['expire_time'])
-    is_expired = datetime.now() > expire_dt
-    return jsonify({
-        'success': True,
-        'data': {
-            'is_member': not is_expired,
-            'member_type': row['member_type'] if not is_expired else None,
-            'expire_time': row['expire_time'],
-            'is_expired': is_expired
-        }
-    })
+    status = membership_status(row)
+    status['duration_days'] = MEMBER_DURATION_DAYS
+    if not status['invalid_expiry']:
+        try:
+            status['projected_expiry'] = projected_expiry(row, member_now(), MEMBER_DURATION_DAYS).isoformat()
+        except ValueError:
+            status['projected_expiry'] = None
+    return jsonify(success=True, data=status)
 
 
 @member_bp.route('/api/member/create_order', methods=['POST'])
@@ -119,20 +92,17 @@ def member_create_order(user):
     username = user['username']
     device_id = user['device_id']
     amount = MEMBER_PRICES[member_type]
-    now = datetime.now()
+    now = member_now()
 
     # 检查 5 分钟内是否有未支付的订单
     with get_db() as conn:
         membership = conn.execute(
             'SELECT expire_time FROM memberships WHERE username = ?', (username,)
         ).fetchone()
-        expire_base = now
-        if membership:
-            try:
-                expire_base = max(now, datetime.fromisoformat(membership['expire_time']))
-            except (TypeError, ValueError):
-                pass
-        projected_expire = expire_base + timedelta(days=MEMBER_DURATION_DAYS)
+        try:
+            projected_expire = projected_expiry(membership, now, MEMBER_DURATION_DAYS)
+        except ValueError as exc:
+            return jsonify(success=False, message=str(exc)), 409
         if projected_expire >= datetime(2028, 7, 1) and data.get('operation_warning_confirmed') is not True:
             return jsonify({
                 'success': False,
@@ -146,8 +116,8 @@ def member_create_order(user):
         ).fetchone()
 
     if recent and recent['pay_url']:
-        create_dt = datetime.fromisoformat(recent['create_time'])
-        if (now - create_dt).total_seconds() < 300:
+        create_dt = _parse_datetime(recent['create_time'])
+        if create_dt and 0 <= (now - create_dt).total_seconds() < 300:
             return jsonify({'success': True, 'data': {'order_no': recent['order_no'], 'pay_url': recent['pay_url'], 'existing': True}})
         else:
             # 超时订单标记为失败
@@ -241,41 +211,14 @@ def member_pay_notify():
                 ensure_invitation_earnings(conn, order_no=order_no)
                 return 'success'
 
-            paid_at = datetime.now()
+            paid_at = member_now()
             paid_at_iso = paid_at.isoformat()
             conn.execute(
                 "UPDATE orders SET status='paid', pay_time=? WHERE order_no=?",
                 (paid_at_iso, order_no)
             )
 
-            username = order['username']
-            member_type = order['member_type']
-            existing = _lock_membership_state(conn, username)
-            before_expire = existing['expire_time'] if existing else None
-
-            expire_base = paid_at
-            if existing:
-                try:
-                    existing_expire = datetime.fromisoformat(existing['expire_time'])
-                    if existing_expire > paid_at:
-                        expire_base = existing_expire
-                except (TypeError, ValueError):
-                    pass
-            new_expire = (expire_base + timedelta(days=MEMBER_DURATION_DAYS)).isoformat()
-            if existing:
-                final_type = 'advanced' if (member_type == 'advanced' or existing['member_type'] == 'advanced') else 'basic'
-                if member_type == 'advanced':
-                    final_type = 'advanced'
-                conn.execute(
-                    'UPDATE memberships SET member_type=?, expire_time=? WHERE username=?',
-                    (final_type, new_expire, username)
-                )
-            else:
-                conn.execute(
-                    'INSERT INTO memberships (username, member_type, expire_time, create_time) VALUES (?, ?, ?, ?)',
-                    (username, member_type, new_expire, paid_at_iso)
-                )
-            record_membership_event(conn, username, 'pay', before_expire, new_expire, paid_at_iso)
+            extend_membership(conn, order['username'], order['member_type'], MEMBER_DURATION_DAYS, 'pay')
 
             # Reconcile commission rows idempotently for this paid order.
             ensure_invitation_earnings(conn, order_no=order_no)
@@ -285,7 +228,7 @@ def member_pay_notify():
 
     except Exception:
         with open(os.path.join(DATA_DIR, 'pay_notify_errors.log'), 'a', encoding='utf-8') as f:
-            f.write(f'[{datetime.now().isoformat()}] {traceback.format_exc()}\n')
+            f.write(f'[{member_now().isoformat()}] {traceback.format_exc()}\n')
         return 'fail', 500
 
 
@@ -453,7 +396,7 @@ def invitation_withdraw(user):
 
         conn.execute(
             'INSERT INTO withdrawals (username, real_name, alipay_account, amount, status, create_time) VALUES (?, ?, ?, ?, ?, ?)',
-            (username, real_name, alipay_account, format(available.normalize(), 'f'), 'pending', datetime.now().isoformat())
+            (username, real_name, alipay_account, format(available.normalize(), 'f'), 'pending', member_now().isoformat())
         )
 
     return jsonify({'success': True, 'message': f'提现申请已提交，金额 ¥{available:.2f}，请等待管理员审核'})
@@ -481,7 +424,7 @@ def invitation_withdrawals(user):
 @require_binding
 def member_orders(user):
     username = user['username']
-    now = datetime.now()
+    now = member_now()
     with get_db() as conn:
         rows = conn.execute(
             'SELECT order_no, member_type, amount, pay_type, status, create_time, pay_time, pay_url FROM orders WHERE username=? ORDER BY create_time DESC LIMIT 20',
@@ -491,8 +434,8 @@ def member_orders(user):
     for r in rows:
         d = dict(r)
         if d['status'] == 'pending' and d['pay_url']:
-            create_dt = datetime.fromisoformat(d['create_time'])
-            if (now - create_dt).total_seconds() < 300:
+            create_dt = _parse_datetime(d['create_time'])
+            if create_dt and 0 <= (now - create_dt).total_seconds() < 300:
                 d['active_pay_url'] = d['pay_url']
                 d['expire_seconds'] = 300 - int((now - create_dt).total_seconds())
         result.append(d)

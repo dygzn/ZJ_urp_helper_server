@@ -77,7 +77,7 @@ test('home displays the membership expiry separately and clears it when there is
     vm.runInContext("currentUsername = 'student'; isGuestMode = false;", context);
 
     context.applyMemberPreviewUi({ is_member: true, member_type: 'advanced', expire_time: '4765-08-19 12:00:00' });
-    assert.equal(title.textContent, '高级会员生效中');
+    assert.equal(title.textContent, '支持版生效中');
     assert.equal(expiry.textContent, '有效期至 4765-08-19');
     assert.equal(expiry.dateTime, '4765-08-19');
     assert.equal(expiry.hidden, false);
@@ -178,4 +178,12 @@ test('all two-week exams remain visible alongside an earlier class without dupli
     assert.match(examList.innerHTML, /大学英语期末/);
     context.displayUrgentEvent({ next: exam, upcoming_exams: [exam] });
     assert.equal(examSection.hidden, true);
+});
+
+test('exam across two Monday boundaries uses the exact date', () => {
+    const { context, content } = homeContext();
+    vm.runInContext("getCalendarChinaToday = () => '2026-12-12'", context);
+    context.displayUrgentEvent({ next: { type: 'exam', title: '统计学', time: '2026-12-21 15:00-17:00' } });
+    assert.match(content.innerHTML, /12月21日 周一 15:00-17:00/);
+    assert.doesNotMatch(content.innerHTML, /下周一/);
 });

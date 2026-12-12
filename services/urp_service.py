@@ -701,7 +701,16 @@ def get_urgent_event(username):
     elif next_exam:
         next_event = next_exam
 
+    def cached_at(filename):
+        try:
+            modified = os.stat(user_data_file(username, filename)).st_mtime
+            return datetime.fromtimestamp(modified, CHINA).isoformat(timespec='minutes')
+        except OSError:
+            return None
+
     return {
+        'schedule_cached_at': None if schedule_cache_stale else cached_at('schedule.json'),
+        'exams_cached_at': None if exams_cache_stale else cached_at('exams.json'),
         'current': current_class,
         'next': next_event,
         'upcoming': upcoming_info['courses'],

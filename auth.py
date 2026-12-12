@@ -4,7 +4,7 @@
 from functools import wraps
 from urp.login import URPSessionExpiredError
 import hmac
-from datetime import datetime
+from services.member_service import membership_status
 from flask import request, jsonify
 from database import get_db
 from services.config_service import get_admin_key, get_config, get_current_urp_url
@@ -141,21 +141,9 @@ def require_member(level='basic'):
             user = get_user_by_device(device_id)
             if not user:
                 return jsonify({'success': False, 'message': '请先绑定账号后使用此功能'})
-            username = user['username']
-            with get_db() as conn:
-                row = conn.execute(
-                    'SELECT member_type, expire_time FROM memberships WHERE username = ?',
-                    (username,)
-                ).fetchone()
-            if not row:
-                level_name = '初级会员' if level == 'basic' else '高级会员'
-                return jsonify({'success': False, 'message': f'此功能需要{level_name}，请前往会员购买页面开通', 'require_member': level})
-            member_type = row['member_type']
-            expire_time = datetime.fromisoformat(row['expire_time'])
-            if datetime.now() > expire_time:
-                return jsonify({'success': False, 'message': '您的会员已过期，请前往会员购买页面续费', 'require_member': level})
-            if level == 'advanced' and member_type != 'advanced':
-                return jsonify({'success': False, 'message': '此功能需要高级会员，请前往会员购买页面升级', 'require_member': level})
+            allowed, error = _check_member_access(user['username'], level)
+            if not allowed:
+                return jsonify(error)
             return f(user=user, *args, **kwargs)
         return decorated_function
     return decorator
@@ -169,16 +157,18 @@ def _check_member_access(username, level):
         ).fetchone()
 
     if not row:
-        level_name = '初级会员' if level == 'basic' else '高级会员'
+        level_name = '基础会员' if level == 'basic' else '支持版'
         return False, {'success': False, 'message': f'此功能需要{level_name}，请前往会员购买页面开通', 'require_member': level}
 
     member_type = row['member_type']
-    expire_time = datetime.fromisoformat(row['expire_time'])
-    if datetime.now() > expire_time:
+    status = membership_status(row)
+    if status['invalid_expiry']:
+        return False, {'success': False, 'message': '会员到期时间异常，请联系管理员核对'}
+    if not status['is_member']:
         return False, {'success': False, 'message': '您的会员已过期，请前往会员购买页面续费', 'require_member': level}
 
     if level == 'advanced' and member_type != 'advanced':
-        return False, {'success': False, 'message': '此功能需要高级会员，请前往会员购买页面升级', 'require_member': level}
+        return False, {'success': False, 'message': '此功能需要支持版，请前往会员购买页面升级', 'require_member': level}
 
     return True, None
 

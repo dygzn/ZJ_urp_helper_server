@@ -111,6 +111,10 @@ export async function loadUrgentEvent() {
     const contentDiv = document.getElementById('urgent-content');
     renderHomeDate();
     renderHomeExams();
+    for (const id of ['home-followup', 'home-source']) {
+        const block = document.getElementById(id);
+        if (block) { block.hidden = true; block.textContent = ''; }
+    }
     if (state.countdownTimer) resources.clearInterval(state.countdownTimer);
     if (state.nextCountdownTimer) resources.clearInterval(state.nextCountdownTimer);
     state.countdownTimer = state.nextCountdownTimer = null;
@@ -169,10 +173,31 @@ export function formatMinutes(minutes) {
     return `${minutes}分钟`;
 }
 
+function renderHomeFollowup(data) {
+    const list = document.getElementById('home-followup');
+    const source = document.getElementById('home-source');
+    if (!list || !source) return;
+    const later = (data.upcoming || []).filter(item => item.status === 'upcoming'
+        && !(data.next?.type === 'class' && item.start_at === data.next.start_at && item.title === data.next.title));
+    list.hidden = !later.length;
+    list.innerHTML = later.length ? `<h3>${escapeHtml(data.upcoming_label || '后续课程')}</h3>
+        <ol class="home-agenda-list">${later.slice(0, 3).map(item => `<li class="followup-item">
+            <time>${escapeHtml(item.time)}</time><strong>${escapeHtml(item.title)}</strong>
+            <span>${escapeHtml(item.location || '地点待确认')}</span></li>`).join('')}</ol>` : '';
+    const stamp = value => value ? value.slice(5, 16).replace('T', ' ') : '暂无记录';
+    const schedule = data.schedule_cache_stale ? '需更新' : stamp(data.schedule_cached_at);
+    const exams = data.exams_cache_stale ? '需更新' : stamp(data.exams_cached_at);
+    source.hidden = false;
+    source.innerHTML = `<span>缓存时间 · 课表 ${escapeHtml(schedule)} · 考试 ${escapeHtml(exams)}</span>
+        <div><button type="button" onclick="openHomeShortcut('schedule')">${data.schedule_cache_stale ? '去更新课表' : '查看课表'}</button>
+        ${document.getElementById('home-exams')?.hidden ? `<button type="button" onclick="openHomeShortcut('exams')">${data.exams_cache_stale ? '去更新考试' : '全部考试'}</button>` : ''}</div>`;
+}
+
 export function displayUrgentEvent(eventData) {
     const contentDiv = document.getElementById('urgent-content');
     renderHomeDate(eventData);
     renderHomeExams(eventData);
+    renderHomeFollowup(eventData);
 
     if (state.countdownTimer) {
         resources.clearInterval(state.countdownTimer);
@@ -208,14 +233,14 @@ export function displayUrgentEvent(eventData) {
         const dayNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
         const dayName = dayNames[eventDate.getUTCDay()];
 
-        if (diffDays === 0) return `今天 ${startTime}`;
-        if (diffDays === 1) return `明天 ${startTime}`;
-        if (diffDays === 2) return `后天 ${startTime}`;
-        if (diffDays != null && diffDays <= 6) return `${dayName} ${startTime}`;
-        if (diffDays != null && diffDays <= 13) return `下周${dayName.slice(1)} ${startTime}`;
-        const m = eventDate.getUTCMonth() + 1;
-        const d = eventDate.getUTCDate();
-        return `${m}月${d}日 ${startTime}`;
+        if (next?.type !== 'exam') {
+            if (diffDays === 0) return `今天 ${startTime}`;
+            if (diffDays === 1) return `明天 ${startTime}`;
+            if (diffDays === 2) return `后天 ${startTime}`;
+        }
+        if (diffDays === null) return timeStr;
+        const year = datePart.slice(0, 4) === todayStr.slice(0, 4) ? '' : datePart.slice(0, 4) + '年';
+        return `${year}${eventDate.getUTCMonth() + 1}月${eventDate.getUTCDate()}日 ${dayName} ${startTime}`;
     }
 
     const nextDateStr = next ? parseDateStr(next.time) : null;
@@ -340,7 +365,7 @@ export function applyMemberPreviewUi(memberData) {
     const isGuest = Boolean(state.isGuestMode || !state.currentUsername);
     const active = Boolean(!isGuest && memberData?.is_member);
     const expired = Boolean(!isGuest && !active && memberData?.is_expired && memberData?.expire_time);
-    const typeMap = { basic: '初级会员', advanced: '高级会员' };
+    const typeMap = { basic: '基础会员', advanced: '支持版' };
     const typeName = typeMap[memberData?.member_type] || '会员';
     const expireDate = memberData?.expire_time ? String(memberData.expire_time).slice(0, 10) : '';
 
@@ -354,6 +379,8 @@ export function applyMemberPreviewUi(memberData) {
 
     if (banner) banner.classList.toggle('is-active-member', active);
     if (proGroup) proGroup.classList.toggle('is-member-unlocked', active);
+    const unlocked = document.getElementById('tools-unlocked');
+    if (unlocked) unlocked.hidden = !active;
     if (morePage) morePage.classList.toggle('is-member-unlocked', active);
 
     document.querySelectorAll('.home-feature-badge').forEach(badge => {
@@ -370,14 +397,14 @@ export function applyMemberPreviewUi(memberData) {
     if (title && desc && cta) {
         if (active) {
             title.textContent = `${typeName}生效中`;
-            desc.textContent = '会员功能已解锁，邀请同学可享返佣';
+            desc.textContent = '邀请同学首次付费可获得返佣';
             cta.textContent = '续费 / 返佣';
         } else if (expired) {
             title.textContent = `会员已于 ${expireDate} 到期`;
             desc.textContent = '续费后可继续使用会员功能';
             cta.textContent = '立即续费';
         } else {
-            title.textContent = '初级会员 3 元 / 半年，解锁以上实用功能';
+            title.textContent = '基础会员 3 元 / 180 天，解锁以上实用功能';
             desc.textContent = '开通即用、续费顺延，邀请同学还可赚返佣';
             cta.textContent = '开通会员';
         }
@@ -412,7 +439,7 @@ export function applyMemberPreviewUi(memberData) {
             stripTitle.textContent = '会员与邀请返佣';
             stripDesc.textContent = '续费顺延有效期，邀请同学享返现';
         } else {
-            stripTitle.textContent = expired ? '续费会员 · 3 元 / 半年' : '开通会员 · 3 元 / 半年';
+            stripTitle.textContent = expired ? '续费会员 · 3 元 / 180 天' : '开通会员 · 3 元 / 180 天';
             stripDesc.textContent = stripDesc.dataset.defaultCopy;
         }
     }

@@ -119,6 +119,20 @@ test('mini program turns cached weeks locally and refreshes directly from the up
     assert.equal(page.data.groups.length, 0);
 });
 
+test('mini program hides stale exams until the new semester refresh succeeds', async () => {
+    const page = loadMiniProgramPage('exams', async ({ path }) => {
+        if (path.endsWith('/account')) return { bound: true };
+        if (path.endsWith('/update_exams')) return { exams: [], cache_stale: false };
+        return { exams: [{ course: '旧考试' }], cache_stale: true };
+    });
+    page.data.exams = [{ course: '旧考试' }];
+    await page.loadExams();
+    assert.equal(page.data.exams.length, 0);
+    assert.match(page.data.errorMessage, /学期已变更/);
+    await page.refreshExams();
+    assert.equal(page.data.errorMessage, '');
+});
+
 test('mini program uses the exams returned by a successful refresh', async () => {
     const calls = [];
     const page = loadMiniProgramPage('exams', async ({ path }) => {

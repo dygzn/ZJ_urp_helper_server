@@ -5,7 +5,7 @@
 同一个被邀请用户只产生一笔邀请收益，续费订单不会再次返佣。
 """
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import hashlib
 import re
@@ -13,6 +13,7 @@ import re
 from constants import REFERRAL_LEVELS as _CONFIG_REFERRAL_LEVELS
 from constants import REFERRAL_MILESTONES as _CONFIG_REFERRAL_MILESTONES
 from services.config_service import get_config
+from services.activity_service import BEIJING_TIME
 
 
 # 暴露为服务层变量，便于业务测试和后续运行时配置替换。
@@ -55,18 +56,79 @@ def _money_string(value):
     return format(_money(value), 'f')
 
 
-def _parse_datetime(value):
-    if isinstance(value, datetime):
-        return value.replace(tzinfo=None)
-    if not value:
-        return None
+def beijing_datetime(value):
+    """旧记录无时区时按北京时间解释，带偏移量的记录转换到同一时区。"""
     try:
-        parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
-        # 当前项目保存的是本地 ISO 时间；对带时区的外部值去掉时区后再比较，
-        # 避免同一批历史数据出现 aware/naive 比较异常。
-        return parsed.replace(tzinfo=None)
-    except (TypeError, ValueError):
+        dt = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        return dt.replace(tzinfo=BEIJING_TIME) if dt.tzinfo is None else dt.astimezone(BEIJING_TIME)
+    except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _parse_datetime(value):
+    dt = beijing_datetime(value)
+    return dt.replace(tzinfo=None) if dt else None
+
+
+def member_now():
+    # 保持数据库中现有的北京时间 ISO 格式。
+    return datetime.now(BEIJING_TIME).replace(tzinfo=None)
+
+
+def membership_status(row):
+    expiry = beijing_datetime(row['expire_time']) if row else None
+    active = expiry is not None and expiry >= datetime.now(BEIJING_TIME)
+    return {
+        'is_member': active,
+        'member_type': row['member_type'] if active else None,
+        'expire_time': expiry.isoformat() if expiry else None,
+        'is_expired': bool(row) and not active,
+        'invalid_expiry': bool(row) and expiry is None,
+    }
+
+
+def lock_membership(conn, username):
+    """与支付订单共用同一事务，后台授权和撤销也按账号串行化。"""
+    suffix = ''
+    if hasattr(conn, 'conn'):
+        suffix = ' FOR UPDATE'
+        conn.execute('SELECT username FROM user_account WHERE username = ? FOR UPDATE',
+                     (username,)).fetchone()
+    elif not conn.in_transaction:
+        conn.execute('BEGIN IMMEDIATE')
+    return conn.execute(
+        'SELECT member_type, expire_time FROM memberships WHERE username = ?' + suffix,
+        (username,),
+    ).fetchone()
+
+
+def projected_expiry(existing, now, days):
+    expiry = _parse_datetime(existing['expire_time']) if existing else now
+    if expiry is None:
+        raise ValueError('原会员到期时间异常，请联系管理员核对')
+    try:
+        return max(now, expiry) + timedelta(days=days)
+    except OverflowError:
+        raise ValueError('续费后到期时间超出范围') from None
+
+
+def extend_membership(conn, username, member_type, days, action, *, expected_expiry=...):
+    existing = lock_membership(conn, username)
+    if expected_expiry is not ... and expected_expiry != (existing['expire_time'] if existing else None):
+        raise ValueError('会员状态已经变化，请重新查询后核对到期时间')
+    now = member_now()
+    expiry = projected_expiry(existing, now, days).isoformat()
+    before = existing['expire_time'] if existing else None
+    if existing:
+        if existing['member_type'] == 'advanced' and _parse_datetime(before) >= now:
+            member_type = 'advanced'
+        conn.execute('UPDATE memberships SET member_type=?, expire_time=? WHERE username=?',
+                     (member_type, expiry, username))
+    else:
+        conn.execute('INSERT INTO memberships (username, member_type, expire_time, create_time) VALUES (?, ?, ?, ?)',
+                     (username, member_type, expiry, now.isoformat()))
+    record_membership_event(conn, username, action, before, expiry, now.isoformat())
+    return member_type, expiry
 
 
 def _row_value(row, key, default=None):
@@ -133,14 +195,12 @@ def _fetch_first_paid_rows(conn, inviter_username=None):
 
     rows = conn.execute(
         """
-        SELECT i.inviter_username, i.invitee_username, o.order_no, o.amount,
+        SELECT i.inviter_username, i.invitee_username, i.create_time AS invited_at, o.order_no, o.amount,
                o.create_time, o.pay_time,
                COALESCE(o.pay_time, o.create_time) AS paid_at
         FROM invitations i
         {join_type} orders o ON o.username = i.invitee_username
         WHERE {where_clause}
-        ORDER BY COALESCE(o.pay_time, o.create_time) ASC,
-                 o.create_time ASC, o.order_no ASC
         """.format(join_type=join_type, where_clause=' AND '.join(where)),
         tuple(params),
     ).fetchall()
@@ -154,16 +214,22 @@ def _fetch_first_paid_rows(conn, inviter_username=None):
             _row_value(row, 'inviter_username'),
             _row_value(row, 'invitee_username'),
         )
-        if key not in first_rows:
+        if key not in first_rows or _sort_paid_row(row) < _sort_paid_row(first_rows[key]):
             first_rows[key] = row
 
-    result = list(first_rows.values())
+    # 确定全历史首付后再核对时间，避免把老用户的续费当作新客首付。
+    result = []
+    for row in first_rows.values():
+        invited = _parse_datetime(row['invited_at'])
+        paid = _parse_datetime(row['paid_at'])
+        if invited and paid and paid >= invited:
+            result.append(row)
     result.sort(key=_sort_paid_row)
     return result
 
 
 def _group_paid_rows(rows):
-    # 上游已按付费时间、下单时间和订单号完成排序，分组后保留原顺序。
+    # 按首付时间排序，分组后保留原顺序。
     grouped = defaultdict(list)
     for row in rows:
         grouped[_row_value(row, 'inviter_username')].append(row)
@@ -222,7 +288,7 @@ def _ensure_milestone_rewards(conn, grouped, inviter_username=None):
         }
 
     created = 0
-    now = datetime.now().isoformat()
+    now = member_now().isoformat()
     for milestone in REFERRAL_MILESTONES or []:
         milestone_id = str(milestone.get('id') or '').strip()
         if not milestone_id:
@@ -349,7 +415,7 @@ def ensure_invitation_earnings(conn, inviter_username=None, invitee_username=Non
                     row_order,
                     level['reward'],
                     f"{level['reward']}元",
-                    _row_value(row, 'paid_at') or datetime.now().isoformat(),
+                    _row_value(row, 'paid_at') or member_now().isoformat(),
                 ),
             )
             if not _insert_was_created(claim_result):
@@ -369,7 +435,7 @@ def ensure_invitation_earnings(conn, inviter_username=None, invitee_username=Non
                     row_invitee,
                     level['reward'],
                     f"{level['reward']}元",
-                    _row_value(row, 'paid_at') or datetime.now().isoformat(),
+                    _row_value(row, 'paid_at') or member_now().isoformat(),
                 ),
             )
             if _insert_was_created(result):
@@ -413,7 +479,7 @@ def get_referral_milestone_status(conn, username, now=None):
         (username,),
     ).fetchall()
     rewarded_ids = {_row_value(row, 'milestone_id') for row in rewarded_rows}
-    current_time = _parse_datetime(now) or datetime.now()
+    current_time = _parse_datetime(now) or member_now()
 
     result = []
     for milestone in REFERRAL_MILESTONES or []:
@@ -469,7 +535,7 @@ def calculate_invitation_rate(conn, inviter_username):
 
 def record_membership_event(conn, username, action, before_expire_time, after_expire_time, created_at=None):
     """记录会员到期时间变更事件，用于准确回溯历史有效会员数。"""
-    timestamp = created_at or datetime.now().isoformat()
+    timestamp = created_at or member_now().isoformat()
     try:
         conn.execute(
             """

@@ -4,7 +4,7 @@ import { getDeviceId } from './auth.js';
 import { renderRetryState } from './feedback.js';
 import { closeUiModal, openUiModal, requestUiConfirmation, showUiToast } from './ui.js';
 const resources = pageResources('member');
-const memberPlanNames = { basic: '基础会员', advanced: '基础会员（支持项目）' };
+const memberPlanNames = { basic: '基础会员', advanced: '支持版' };
 
 export function mountMember() { return loadMemberPage(); }
 export function unmountMember() { resources.dispose(); }
@@ -24,6 +24,8 @@ export async function loadMemberStatus(targetId = 'member-status-card') {
     const card = document.getElementById(targetId);
     state.currentMemberStatus = null;
     if (!card) return;
+    const buy = document.getElementById('member-buy');
+    if (buy) buy.disabled = true;
     try {
         const resp = await operation.wait(resources.fetch('/api/member/status', {
             headers: { 'X-Device-ID': getDeviceId() }
@@ -35,19 +37,30 @@ export async function loadMemberStatus(targetId = 'member-status-card') {
         }
         const d = data.data;
         state.currentMemberStatus = d || null;
+        const duration = d.duration_days || 180;
+        if (buy) {
+            buy.textContent = d.is_member ? `续费 ${duration} 天` : d.is_expired ? '恢复会员' : '开通基础会员';
+            buy.disabled = !!d.invalid_expiry;
+        }
+        if (d.invalid_expiry) {
+            card.textContent = '会员到期时间异常，请联系管理员核对。';
+            return;
+        }
         if (!d.is_member) {
             if (d.expire_time && d.is_expired) {
-                card.innerHTML = `<div class="member-status-expired"><span>您的${memberPlanNames[d.member_type] || '会员'}已于 ${d.expire_time.slice(0, 10)} 到期</span><span>，请续费继续享受会员服务。</span></div>`;
+                card.innerHTML = `<div class="member-status-expired">会员已于 ${d.expire_time.slice(0, 10)} 到期，续费后恢复权益。</div>`;
             } else {
                 card.innerHTML = `<div class="member-status-none">您当前没有会员，开通会员解锁更多功能。</div>`;
             }
         } else {
-            const badgeClass = d.member_type === 'advanced' ? 'member-badge-advanced' : 'member-badge-basic';
-            card.innerHTML = `
-                <div class="member-status-active">
-                    <span class="member-badge ${badgeClass}">${memberPlanNames[d.member_type] || '会员'}</span>
-                    <span class="member-expire">有效期至：${d.expire_time ? d.expire_time.slice(0, 10) : '未知'}</span>
-                </div>`;
+            const days = Math.max(0, Math.ceil((Date.parse(d.expire_time) - Date.now()) / 86400000));
+            const due = days <= 7;
+            const remaining = days <= 1 ? '不足 24 小时到期' : `剩余 ${days} 天`;
+            card.innerHTML = `<div class="member-term${due ? ' due-soon' : ''}">
+                <div><strong>${memberPlanNames[d.member_type] || '会员'} · ${remaining}</strong>
+                <span>${d.expire_time.slice(0, 16).replace('T', ' ')} 到期</span></div>
+                <progress max="${duration}" value="${Math.min(days, duration)}" aria-label="剩余有效天数，满格为 ${duration} 天"></progress>
+            </div>`;
         }
     } catch (e) {
         if (e?.name === 'AbortError') return;
@@ -356,12 +369,16 @@ export function updatePayTypeUI() {
 export function showPayDialog(memberType) {
     state._currentPayMemberType = memberType;
     const prices = { basic: '3', advanced: '5' };
-    const dialogTitles = { basic: '开通基础会员', advanced: '支持项目维护' };
+    const status = state.currentMemberStatus;
+    const dialogTitles = { basic: status?.is_member ? '续费基础会员' : status?.is_expired ? '恢复会员' : '开通基础会员', advanced: '支持项目维护' };
     const defaultPay = document.getElementById('pay-type-alipay');
     if (defaultPay) defaultPay.checked = true;
     updatePayTypeUI();
     document.getElementById('pay-modal-title').textContent = dialogTitles[memberType];
-    document.getElementById('pay-modal-desc').textContent = `价格：¥${prices[memberType]}/半年，续费会自动叠加到原到期日后`;
+    const duration = status?.duration_days || 180;
+    const expected = status?.projected_expiry?.slice(0, 10);
+    document.getElementById('pay-modal-desc').textContent =
+        `¥${prices[memberType]} / ${duration} 天。${status?.is_member ? '从原到期日顺延。' : '从支付成功时起算。'}${expected ? '预计有效期至 ' + expected + '。' : ''}`;
     document.getElementById('pay-error').textContent = '';
     document.getElementById('pay-confirm-btn').disabled = false;
     document.getElementById('pay-confirm-btn').textContent = '确认支付';

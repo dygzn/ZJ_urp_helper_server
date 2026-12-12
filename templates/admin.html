@@ -46,7 +46,8 @@
             </header>
 
             <main id="workspace-main" class="admin-content" tabindex="-1">
-                <nav class="tabs" role="tablist" aria-label="管理栏目">
+                <button type="button" class="admin-nav-toggle" aria-controls="admin-nav" aria-expanded="false" onclick="toggleAdminNavigation(this)"><span id="admin-nav-current">用户统计</span><span>切换栏目</span></button>
+                <nav id="admin-nav" class="tabs" role="tablist" aria-label="管理栏目">
                     <span class="admin-nav-group" aria-hidden="true">常用</span>
                     <button id="tab-users-button" class="tab-btn active" type="button" data-tab="users" onclick="switchTab('users')" role="tab" aria-controls="tab-users" aria-selected="true" tabindex="0"><svg class="admin-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 21a8 8 0 0 0-16 0" />
   <circle cx="10" cy="8" r="5" />
@@ -100,23 +101,43 @@
                 </section>
 
                 <section id="tab-members" class="tab-content" role="tabpanel" aria-labelledby="tab-members-button">
-                    <div class="section-header"><h2>会员管理</h2><button class="icon-btn" type="button" onclick="loadAdminMembers()">刷新</button></div>
-                    <p class="config-desc">按学号查询会员，办理开通、续费或撤销。</p>
-                    <div class="config-section">
-                        <h3>手动开通/续费</h3>
-                        <form class="form-grid member-grant-form" onsubmit="handleGrantMember(event)">
-                            <div class="member-grant-fields">
-                                <div class="database-field"><label for="grant-username">学号</label><input id="grant-username" type="text" placeholder="输入完整学号"></div>
-                                <div class="database-field"><label for="grant-type">会员类型</label><select id="grant-type"><option value="basic">初级会员</option><option value="advanced">高级会员</option></select></div>
-                                <div class="database-field"><label for="grant-days">开通天数</label><input id="grant-days" type="number" value="180" min="1" placeholder="天数"></div>
-                            </div>
-                            <div class="member-grant-actions"><button class="btn-primary" type="submit">确认开通</button><button class="btn-secondary" type="button" onclick="queryAdminMember()">查询</button><button class="btn-secondary" type="button" onclick="handleRevokeMember()">撤销</button></div>
-                        </form>
-                        <div id="grant-member-msg" class="hint-message" role="status" aria-live="polite"></div>
+                    <div class="section-header"><h2>会员管理</h2><button class="icon-btn" type="button" onclick="refreshMemberPanel()">刷新</button></div>
+                    <div class="member-views" role="group" aria-label="会员管理视图">
+                        <button type="button" data-view="lookup" aria-pressed="true" onclick="showMemberView(this)">查会员</button>
+                        <button type="button" data-view="report" aria-pressed="false" onclick="showMemberView(this)">到期分布</button>
+                        <button type="button" data-view="settings" aria-pressed="false" onclick="showMemberView(this)">权限设置</button>
                     </div>
+                    <section class="config-section member-pane" data-pane="report" hidden aria-labelledby="expiry-title">
+                        <div class="expiry-heading">
+                            <h3 id="expiry-title">会员到期分布</h3>
+                            <select id="expiry-view" aria-label="到期分布统计方式" onchange="renderMemberExpiry()">
+                                <option value="durations">按剩余时长</option>
+                                <option value="months">按到期月份</option>
+                            </select>
+                        </div>
+                        <div id="expiry-report" role="status"></div>
+                    </section>
+                    <div class="config-section member-pane" data-pane="lookup">
+                        <form class="member-search" onsubmit="event.preventDefault(); queryAdminMember()">
+                            <div class="database-field"><label for="grant-username">学生学号</label><input id="grant-username" required oninput="resetMemberQuery()" type="text" autocomplete="off" placeholder="输入完整学号" enterkeyhint="search"></div>
+                            <button class="btn-primary" type="submit">查询</button>
+                        </form>
+                        <div id="grant-member-msg" class="hint-message" role="status"></div>
+                        <div id="members-list" class="members-list" role="status" aria-live="polite">查询后可查看到期时间、办理续费或撤销会员。</div>
+                        <form class="form-grid member-grant-form" hidden onsubmit="handleGrantMember(event)">
+                            <div class="member-grant-fields">
+                                <div class="database-field"><label for="grant-type">会员类型</label><select id="grant-type"><option value="basic">基础会员</option><option value="advanced">支持版（权益相同）</option></select></div>
+                                <div class="database-field"><label for="grant-days">增加天数</label><input id="grant-days" type="number" value="180" min="1" step="1" required></div>
+                            </div>
+                            <p class="config-desc">有效期内顺延并保留支持版，已过期的从现在起算。</p>
+                            <div class="member-grant-actions"><button class="btn-primary" type="submit">核对开通或续费</button><button class="btn-secondary" type="button" onclick="handleRevokeMember()">撤销会员</button></div>
+                        </form>
+                        <details id="member-history" hidden><summary>近期订单</summary><div class="withdraw-history"></div></details>
+                    </div>
+                    <div class="member-pane" data-pane="settings" hidden>
                     <div class="config-section"><label class="admin-check-row"><span><strong>成绩查询需要会员</strong><small>开启后普通用户无法直接查询成绩</small></span><input type="checkbox" id="grades-member-required" onchange="handleUpdateGradesMemberRequired()"></label><span id="grades-member-status" class="hint-message" role="status" aria-live="polite"></span></div>
                     <div class="config-section"><label class="admin-check-row"><span><strong>显示前端充值页面</strong><small>关闭后前端不显示会员购买导航和充值页面</small></span><input type="checkbox" id="member-page-enabled" onchange="handleUpdateMemberPageEnabled()"></label><span id="member-page-status" class="hint-message" role="status" aria-live="polite"></span></div>
-                    <div id="members-list" class="members-list"><div class="empty-state">输入学号后查询或调整会员状态</div></div>
+                    </div>
                 </section>
 
                 <section id="tab-announcements" class="tab-content" role="tabpanel" aria-labelledby="tab-announcements-button">
@@ -214,8 +235,9 @@
                 </section>
 
                 <section id="tab-withdrawals" class="tab-content" role="tabpanel" aria-labelledby="tab-withdrawals-button">
-                    <div class="section-header"><h2>提现管理</h2><button class="icon-btn" type="button" onclick="loadAdminWithdrawals()">刷新</button></div>
-                    <p class="config-desc">审核提现申请，核对收款信息和可用佣金。</p>
+                    <div class="section-header"><h2>提现管理</h2><button class="icon-btn" type="button" onclick="refreshWithdrawals()">刷新</button></div>
+                    <p class="config-desc">支付成功时自动记账。如需检查历史漏记，可手动核对。</p>
+                    <button type="button" class="btn-secondary" onclick="reconcileCommission(this)">核对并补记佣金</button>
                     <h3 class="withdrawals-subtitle">提现申请</h3>
                     <div id="withdrawals-list" class="withdrawals-list"><div class="loading">加载中...</div></div>
                     <h3 class="withdrawals-subtitle">佣金汇总</h3>
