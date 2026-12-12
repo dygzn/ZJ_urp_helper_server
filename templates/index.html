@@ -1,13 +1,16 @@
 {% macro chat_icon() -%}
 <svg class="nav-icon chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#message-square"/></svg>
 {%- endmacro %}
-{% macro member_tool_benefits(grades_included) -%}
-    <li><strong>教务查询</strong><span>查看课表、考试安排和历年课表</span></li>
-    <li><strong>网上选课</strong><span>按余量筛选，在线选课与退课</span></li>
-    <li><strong>实验提交</strong><span>支持图片和 PDF 实验报告</span></li>
-    <li><strong>一键评教</strong><span>查询待评课程，快速完成评教</span></li>
-    {% if grades_included %}<li><strong>成绩与绩点</strong><span>查本学期成绩、补考和绩点</span></li>{% endif %}
-{%- endmacro %}
+{% set member_benefits = [
+    ('教务查询', '查看课表、考试安排和历年课表'),
+    ('网上选课', '按余量筛选，在线选课与退课'),
+    ('实验提交', '支持图片和 PDF 实验报告'),
+    ('一键评教', '查询待评课程，快速完成评教')
+] %}
+{% if grades_require_member | default(true) %}
+    {% set member_benefits = member_benefits + [('成绩与绩点', '查本学期成绩、补考和绩点')] %}
+{% endif %}
+{% set member_summary = member_benefits | join('、', attribute=0) %}
 <!DOCTYPE html>
 <html lang="zh-CN" class="urp-root">
 <head>
@@ -137,7 +140,7 @@
                     <a href="#" id="more-member-strip" class="nav-item more-member-strip" data-page="member">
                         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z" />
   <path d="M5 21h14" /></svg>
-                        <span class="more-member-strip-copy"><strong id="more-member-strip-title">开通会员 · 3 元 / 半年</strong><small id="more-member-strip-desc">{% if grades_require_member | default(true) %}解锁选课、实验提交、评教与成绩查询{% else %}解锁选课、实验提交与评教{% endif %}</small></span>
+                        <span class="more-member-strip-copy"><strong id="more-member-strip-title">开通会员 · 3 元 / 180 天</strong><small id="more-member-strip-desc">{{ member_summary }}</small></span>
                         <span class="more-arrow" aria-hidden="true">›</span>
                     </a>
                     {% endif %}
@@ -272,9 +275,9 @@
                         {% if member_page_enabled | default(true) %}
                         <section id="home-member-banner" class="home-member-banner" aria-labelledby="home-member-title">
                             <div class="home-member-copy">
-                                <strong id="home-member-title">基础会员 3 元 / 180 天，解锁以上实用功能</strong>
+                                <strong id="home-member-title">基础会员 3 元 / 180 天</strong>
                                 <time id="home-member-expiry" hidden></time>
-                                <span id="home-member-desc">开通即用、续费顺延，邀请同学还可赚返佣</span>
+                                <span id="home-member-desc">{{ member_summary }}</span>
                             </div>
                             <button id="home-member-cta" class="btn-primary home-member-cta" type="button" onclick="openHomeShortcut('member')">开通会员</button>
                         </section>
@@ -690,7 +693,9 @@
                             </div>
                             <div class="member-offer-body">
                                 <ul class="member-benefits" role="list">
-                                    {{ member_tool_benefits(grades_require_member | default(true)) }}
+                                    {% for name, description in member_benefits %}
+                                    <li><strong>{{ name }}</strong><span>{{ description }}</span></li>
+                                    {% endfor %}
                                 </ul>
                                 <div class="member-offer-action">
                                     <button class="btn-primary" type="button" id="member-buy" onclick="showPayDialog('basic')">开通基础会员</button>

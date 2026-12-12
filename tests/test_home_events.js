@@ -65,12 +65,16 @@ test('home highlights the next class and its teaching day', () => {
 
 test('home displays the membership expiry separately and clears it when there is no active expiry', () => {
     const { context } = homeContext();
-    const title = {};
+    const title = { dataset: {}, textContent: '基础会员 3 元 / 180 天' };
+    const benefits = '教务查询、网上选课、实验提交、一键评教';
+    const desc = { dataset: {}, textContent: benefits };
+    const stripDesc = { dataset: {}, textContent: benefits };
     const expiry = { hidden: true };
     const cta = { classList: { toggle() {} } };
     context.document.getElementById = id => ({
         'home-member-title': title, 'home-member-expiry': expiry,
-        'home-member-desc': {}, 'home-member-cta': cta,
+        'home-member-desc': desc, 'home-member-cta': cta,
+        'more-member-strip-title': {}, 'more-member-strip-desc': stripDesc,
     }[id] || null);
     context.document.querySelector = () => null;
     context.document.querySelectorAll = () => [];
@@ -86,6 +90,13 @@ test('home displays the membership expiry separately and clears it when there is
     assert.equal(title.textContent, '会员已于 2026-10-01 到期');
     assert.equal(expiry.hidden, true);
     assert.equal(expiry.textContent, '');
+    assert.equal(desc.textContent, benefits);
+    assert.equal(stripDesc.textContent, benefits);
+
+    context.applyMemberPreviewUi(null);
+    assert.equal(title.textContent, '基础会员 3 元 / 180 天');
+    assert.equal(desc.textContent, benefits);
+    assert.equal(stripDesc.textContent, benefits);
 });
 
 test('home exam reminders retain the end time and label the countdown as an exam', () => {

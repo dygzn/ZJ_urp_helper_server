@@ -395,17 +395,17 @@ export function applyMemberPreviewUi(memberData) {
     }
 
     if (title && desc && cta) {
+        title.dataset.defaultCopy ??= title.textContent;
+        desc.dataset.defaultCopy ??= desc.textContent;
+        desc.textContent = active ? '邀请同学首次付费可获得返佣' : desc.dataset.defaultCopy;
         if (active) {
             title.textContent = `${typeName}生效中`;
-            desc.textContent = '邀请同学首次付费可获得返佣';
             cta.textContent = '续费 / 返佣';
         } else if (expired) {
             title.textContent = `会员已于 ${expireDate} 到期`;
-            desc.textContent = '续费后可继续使用会员功能';
             cta.textContent = '立即续费';
         } else {
-            title.textContent = '基础会员 3 元 / 180 天，解锁以上实用功能';
-            desc.textContent = '开通即用、续费顺延，邀请同学还可赚返佣';
+            title.textContent = title.dataset.defaultCopy;
             cta.textContent = '开通会员';
         }
         cta.classList.toggle('btn-primary', !active);

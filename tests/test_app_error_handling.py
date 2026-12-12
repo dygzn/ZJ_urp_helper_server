@@ -169,6 +169,22 @@ class AppErrorHandlingTests(unittest.TestCase):
         self.assertIsNotNone(soup.select_one('#home-exams button[onclick="openHomeShortcut(\'exams\')"]'))
         self.assertIsNotNone(soup.select_one('.sidebar-nav a[data-page="schedule"]'))
 
+    def test_member_previews_match_benefits_with_either_grades_setting(self):
+        from bs4 import BeautifulSoup
+        from flask import render_template
+
+        for required in (False, True):
+            with self.subTest(required=required), self.app.test_request_context('/'):
+                html = render_template('index.html', ad={}, grades_require_member=required)
+                soup = BeautifulSoup(html, 'html.parser')
+                names = [item.get_text(strip=True) for item in soup.select('.member-benefits strong')]
+                self.assertIn('教务查询', names)
+                self.assertEqual('成绩与绩点' in names, required)
+                for selector in ('#home-member-desc', '#more-member-strip-desc'):
+                    self.assertEqual(soup.select_one(selector).get_text(strip=True), '、'.join(names))
+                self.assertEqual(soup.select_one('.member-support-note').get_text(strip=True),
+                                 '你什么也不会额外得到，但是会让管理员很开心')
+
     def test_request_url_is_snapshotted_before_view_dispatch(self):
         current = {'url': 'http://url1.test/'}
 
