@@ -38,7 +38,7 @@ def _sign_in(url, username, password):
                 return None
             helper.x.verify = True
             helper.x.trust_env = False
-            success, message, _ = helper.login(verify_data=True)
+            success, message, _ = helper.login()
             if success is True:
                 return True
             if isinstance(message, UpstreamUnavailableMessage):
@@ -173,7 +173,7 @@ def main():
     if verified is None:
         print('本次登录结果不确定，未更改线路健康状态。')
         return 2
-    print('登录并读取教务信息成功，线路已验证。' if verified else '确认上游不可用，线路已隔离。')
+    print('教务登录成功，线路已验证。' if verified else '确认上游不可用，线路已隔离。')
     return 0 if verified else 1
 
 

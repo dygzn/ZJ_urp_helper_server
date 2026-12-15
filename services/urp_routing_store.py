@@ -138,9 +138,10 @@ def _verified_status(connection, url, *, now=None):
     row = connection.execute(
         'SELECT state, checked_at FROM route_verification WHERE url = ?', (url,),
     ).fetchone()
-    if row is None or row['state'] == 'verified':
+    if row is None:
         return 'unverified'
-    if row['state'] == 'data_verified':
+    # 兼容此前同时验证登录和学期数据的记录。
+    if row['state'] in ('verified', 'data_verified'):
         if now is not None and can_probe_url(url) and now - row['checked_at'] >= _ROUTE_VERIFICATION_TTL:
             return 'unverified'
         return 'verified'
@@ -148,8 +149,6 @@ def _verified_status(connection, url, *, now=None):
 
 
 def _verification_record(connection, url, state, now):
-    # 区分只确认过登录页的旧记录和已经读取过教务数据的新记录。
-    state = 'data_verified' if state == 'verified' else state
     return bool(connection.execute("""
         INSERT INTO route_verification (url, state, checked_at) VALUES (?, ?, ?)
         ON CONFLICT(url) DO UPDATE SET state = excluded.state, checked_at = excluded.checked_at

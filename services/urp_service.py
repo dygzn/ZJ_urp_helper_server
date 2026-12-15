@@ -252,7 +252,7 @@ def _try_interactive_login(username, password, candidates, tracked, source, dead
                 with _limit_login_deadline(deadline), use_config_snapshot(config):
                     helper = URP_login(target_url, username, password, persist_cookies=False)
                     try:
-                        result = helper.login(verify_data=True) if lease else helper.login()
+                        result = helper.login()
                     finally:
                         helper.x.close()
         except Exception as exc:
@@ -401,7 +401,7 @@ def check_login_status(username, password, cookies=None, url=None):
                 _clear_non_vpn_session_cookies(urp)
             else:
                 urp = URP_login(login_url, username, password, stored_password=True)
-            success, message, new_cookies = urp.login(verify_data=True) if lease else urp.login()
+            success, message, new_cookies = urp.login()
         except Exception:
             _settle_login_route(lease, False, None)
             logging.getLogger(__name__).warning('教务重新登录异常')

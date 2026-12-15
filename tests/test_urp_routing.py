@@ -68,7 +68,7 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         self.assertEqual(rows[0]['status'], 'quarantined')
         self.assertIsNone(urp_routing_store.reserve_login(DIRECT[:1], source='web', require_verified=True))
 
-    def test_semester_query_with_no_real_data_quarantines_the_route(self):
+    def test_missing_semester_list_is_a_query_error_only(self):
         url = DIRECT[0]
         urp_routing_store.finish_route_probe(urp_routing_store.claim_route_probe(url), success=True)
         query = URP_query(url, 'student')
@@ -80,12 +80,12 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         with patch.object(query.x, 'request', return_value=response), self.assertRaises(RuntimeError):
             query.get_exam_sessions()
 
-        self.assertEqual(urp_routing_store.get_login_metrics(self.config['urp_routing'])[0]['status'], 'quarantined')
+        self.assertEqual(urp_routing_store.get_login_metrics(self.config['urp_routing'])[0]['status'], 'verified')
 
     def test_successful_login_and_protected_query_use_the_same_selected_origin(self):
         def login(url, username, password, **kwargs):
             class Gateway:
-                def login(self, *, verify_data=False):
+                def login(self):
                     return True, '登录成功', {'JSESSIONID': url}
 
                 def is_logined(self):

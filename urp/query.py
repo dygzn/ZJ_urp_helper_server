@@ -14,7 +14,6 @@ from urp.login import (
     VPNUnavailableError,
     URPSessionExpiredError,
     _apply_shared_vpn_cookies,
-    _has_academic_semester,
     _http_origin,
     _looks_like_urp_login_page,
     _request_with_origin_guard,
@@ -243,15 +242,12 @@ class URP_query:
 
     def get_exam_sessions(self, timeout=10):
         """获取考试成绩查询页面的所有学期及考试名称列表"""
-        started_at = time.time()
         response = self._request('GET', f'{self.url}cjSearchAction.do', params={
             'oper': 'getKscjList', 'yzxh': self.account
         }, verify=False, timeout=timeout)
         response.raise_for_status()
         html = _response_text(response)
         soup = BeautifulSoup(html, 'html.parser')
-        if not _has_academic_semester(soup):
-            self._report_upstream_failure(response.url, started_at)
         semesters = []
         select = soup.find('select', {'name': 'jxzxjh'})
         if select is None:

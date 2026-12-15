@@ -45,13 +45,13 @@ class RoutingStoreTests(unittest.TestCase):
     def metrics(self, now=NOW):
         return {row['url']: row for row in routing.get_login_metrics(self.settings, now=now, require_verified=False)}
 
-    def test_legacy_login_only_verification_requires_new_data_check(self):
+    def test_existing_data_verification_still_counts_as_successful_login(self):
         url = URLS[0]
         routing.get_login_metrics(self.settings, now=NOW, require_verified=True)
         with closing(sqlite3.connect(self.path)) as connection, connection:
-            connection.execute('INSERT INTO route_verification VALUES (?, ?, ?)', (url, 'verified', NOW))
-        self.assertEqual(routing.get_login_metrics(self.settings, now=NOW, require_verified=True)[0]['status'], 'unverified')
-        self.assertIsNone(routing.reserve_login([url], source='web', now=NOW, require_verified=True))
+            connection.execute('INSERT INTO route_verification VALUES (?, ?, ?)', (url, 'data_verified', NOW))
+        self.assertEqual(routing.get_login_metrics(self.settings, now=NOW, require_verified=True)[0]['status'], 'verified')
+        self.assertIsNotNone(routing.reserve_login([url], source='web', now=NOW, require_verified=True))
 
     def test_verified_mode_excludes_unverified_and_failed_lines_until_successful_probe(self):
         url = URLS[0]

@@ -44,7 +44,7 @@ class RouteProbeTests(unittest.TestCase):
             login.assert_called_once_with(self.url, 'test', 'fake', persist_cookies=False)
             self.assertIs(instance.x.verify, True)
             self.assertIs(instance.x.trust_env, False)
-            instance.login.assert_called_once_with(verify_data=True)
+            instance.login.assert_called_once_with()
             instance.x.close.assert_called_once()
 
     def test_periodic_probe_skips_disabled_routes_and_records_outcome(self):

@@ -1040,8 +1040,8 @@ async function handleUpdateMemberPageEnabled() {
 const urpRoutingState = { request: null, loaded: false, dirty: false };
 const urpRoutingStatusLabels = new Map([
     ['ready', '可分流（未验证）'],
-    ['unverified', '待验证登录及数据'],
-    ['verified', '登录及数据均已验证'],
+    ['unverified', '待验证登录'],
+    ['verified', '登录已验证'],
     ['quarantined', '已隔离'],
     ['cooldown', '冷却中'],
     ['probing', '探测中'],
@@ -1266,7 +1266,7 @@ async function requestUrpRouting({ settings, recovery } = {}) {
     } else if (!urpRoutingState.loaded) {
         setUrpRoutingMessage(configStatus, '正在加载线路配置…');
     }
-    setUrpRoutingMessage(status, recovery ? '正在验证登录并读取学期数据…' : saving ? '' : '正在加载线路用量…');
+    setUrpRoutingMessage(status, recovery ? '正在验证教务登录…' : saving ? '' : '正在加载线路用量…');
     try {
         const options = {
             cache: 'no-store',

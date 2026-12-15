@@ -612,8 +612,8 @@ def admin_recover_urp_route():
     if verified is None:
         return jsonify(success=False, message='未能确认登录结果，线路仍处于隔离状态。')
     if not verified:
-        return jsonify(success=False, message='教务连接或学期数据读取失败，线路仍处于隔离状态。')
-    return jsonify(success=True, message='登录和学期数据读取成功，线路已恢复。')
+        return jsonify(success=False, message='教务登录服务暂不可用，线路仍处于隔离状态。')
+    return jsonify(success=True, message='教务登录成功，线路已恢复。')
 
 
 @admin_bp.route('/api/admin/semester', methods=['POST'])

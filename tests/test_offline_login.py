@@ -25,7 +25,6 @@ from urp.login import LOGIN_CREDENTIALS_ERROR
 
 
 DIRECT_LINES = [f'http://urp.example:{port}/' for port in range(9001, 9005)]
-ACADEMIC_DATA = '<select name="jxzxjh"><option value="2026-2027-1">2026-2027 第一学期</option></select>'
 
 
 class OfflineLoginTests(unittest.TestCase):
@@ -104,7 +103,7 @@ class OfflineLoginTests(unittest.TestCase):
         def fetch_form(url, **kwargs):
             if url == DIRECT_LINES[0]:
                 raise requests.ConnectionError
-            html = ACADEMIC_DATA if url.endswith('cjSearchAction.do') else '<form name="loginForm" action="/loginAction.do"></form>'
+            html = '<form name="loginForm" action="/loginAction.do"></form>'
             result = self.response(html)
             result.url = url
             return result
@@ -115,24 +114,25 @@ class OfflineLoginTests(unittest.TestCase):
         result = self.login().json
         self.assertTrue(result['success'])
         self.assertFalse(result.get('offline'))
-        self.assertEqual([call.args[0] for call in self.get.call_args_list], [
-            *DIRECT_LINES[:2], DIRECT_LINES[1] + 'cjSearchAction.do',
-        ])
+        self.assertEqual([call.args[0] for call in self.get.call_args_list], DIRECT_LINES[:2])
         self.submit.assert_called_once()
 
-    def test_authenticated_http_200_without_academic_data_quarantines_the_route(self):
+    def test_probe_restores_9004_on_login_without_exam_request(self):
+        from services.urp_route_probe import recover_direct
+
         self.configure_pool()
-        form = self.get.return_value
-        form.url = DIRECT_LINES[0]
-        no_data = self.response('<select name="jxzxjh"><option value="0">请选择</option></select>')
-        no_data.url = DIRECT_LINES[0] + 'cjSearchAction.do'
-        self.get.side_effect = [form, no_data]
+        url = DIRECT_LINES[3]
+        urp_routing_store.mark_route_unavailable(url, time.time())
+        self.get.return_value.url = url
         self.submit.side_effect = None
         self.submit.return_value = self.response('<html>menu/top.jsp menu/mainFrame.jsp</html>')
-
-        self.assertFalse(self.login().json['success'])
-        self.assertTrue(urp_routing_store.all_routes_in_cooldown(DIRECT_LINES[:1]))
+        self.submit.return_value.url = url + 'loginAction.do'
+        with patch.dict(os.environ, {'URP_PROBE_USERNAME': 'monitor', 'URP_PROBE_PASSWORD': 'fake',
+                                     'URP_PROBE_ALLOW_HTTP': '1'}):
+            self.assertTrue(recover_direct(url))
+        self.assertEqual([call.args[0] for call in self.get.call_args_list], [url])
         self.submit.assert_called_once()
+        self.assertIsNotNone(urp_routing_store.reserve_login([url], source='web', require_verified=True))
         self.assertFalse(list(self.temporary_root.parent.glob('users/*/cookies/*.json')))
 
     def test_saved_credentials_are_used_after_all_four_lines_fail(self):
