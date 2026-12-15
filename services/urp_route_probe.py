@@ -91,9 +91,9 @@ def recover_direct(url, account=None):
             raise ProbeError('该线路使用明文 HTTP，请先确认学校授权和网络环境。')
         username = username.strip()
 
-    # 同一个专用账号共用拒登保护，其他临时账号输错密码不影响自动探测。
+    # 仅服务器账号被拒时暂停自动探测。
     manual = username != os.environ.get('URP_PROBE_USERNAME')
-    claim = routing.claim_route_probe(url, recovery=True, manual=manual)
+    claim = routing.claim_route_probe(url, recovery=True)
     return _execute_probe(claim, username, password, manual=manual)
 
 
@@ -103,15 +103,16 @@ def _execute_probe(claim, username, password, *, manual=False):
         result = _sign_in(claim[0], username, password)
     finally:
         if result == _ACCOUNT_REJECTED:
-            applied = routing.finish_route_probe(claim, success=None, account_rejected=True, manual=manual)
+            applied = routing.finish_route_probe(claim, success=None, account_rejected=not manual)
         else:
             applied = routing.finish_route_probe(claim, success=result)
     if not applied:
         raise ProbeError('测试期间线路状态已变化，请重新验证。')
     if result == _ACCOUNT_REJECTED:
-        scope = '临时账号' if manual else '服务器账号'
-        _logger.warning('教务探测账号认证被拒绝，暂停%s探测 15 分钟。', scope)
-        raise ProbeError(f'专用账号认证被拒绝，已暂停{scope}探测 15 分钟。')
+        if manual:
+            raise ProbeError('临时测试账号认证被拒绝，请核对账号和密码后重试。')
+        _logger.warning('教务探测账号认证被拒绝，暂停自动探测 15 分钟。')
+        raise ProbeError('专用账号认证被拒绝，自动和命令行探测已暂停 15 分钟。核对账号后可在后台立即重试已隔离线路。')
     return result
 
 

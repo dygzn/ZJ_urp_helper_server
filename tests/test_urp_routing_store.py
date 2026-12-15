@@ -136,6 +136,20 @@ class RoutingStoreTests(unittest.TestCase):
         self.assertTrue(routing.finish_route_probe(new_probe, success=True))
         self.assertEqual(routing.get_login_metrics(self.settings, now=NOW + 122)[0]['status'], 'verified')
 
+    def test_recovery_releases_invalidated_probe_without_resetting_scheduled_interval(self):
+        url = URLS[0]
+        routing.finish_route_probe(routing.claim_route_probe(url, now=NOW), success=False)
+        first = routing.claim_route_probe(url, recovery=True, now=NOW + 1)
+        with patch('services.config_service.get_urp_routing', return_value=self.settings):
+            routing.mark_route_unavailable(url, NOW + 2)
+        with self.assertRaises(routing.RecoveryBlocked):
+            routing.claim_route_probe(url, recovery=True, now=NOW + 3)
+        self.assertFalse(routing.finish_route_probe(first, success=True))
+        retry = routing.claim_route_probe(url, recovery=True, now=NOW + 4)
+        self.assertTrue(routing.finish_route_probe(retry, success=True))
+        self.assertIsNone(routing.claim_due_probe([url], now=NOW + 303))
+        self.assertIsNotNone(routing.claim_due_probe([url], now=NOW + 304))
+
     def test_multiple_processes_reserve_evenly_with_unique_leases(self):
         context = multiprocessing.get_context('spawn')
         barrier = context.Barrier(4)

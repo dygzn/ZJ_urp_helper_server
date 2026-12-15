@@ -160,7 +160,7 @@ def _verification_record(connection, url, state, now):
 def _quarantine(connection, url, started_at, detected_at):
     if _verification_record(connection, url, 'quarantined', started_at):
         # 保留全局探测间隔，但作废隔离前已开始的本线路探测。
-        connection.execute("UPDATE route_probe_lock SET url = '' WHERE url = ? AND started_at <= ?",
+        connection.execute("UPDATE route_probe_lock SET url = '!' || url WHERE url = ? AND started_at <= ?",
                            (url, detected_at))
 
 
@@ -172,10 +172,10 @@ def mark_route_unavailable(url, started_at):
 
 
 class RecoveryBlocked(Exception):
-    """管理端复测已失效或仍在等待共享探测间隔。"""
+    """管理端复测已失效或已有探测正在执行。"""
 
 
-def _claim_probe(urls, now, *, scheduled, recovery=False, manual=False):
+def _claim_probe(urls, now, *, scheduled, recovery=False):
     urls = tuple(dict.fromkeys(urls))
     if not urls:
         return None
@@ -183,18 +183,17 @@ def _claim_probe(urls, now, *, scheduled, recovery=False, manual=False):
         # 与领取探测锁在同一事务内检查，避免旧页面重新测试已恢复的线路。
         if recovery and _verified_status(connection, urls[0]) != 'quarantined':
             raise RecoveryBlocked('线路已不在隔离状态，请刷新线路用量。')
-        pause_table = 'manual_probe_pause' if manual else 'route_probe_pause'
-        pause = connection.execute(f'SELECT until_at FROM {pause_table} WHERE id = 1').fetchone()
-        if pause and now < pause['until_at']:
-            if recovery:
-                raise RecoveryBlocked(f"测试账号认证被拒，探测已暂停，请在 {math.ceil(pause['until_at'] - now)} 秒后重试。")
-            return None
-        row = connection.execute('SELECT started_at FROM route_probe_lock WHERE id = 1').fetchone()
-        if row and now - row['started_at'] < _PROBE_INTERVAL:
-            if recovery:
-                wait = math.ceil(row['started_at'] + _PROBE_INTERVAL - now)
-                raise RecoveryBlocked(f'刚刚测试过教务线路，请在 {wait} 秒后重试。')
-            return None
+        row = connection.execute('SELECT url, started_at FROM route_probe_lock WHERE id = 1').fetchone()
+        if recovery:
+            # 手动恢复只与在途探测互斥。进程意外退出时，沿用原锁的超时回收。
+            if row and row['url'] and now - row['started_at'] < _PROBE_INTERVAL:
+                raise RecoveryBlocked('正在验证教务线路，请等本次验证结束后再试。')
+        else:
+            pause = connection.execute('SELECT until_at FROM route_probe_pause WHERE id = 1').fetchone()
+            if pause and now < pause['until_at']:
+                return None
+            if row and now - row['started_at'] < _PROBE_INTERVAL:
+                return None
         url = urls[0]
         if scheduled:
             history = dict(connection.execute('SELECT url, attempted_at FROM route_probe_history'))
@@ -212,25 +211,28 @@ def _claim_probe(urls, now, *, scheduled, recovery=False, manual=False):
         return url, now
 
 
-def claim_route_probe(url, *, now=None, recovery=False, manual=False):
+def claim_route_probe(url, *, now=None, recovery=False):
     return _claim_probe((url,), time.time() if now is None else now, scheduled=False,
-                        recovery=recovery, manual=manual)
+                        recovery=recovery)
 
 
 def claim_due_probe(urls, *, now=None):
     return _claim_probe(urls, time.time() if now is None else now, scheduled=True)
 
 
-def finish_route_probe(probe, *, success, account_rejected=False, manual=False):
+def finish_route_probe(probe, *, success, account_rejected=False):
     url, started_at = probe
     with _transaction(write=True) as connection:
         row = connection.execute('SELECT url, started_at FROM route_probe_lock WHERE id = 1').fetchone()
-        if not row or (row['url'], row['started_at']) != probe:
+        if not row or row['started_at'] != started_at or row['url'] not in (url, '!' + url):
+            return False
+        # 清除占用，保留开始时间供自动探测和命令行限频。带 ! 的探测已被新故障作废。
+        connection.execute("UPDATE route_probe_lock SET url = '' WHERE id = 1")
+        if row['url'] != url:
             return False
         if account_rejected:
-            pause_table = 'manual_probe_pause' if manual else 'route_probe_pause'
-            connection.execute(f"""
-                INSERT INTO {pause_table} (id, until_at) VALUES (1, ?)
+            connection.execute("""
+                INSERT INTO route_probe_pause (id, until_at) VALUES (1, ?)
                 ON CONFLICT(id) DO UPDATE SET until_at = excluded.until_at
             """, (started_at + 900,))
         if success is None:

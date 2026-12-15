@@ -275,17 +275,21 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         self.assertFalse(client.post(self.endpoint, headers=self.headers, json=data).json['success'])
         self.sign_in.assert_not_called()
 
-    def test_unsuccessful_recovery_stays_quarantined_and_rate_limited(self):
+    def test_admin_retries_immediately_after_failure_uncertainty_and_rejection(self):
         client = self.recovery_client(configured=True)
         data = {'url': DIRECT[0]}
-        self.sign_in.side_effect = [False, None, 'account_rejected']
-        for now in (200, 261, 322, 400):
+        self.sign_in.side_effect = [False, None, 'account_rejected', True]
+        for now in (200, 201, 202):
             with patch('services.urp_routing_store.time.time', return_value=now):
                 result = client.post(self.endpoint, headers=self.headers, json=data)
                 self.assertFalse(result.json['success'])
                 self.assertTrue(urp_routing_store.all_routes_in_cooldown(DIRECT[:1]))
         self.assertEqual(self.sign_in.call_count, 3)
-        self.assertIn('暂停', result.json['message'])
+        with patch('services.urp_routing_store.time.time', return_value=203):
+            self.assertTrue(client.post(self.endpoint, headers=self.headers, json=data).json['success'])
+        self.assertEqual(self.sign_in.call_count, 4)
+        self.assertIsNone(urp_routing_store.claim_due_probe(DIRECT, now=300))
+        self.assertIsNone(urp_routing_store.claim_route_probe(DIRECT[1], now=300))
 
     def test_manual_rejection_does_not_pause_another_server_account(self):
         client = self.recovery_client(configured=True)
@@ -296,11 +300,23 @@ class URPRoutingIntegrationTests(unittest.TestCase):
             result = client.post(self.endpoint, headers=self.headers, json=data)
             self.assertFalse(result.json['success'])
         self.sign_in.assert_called_once_with(DIRECT[0], 'other', 'fake')
-        self.assertIsNone(urp_routing_store.claim_due_probe(DIRECT, now=259))
-        self.assertIsNotNone(urp_routing_store.claim_due_probe(DIRECT, now=260))
-        with self.assertRaises(urp_routing_store.RecoveryBlocked):
-            urp_routing_store.claim_route_probe(DIRECT[0], recovery=True, manual=True, now=1099)
-        self.assertIsNotNone(urp_routing_store.claim_route_probe(DIRECT[0], recovery=True, manual=True, now=1100))
+        self.sign_in.return_value = True
+        with patch.dict(os.environ, {'URP_PROBE_ALLOW_HTTP': '0'}), \
+                patch('services.urp_routing_store.time.time', return_value=201):
+            self.assertTrue(client.post(self.endpoint, headers=self.headers, json=data).json['success'])
+        self.assertIsNone(urp_routing_store.claim_due_probe(DIRECT, now=260))
+        self.assertIsNotNone(urp_routing_store.claim_due_probe(DIRECT, now=261))
+
+    def test_admin_waits_only_for_active_probe_and_can_retry_after_it_finishes(self):
+        client = self.recovery_client(configured=True)
+        data = {'url': DIRECT[0]}
+        probe = urp_routing_store.claim_due_probe(DIRECT, now=200)
+        with patch('services.urp_routing_store.time.time', return_value=201):
+            self.assertEqual(client.post(self.endpoint, headers=self.headers, json=data).status_code, 409)
+            self.sign_in.assert_not_called()
+            self.assertTrue(urp_routing_store.finish_route_probe(probe, success=False))
+            self.assertTrue(client.post(self.endpoint, headers=self.headers, json=data).json['success'])
+            self.assertFalse(urp_routing_store.finish_route_probe(probe, success=False))
 
     def test_new_failure_during_admin_probe_invalidates_its_success(self):
         client = self.recovery_client(configured=True)
