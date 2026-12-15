@@ -412,6 +412,36 @@
 
     <div id="feedback-reply-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="feedback-reply-modal-title"><div class="modal-content"><button class="modal-close" type="button" onclick="closeFeedbackReplyModal()" aria-label="关闭">关闭</button><h2 id="feedback-reply-modal-title">回复反馈</h2><div id="feedback-reply-original" class="feedback-reply-original"></div><form onsubmit="handleFeedbackReplySubmit(event)"><div class="form-group"><label for="feedback-reply-content">回复内容</label><textarea id="feedback-reply-content" rows="5" placeholder="请输入回复内容"></textarea></div><div class="button-group"><button type="submit" class="btn-primary">发送回复</button><button type="button" class="btn-secondary" onclick="closeFeedbackReplyModal()">取消</button></div></form></div></div>
 
+    <div id="urp-recovery-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="urp-recovery-title">
+        <div class="modal-content">
+            <button class="modal-close" type="button">关闭</button>
+            <h2 id="urp-recovery-title">验证并恢复线路</h2>
+            <p class="modal-desc urp-recovery-url" id="urp-recovery-url"></p>
+            <p class="modal-desc">该线路无法自动探测。请使用学校授权的专用测试账号，仅用于本次登录和读取学期数据，服务端不会保存账号、密码或会话。</p>
+            <form id="urp-recovery-form" method="post" autocomplete="off">
+                <div class="form-group">
+                    <label for="urp-recovery-username">专用测试账号</label>
+                    <input id="urp-recovery-username" type="text" name="username" required spellcheck="false" autocomplete="off">
+                </div>
+                <div class="form-group">
+                    <label for="urp-recovery-password">测试密码</label>
+                    <input id="urp-recovery-password" name="password" type="password" required autocomplete="new-password">
+                </div>
+                <div class="urp-recovery-consent" hidden>
+                    <label class="admin-check-row">
+                        <input type="checkbox" name="allow_http">
+                        <span>该地址使用明文 HTTP。我已确认服务器位于可信网络，且学校允许本次明文测试。</span>
+                    </label>
+                </div>
+                <p class="modal-desc urp-recovery-help">自动探测需在服务器环境中设置 URP_PROBE_USERNAME 和 URP_PROBE_PASSWORD。<span hidden>只有在学校授权且网络可信时，才可设置 URP_PROBE_ALLOW_HTTP=1 允许自动明文测试。</span>修改后请重启服务。</p>
+                <div class="button-group">
+                    <button type="button" class="btn-secondary">取消</button>
+                    <button type="submit" class="btn-primary">验证并恢复</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <div id="admin-chat-action-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="admin-chat-action-title">
         <div class="modal-content">
             <button class="modal-close" type="button" data-chat-dismiss aria-label="关闭">关闭</button>

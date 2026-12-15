@@ -18,12 +18,26 @@ async function checkRouting(browser, width, colorScheme) {
         let settings = { mode: 'direct', direct_urls: [{ url: directUrl, enabled: true }], vpn_url: vpnUrl };
         let loadError = false;
         let showRoutes = true;
+        let recovery = null;
+        let routeUrl = displayUrl;
+        const probes = [];
         const saves = [];
         await context.route('**/*', async route => {
             const request = route.request();
             const pathname = new URL(request.url()).pathname;
             if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
             if (pathname.startsWith('/static/')) return route.fulfill({ path: root + pathname });
+            if (pathname === '/api/admin/urp-routing/recover') {
+                assert.equal(request.method(), 'POST');
+                assert.equal(request.headers()['x-admin-key'], 'routing-test-key');
+                probes.push(request.postDataJSON());
+                if (recovery === 'server') {
+                    recovery = 'manual';
+                    return route.fulfill({ status: 409, json: { success: false, message: '请稍后验证' } });
+                }
+                recovery = null;
+                return route.fulfill({ json: { success: true, message: '线路已恢复' } });
+            }
             if (pathname === '/api/admin/urp-routing') {
                 assert.equal(request.headers()['x-admin-key'], 'routing-test-key');
                 if (request.method() === 'POST') {
@@ -35,7 +49,7 @@ async function checkRouting(browser, width, colorScheme) {
                     success: true,
                     settings,
                     routes: showRoutes ? [{
-                        url: displayUrl, kind: 'direct', status: 'verified', in_flight: 1,
+                        url: routeUrl, kind: 'direct', status: recovery ? 'quarantined' : 'verified', recovery, in_flight: 1,
                         attempts_15m: 3, attempts_today: 72, success_15m: 2, timeouts_15m: 0,
                         failures_15m: 0, rejections_15m: 1, p95_ms: 200,
                     }] : [],
@@ -51,7 +65,7 @@ async function checkRouting(browser, width, colorScheme) {
         page.setDefaultTimeout(4000);
         const errs = [];
         page.on('pageerror', error => errs.push(error.message));
-        await page.goto('http://urp-admin.test/');
+        await page.goto('https://urp-admin.test/');
         await page.locator('#admin-key').fill('routing-test-key');
         await page.locator('#admin-login-form button[type="submit"]').click();
         await page.locator('#admin-panel').waitFor();
@@ -78,6 +92,49 @@ async function checkRouting(browser, width, colorScheme) {
         await page.getByRole('checkbox', { name: '启用直连地址 1' }).uncheck();
 
         const refresh = page.getByRole('button', { name: '刷新线路用量' });
+        const recover = table.getByRole('button', { name: /验证并恢复/ });
+        assert.equal(await recover.count(), 0);
+        recovery = 'server';
+        await refresh.click();
+        await recover.click();
+        await page.getByText('请稍后验证', { exact: true }).waitFor();
+        assert.deepEqual(probes, [{ url: displayUrl }]);
+        assert.equal(await newLine.inputValue(), newUrl);
+        await recover.click();
+        const dialog = page.getByRole('dialog', { name: '验证并恢复线路' });
+        const password = dialog.getByLabel('测试密码');
+        await password.fill('test-password');
+        await page.keyboard.press('Escape');
+        assert.equal(await recover.evaluate(node => document.activeElement === node), true);
+        await recover.click();
+        assert.equal(await password.inputValue(), '');
+        await dialog.getByLabel('专用测试账号').fill('test-account');
+        await password.fill('test-password');
+        const confirm = dialog.getByRole('button', { name: '验证并恢复' });
+        await confirm.click();
+        assert.equal(probes.length, 1);
+        await dialog.getByRole('checkbox').check();
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+        if (process.env.URP_ROUTING_SCREENSHOT_DIR) {
+            await page.screenshot({ path: path.join(process.env.URP_ROUTING_SCREENSHOT_DIR, `recovery-${width}.png`) });
+        }
+        await confirm.click();
+        await page.getByText('线路已恢复', { exact: true }).waitFor();
+        assert.equal(await recover.count(), 0);
+        assert.equal(await newLine.inputValue(), newUrl);
+        assert.deepEqual(probes[1], {
+            url: displayUrl, account: { username: 'test-account', password: 'test-password', allow_http: true },
+        });
+        recovery = 'manual';
+        routeUrl = 'https://urp.test:8443/';
+        await refresh.click();
+        await recover.click();
+        assert.equal(await dialog.getByRole('checkbox').count(), 0);
+        assert.equal(await dialog.getByText(/URP_PROBE_ALLOW_HTTP/).isVisible(), false);
+        await page.mouse.click(5, 5);
+        await dialog.waitFor({ state: 'hidden' });
+        assert.equal(probes.length, 2);
+        recovery = null;
         loadError = true;
         await refresh.click();
         await page.getByText('统计暂不可用', { exact: false }).waitFor();

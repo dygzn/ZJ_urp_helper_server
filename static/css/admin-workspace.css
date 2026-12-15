@@ -746,7 +746,25 @@ background: var(--ui-accent);
     white-space: nowrap;
 }
 
-:where(body.urp-admin) .urp-routing-usage-heading button[aria-disabled="true"] {
+:where(body.urp-admin) .urp-routing-recover {
+    margin-block-start: 8px;
+    min-height: 44px;
+    white-space: nowrap;
+}
+
+:where(body.urp-admin) :is(.urp-recovery-url, .urp-recovery-help) {
+    overflow-wrap: anywhere;
+}
+
+:where(body.urp-admin) .urp-recovery-consent {
+    font-size: 14px;
+}
+
+:where(body.urp-admin) .urp-recovery-help {
+    margin-block-start: 14px;
+}
+
+:where(body.urp-admin) :is(.urp-routing-usage-heading button, .urp-routing-recover)[aria-disabled="true"] {
     opacity: .6;
     cursor: progress;
 }

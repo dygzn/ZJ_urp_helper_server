@@ -68,20 +68,50 @@ def probe_direct(url):
     return _execute_probe(claim, username, password)
 
 
-def _execute_probe(claim, username, password):
+def recover_direct(url, account=None):
+    """复测已启用的隔离线路。临时账号的授权仅在本次请求内有效。"""
+    settings = get_urp_routing()
+    if (settings['mode'] != 'direct' or url == settings['vpn_url']
+            or not any(line['enabled'] and line['url'] == url for line in settings['direct_urls'])):
+        raise ProbeError('只能恢复当前已启用的直连线路，请刷新线路用量。')
+
+    if routing.can_probe_url(url):
+        if account is not None:
+            raise ProbeError('服务器已配置专用测试账号，请刷新线路用量。')
+        username = os.environ['URP_PROBE_USERNAME']
+        password = os.environ['URP_PROBE_PASSWORD']
+    else:
+        # 不能用浏览器提交的 HTTP 确认来放行服务器保存的账号。
+        if not isinstance(account, dict):
+            raise ProbeError('该线路无法自动探测，请提供专用测试账号。')
+        username, password = account.get('username'), account.get('password')
+        if not isinstance(username, str) or not username.strip() or not isinstance(password, str) or not password:
+            raise ProbeError('请输入专用测试账号和密码。')
+        if url.startswith('http://') and account.get('allow_http') is not True:
+            raise ProbeError('该线路使用明文 HTTP，请先确认学校授权和网络环境。')
+        username = username.strip()
+
+    # 同一个专用账号共用拒登保护，其他临时账号输错密码不影响自动探测。
+    manual = username != os.environ.get('URP_PROBE_USERNAME')
+    claim = routing.claim_route_probe(url, recovery=True, manual=manual)
+    return _execute_probe(claim, username, password, manual=manual)
+
+
+def _execute_probe(claim, username, password, *, manual=False):
     result = None
     try:
         result = _sign_in(claim[0], username, password)
     finally:
         if result == _ACCOUNT_REJECTED:
-            routing.finish_route_probe(claim, success=None, account_rejected=True)
-            _logger.warning('教务探测账号认证被拒绝；暂停自动探测 15 分钟，请检查测试账号。')
+            applied = routing.finish_route_probe(claim, success=None, account_rejected=True, manual=manual)
         else:
             applied = routing.finish_route_probe(claim, success=result)
-    if result == _ACCOUNT_REJECTED:
-        raise ProbeError('专用账号认证被拒绝，未将线路误判为故障；已暂停探测 15 分钟。')
     if not applied:
         raise ProbeError('测试期间线路状态已变化，请重新验证。')
+    if result == _ACCOUNT_REJECTED:
+        scope = '临时账号' if manual else '服务器账号'
+        _logger.warning('教务探测账号认证被拒绝，暂停%s探测 15 分钟。', scope)
+        raise ProbeError(f'专用账号认证被拒绝，已暂停{scope}探测 15 分钟。')
     return result
 
 

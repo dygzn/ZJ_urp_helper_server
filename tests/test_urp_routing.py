@@ -218,6 +218,105 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         self.assertEqual(snapshot.json['routes'][-1]['status'], 'standby')
         self.assertEqual(json.loads((self.root / 'config.json').read_text())['urp_routing'], settings)
 
+    def recovery_client(self, *, configured=False):
+        self.enterContext(patch.dict(os.environ, {
+            'ADMIN_KEY': 'test-operations-key', 'URP_PROBE_ALLOW_HTTP': '1' if configured else '',
+            'URP_PROBE_USERNAME': 'monitor' if configured else '',
+            'URP_PROBE_PASSWORD': 'monitor-password' if configured else '',
+        }))
+        self.app.register_blueprint(admin_bp)
+        self.headers = {'X-Admin-Key': 'test-operations-key'}
+        self.endpoint = '/api/admin/urp-routing/recover'
+        self.sign_in = self.enterContext(patch('services.urp_route_probe._sign_in', return_value=True))
+        urp_routing_store.mark_route_unavailable(DIRECT[0], 100)
+        return self.app.test_client()
+
+    def test_admin_recovers_only_after_new_dedicated_probe(self):
+        client = self.recovery_client(configured=True)
+        data = {'url': DIRECT[0]}
+        self.assertEqual(client.post(self.endpoint, json=data).status_code, 403)
+        row = client.get('/api/admin/urp-routing', headers=self.headers).json['routes'][0]
+        self.assertEqual(row['recovery'], 'server')
+        self.assertIsNone(urp_routing_store.reserve_login(DIRECT[:1], source='web'))
+        result = client.post(self.endpoint, headers=self.headers, json=data)
+        self.assertTrue(result.json['success'])
+        self.sign_in.assert_called_once_with(DIRECT[0], 'monitor', 'monitor-password')
+        self.assertIsNotNone(urp_routing_store.reserve_login(DIRECT[:1], source='web'))
+        self.assertNotIn('monitor-password', result.get_data(as_text=True))
+
+    def test_manual_probe_needs_explicit_http_consent_and_never_persists_credentials(self):
+        client = self.recovery_client()
+        row = client.get('/api/admin/urp-routing', headers=self.headers).json['routes'][0]
+        self.assertEqual(row['recovery'], 'manual')
+        data = {'url': DIRECT[0], 'account': {'username': 'operator', 'password': 'one-time-password'}}
+        for consent in (False, 'true'):
+            data['account']['allow_http'] = consent
+            self.assertFalse(client.post(self.endpoint, headers=self.headers, json=data).json['success'])
+        self.sign_in.assert_not_called()
+        data['account']['allow_http'] = True
+        result = client.post(self.endpoint, headers=self.headers, json=data)
+        self.assertTrue(result.json['success'])
+        self.sign_in.assert_called_once_with(DIRECT[0], 'operator', 'one-time-password')
+        self.assertNotIn('one-time-password', result.get_data(as_text=True))
+        self.assertNotIn(b'one-time-password', (self.root / 'routing.db').read_bytes())
+        self.assertEqual(urp_routing_store.get_login_metrics(self.config['urp_routing'])[0]['status'], 'verified')
+
+    def test_recovery_rejects_ineligible_routes_and_credentials(self):
+        client = self.recovery_client(configured=True)
+        settings = self.config['urp_routing']
+        for data in ([], {}, {'url': VPN}, {'url': DIRECT[1]}, {'url': 'https://unknown.example/'},
+                     {'url': DIRECT[0], 'account': {}}):
+            self.assertFalse(client.post(self.endpoint, headers=self.headers, json=data).json['success'])
+        settings['mode'] = 'vpn'
+        data = {'url': DIRECT[0]}
+        self.assertFalse(client.post(self.endpoint, headers=self.headers, json=data).json['success'])
+        settings['mode'] = 'direct'
+        settings['direct_urls'][0]['enabled'] = False
+        self.assertFalse(client.post(self.endpoint, headers=self.headers, json=data).json['success'])
+        self.sign_in.assert_not_called()
+
+    def test_unsuccessful_recovery_stays_quarantined_and_rate_limited(self):
+        client = self.recovery_client(configured=True)
+        data = {'url': DIRECT[0]}
+        self.sign_in.side_effect = [False, None, 'account_rejected']
+        for now in (200, 261, 322, 400):
+            with patch('services.urp_routing_store.time.time', return_value=now):
+                result = client.post(self.endpoint, headers=self.headers, json=data)
+                self.assertFalse(result.json['success'])
+                self.assertTrue(urp_routing_store.all_routes_in_cooldown(DIRECT[:1]))
+        self.assertEqual(self.sign_in.call_count, 3)
+        self.assertIn('暂停', result.json['message'])
+
+    def test_manual_rejection_does_not_pause_another_server_account(self):
+        client = self.recovery_client(configured=True)
+        data = {'url': DIRECT[0], 'account': {'username': 'other', 'password': 'fake', 'allow_http': True}}
+        self.sign_in.return_value = 'account_rejected'
+        with patch.dict(os.environ, {'URP_PROBE_ALLOW_HTTP': '0'}), \
+                patch('services.urp_routing_store.time.time', return_value=200):
+            result = client.post(self.endpoint, headers=self.headers, json=data)
+            self.assertFalse(result.json['success'])
+        self.sign_in.assert_called_once_with(DIRECT[0], 'other', 'fake')
+        self.assertIsNone(urp_routing_store.claim_due_probe(DIRECT, now=259))
+        self.assertIsNotNone(urp_routing_store.claim_due_probe(DIRECT, now=260))
+        with self.assertRaises(urp_routing_store.RecoveryBlocked):
+            urp_routing_store.claim_route_probe(DIRECT[0], recovery=True, manual=True, now=1099)
+        self.assertIsNotNone(urp_routing_store.claim_route_probe(DIRECT[0], recovery=True, manual=True, now=1100))
+
+    def test_new_failure_during_admin_probe_invalidates_its_success(self):
+        client = self.recovery_client(configured=True)
+
+        def sign_in(url, *_):
+            with patch('services.urp_routing_store.time.time', return_value=202):
+                urp_routing_store.mark_route_unavailable(url, 201)
+            return True
+
+        self.sign_in.side_effect = sign_in
+        with patch('services.urp_routing_store.time.time', return_value=200):
+            result = client.post(self.endpoint, headers=self.headers, json={'url': DIRECT[0]})
+        self.assertIn('状态已变化', result.json['message'])
+        self.assertFalse(result.json['success'])
+        self.assertTrue(urp_routing_store.all_routes_in_cooldown(DIRECT[:1]))
+
 
 if __name__ == '__main__':
     unittest.main()

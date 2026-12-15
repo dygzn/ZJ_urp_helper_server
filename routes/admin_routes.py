@@ -563,7 +563,7 @@ def admin_switch_url():
 @admin_bp.route('/api/admin/urp-routing', methods=['GET', 'POST'])
 @require_admin
 def admin_urp_routing():
-    from services.urp_routing_store import get_login_metrics
+    from services.urp_routing_store import can_probe_url, get_login_metrics
 
     saved = request.method == 'POST'
     if saved:
@@ -583,7 +583,37 @@ def admin_urp_routing():
             return jsonify(success=False, message='教务线路统计暂不可用，请稍后刷新。'), 503
         return jsonify(success=True, settings=settings, routes=[], generated_at=generated_at.isoformat(),
                        message='线路配置已保存，统计暂不可用。')
+    for route in routes:
+        if route['kind'] == 'direct' and route['status'] == 'quarantined':
+            route['recovery'] = 'server' if can_probe_url(route['url']) else 'manual'
     return jsonify(success=True, settings=settings, routes=routes, generated_at=generated_at.isoformat())
+
+
+@admin_bp.post('/api/admin/urp-routing/recover')
+@require_admin
+def admin_recover_urp_route():
+    from services.urp_route_probe import ProbeError, recover_direct
+    from services.urp_routing_store import RecoveryBlocked
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get('url'), str):
+        return jsonify(success=False, message='请选择已隔离的直连线路。'), 400
+    try:
+        verified = recover_direct(data['url'], data.get('account'))
+    except ProbeError as error:
+        return jsonify(success=False, message=str(error)), 400
+    except RecoveryBlocked as error:
+        return jsonify(success=False, message=str(error)), 409
+    except (OSError, sqlite3.Error):
+        return jsonify(success=False, message='线路状态暂不可用，请稍后刷新。'), 503
+    except Exception:
+        # 上游异常可能包含请求信息，不能回显或记录原始异常。
+        return jsonify(success=False, message='未完成教务线路验证，请稍后重试。'), 502
+    if verified is None:
+        return jsonify(success=False, message='未能确认登录结果，线路仍处于隔离状态。')
+    if not verified:
+        return jsonify(success=False, message='教务连接或学期数据读取失败，线路仍处于隔离状态。')
+    return jsonify(success=True, message='登录和学期数据读取成功，线路已恢复。')
 
 
 @admin_bp.route('/api/admin/semester', methods=['POST'])

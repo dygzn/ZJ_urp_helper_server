@@ -57,6 +57,7 @@ function adminOpenModal(modal, initialFocusSelector = '') {
 
 function adminCloseModal(modal, restoreFocus = true) {
     if (!modal) return;
+    if (modal.id === 'urp-recovery-modal') modal.querySelector('form').reset();
     modal.classList.remove('active');
     modal.setAttribute('aria-hidden', 'true');
     if (adminModalState.activeModal === modal) {
@@ -1101,17 +1102,34 @@ function initializeUrpRoutingForm() {
         input.focus();
     });
     document.getElementById('urp-routing-refresh').addEventListener('click', loadUrpRouting);
+    const modal = document.getElementById('urp-recovery-modal');
+    modal.addEventListener('click', adminHandleOverlayClick);
+    modal.querySelectorAll('button[type="button"]').forEach(button => {
+        button.addEventListener('click', () => adminCloseModal(modal));
+    });
+    modal.querySelector('form').addEventListener('submit', event => {
+        event.preventDefault();
+        const fields = event.currentTarget.elements;
+        const account = {
+            username: fields.username.value.trim(),
+            password: fields.password.value,
+            allow_http: fields.allow_http.checked,
+        };
+        adminCloseModal(modal);
+        requestUrpRouting({ recovery: { url: modal.dataset.url, account } });
+    });
     form.addEventListener('submit', event => {
         event.preventDefault();
         const directUrls = Array.from(form.querySelectorAll('.urp-routing-direct-line'), line => ({
             url: line.querySelector('[name="direct_url"]').value.trim(),
             enabled: line.querySelector('[name="enabled"]').checked,
         }));
-        requestUrpRouting({
+        const settings = {
             mode: form.elements.mode.value,
             direct_urls: directUrls,
             vpn_url: form.elements.vpn_url.value.trim(),
-        });
+        };
+        requestUrpRouting({ settings });
     });
 }
 
@@ -1135,6 +1153,25 @@ function urpRoutePort(address) {
     }
 }
 
+function recoverUrpRoute(route) {
+    if (urpRoutingState.request || !adminKey) return;
+    if (route.recovery === 'server') {
+        return requestUrpRouting({ recovery: { url: route.url } });
+    }
+    if (!window.isSecureContext) {
+        setUrpRoutingMessage('urp-routing-usage-status', '请通过 HTTPS 打开后台后再输入专用测试账号。', true);
+        return;
+    }
+    const modal = document.getElementById('urp-recovery-modal');
+    modal.dataset.url = route.url;
+    document.getElementById('urp-recovery-url').textContent = route.url;
+    const consent = modal.querySelector('[name="allow_http"]');
+    consent.required = route.url.startsWith('http://');
+    modal.querySelector('.urp-recovery-consent').hidden = !consent.required;
+    modal.querySelector('.urp-recovery-help span').hidden = !consent.required;
+    adminOpenModal(modal, '[name="username"]');
+}
+
 function renderUrpRoutingUsage(routes, generatedAt) {
     const table = document.getElementById('urp-routing-table');
     const headers = table.querySelectorAll('[data-route-field]');
@@ -1151,6 +1188,15 @@ function renderUrpRoutingUsage(routes, generatedAt) {
         const address = document.createElement('span');
         address.textContent = route.url;
         identity.append(name, address);
+        if (route.kind === 'direct' && route.status === 'quarantined') {
+            const recover = document.createElement('button');
+            recover.type = 'button';
+            recover.className = 'btn-secondary urp-routing-recover';
+            recover.textContent = '验证并恢复';
+            recover.setAttribute('aria-label', `验证并恢复 ${route.url}`);
+            recover.addEventListener('click', () => recoverUrpRoute(route));
+            identity.append(recover);
+        }
         row.append(identity);
 
         headers.forEach(header => {
@@ -1195,36 +1241,48 @@ function loadUrpRouting() {
     return requestUrpRouting();
 }
 
-async function requestUrpRouting(settings) {
+async function requestUrpRouting({ settings, recovery } = {}) {
     if (urpRoutingState.request || !adminKey) return;
     const saving = settings !== undefined;
     const form = document.getElementById('urp-routing-form');
     const fields = form.querySelector('fieldset');
     const submit = form.querySelector('[type="submit"]');
     const refresh = document.getElementById('urp-routing-refresh');
+    const recoveryButtons = document.querySelectorAll('.urp-routing-recover');
     const restoreSubmitFocus = saving && document.activeElement === submit;
     const configStatus = 'urp-routing-config-status';
     const usageStatus = 'urp-routing-usage-status';
     const status = saving ? configStatus : usageStatus;
-    const failure = saving ? '保存线路配置失败，请重试。' : '线路用量加载失败，请刷新。';
+    const failure = recovery ? '未能确认验证结果，请刷新线路用量。'
+        : saving ? '保存线路配置失败，请重试。' : '线路用量加载失败，请刷新。';
     const controller = new AbortController();
     urpRoutingState.request = controller;
     submit.disabled = true;
     refresh.setAttribute('aria-disabled', 'true');
+    recoveryButtons.forEach(button => button.setAttribute('aria-disabled', 'true'));
     if (saving) {
         fields.disabled = true;
         submit.textContent = '保存中…';
     } else if (!urpRoutingState.loaded) {
         setUrpRoutingMessage(configStatus, '正在加载线路配置…');
     }
-    setUrpRoutingMessage(status, saving ? '' : '正在加载线路用量…');
+    setUrpRoutingMessage(status, recovery ? '正在验证登录并读取学期数据…' : saving ? '' : '正在加载线路用量…');
     try {
         const options = {
             cache: 'no-store',
             headers: { 'X-Admin-Key': adminKey },
             signal: controller.signal,
         };
-        if (saving) {
+        let result;
+        if (recovery) {
+            const probe = await fetch('/api/admin/urp-routing/recover', {
+                ...options, method: 'POST',
+                headers: { ...options.headers, 'Content-Type': 'application/json' },
+                body: JSON.stringify(recovery),
+            });
+            result = await probe.json();
+            if (controller.signal.aborted) return;
+        } else if (saving) {
             options.method = 'POST';
             options.headers['Content-Type'] = 'application/json';
             options.body = JSON.stringify(settings);
@@ -1240,7 +1298,12 @@ async function requestUrpRouting(settings) {
             fillUrpRoutingForm(form, data.settings);
             setUrpRoutingMessage(configStatus, saving ? '线路配置已保存' : '');
         }
+        const restoreRecoveryFocus = recovery && document.activeElement?.classList.contains('urp-routing-recover');
         renderUrpRoutingUsage(data.routes, data.generated_at);
+        if (result) {
+            setUrpRoutingMessage(usageStatus, result.message || failure, !result.success);
+            if (restoreRecoveryFocus) refresh.focus({ preventScroll: true });
+        }
         if (saving && data.message) setUrpRoutingMessage(usageStatus, data.message, true);
     } catch {
         if (!controller.signal.aborted) setUrpRoutingMessage(status, failure, true);
@@ -1248,6 +1311,7 @@ async function requestUrpRouting(settings) {
         if (urpRoutingState.request === controller) {
             urpRoutingState.request = null;
             refresh.removeAttribute('aria-disabled');
+            recoveryButtons.forEach(button => button.removeAttribute('aria-disabled'));
             submit.disabled = false;
             submit.textContent = '保存线路配置';
             fields.disabled = !urpRoutingState.loaded;
@@ -1262,6 +1326,7 @@ async function requestUrpRouting(settings) {
 function resetUrpRouting() {
     const form = document.getElementById('urp-routing-form');
     if (!form) return;
+    adminCloseModal(document.getElementById('urp-recovery-modal'), false);
     urpRoutingState.request?.abort();
     urpRoutingState.request = null;
     urpRoutingState.loaded = false;

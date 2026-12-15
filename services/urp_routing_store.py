@@ -71,7 +71,7 @@ def _transaction(*, write=False):
         version = connection.execute('PRAGMA user_version').fetchone()[0]
         if version == 0:
             connection.executescript(_SCHEMA)
-        if version < 3:
+        if version < 4:
             connection.executescript('''
                 BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS route_verification (
@@ -86,7 +86,10 @@ def _transaction(*, write=False):
                 CREATE TABLE IF NOT EXISTS route_probe_pause (
                     id INTEGER PRIMARY KEY CHECK (id = 1), until_at REAL NOT NULL
                 );
-                PRAGMA user_version = 3;
+                CREATE TABLE IF NOT EXISTS manual_probe_pause (
+                    id INTEGER PRIMARY KEY CHECK (id = 1), until_at REAL NOT NULL
+                );
+                PRAGMA user_version = 4;
                 COMMIT;
             ''')
         connection.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
@@ -168,16 +171,29 @@ def mark_route_unavailable(url, started_at):
             _quarantine(connection, url, started_at, time.time())
 
 
-def _claim_probe(urls, now, *, scheduled):
+class RecoveryBlocked(Exception):
+    """管理端复测已失效或仍在等待共享探测间隔。"""
+
+
+def _claim_probe(urls, now, *, scheduled, recovery=False, manual=False):
     urls = tuple(dict.fromkeys(urls))
     if not urls:
         return None
     with _transaction(write=True) as connection:
-        pause = connection.execute('SELECT until_at FROM route_probe_pause WHERE id = 1').fetchone()
+        # 与领取探测锁在同一事务内检查，避免旧页面重新测试已恢复的线路。
+        if recovery and _verified_status(connection, urls[0]) != 'quarantined':
+            raise RecoveryBlocked('线路已不在隔离状态，请刷新线路用量。')
+        pause_table = 'manual_probe_pause' if manual else 'route_probe_pause'
+        pause = connection.execute(f'SELECT until_at FROM {pause_table} WHERE id = 1').fetchone()
         if pause and now < pause['until_at']:
+            if recovery:
+                raise RecoveryBlocked(f"测试账号认证被拒，探测已暂停，请在 {math.ceil(pause['until_at'] - now)} 秒后重试。")
             return None
         row = connection.execute('SELECT started_at FROM route_probe_lock WHERE id = 1').fetchone()
         if row and now - row['started_at'] < _PROBE_INTERVAL:
+            if recovery:
+                wait = math.ceil(row['started_at'] + _PROBE_INTERVAL - now)
+                raise RecoveryBlocked(f'刚刚测试过教务线路，请在 {wait} 秒后重试。')
             return None
         url = urls[0]
         if scheduled:
@@ -196,23 +212,25 @@ def _claim_probe(urls, now, *, scheduled):
         return url, now
 
 
-def claim_route_probe(url, *, now=None):
-    return _claim_probe((url,), time.time() if now is None else now, scheduled=False)
+def claim_route_probe(url, *, now=None, recovery=False, manual=False):
+    return _claim_probe((url,), time.time() if now is None else now, scheduled=False,
+                        recovery=recovery, manual=manual)
 
 
 def claim_due_probe(urls, *, now=None):
     return _claim_probe(urls, time.time() if now is None else now, scheduled=True)
 
 
-def finish_route_probe(probe, *, success, account_rejected=False):
+def finish_route_probe(probe, *, success, account_rejected=False, manual=False):
     url, started_at = probe
     with _transaction(write=True) as connection:
         row = connection.execute('SELECT url, started_at FROM route_probe_lock WHERE id = 1').fetchone()
         if not row or (row['url'], row['started_at']) != probe:
             return False
         if account_rejected:
-            connection.execute("""
-                INSERT INTO route_probe_pause (id, until_at) VALUES (1, ?)
+            pause_table = 'manual_probe_pause' if manual else 'route_probe_pause'
+            connection.execute(f"""
+                INSERT INTO {pause_table} (id, until_at) VALUES (1, ?)
                 ON CONFLICT(id) DO UPDATE SET until_at = excluded.until_at
             """, (started_at + 900,))
         if success is None:
