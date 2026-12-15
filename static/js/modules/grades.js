@@ -2,7 +2,10 @@ import { pageResources } from './lifecycle.js';
 import { closeUiModal, focusUiElement, openUiModal } from './ui.js';
 import { state } from './store.js';
 import { checkLoginStatus } from './auth.js';
+import { openHomeShortcut } from './router.js';
 const resources = pageResources('grades');
+let lastMainGradeRetry = null;
+let lastPickerGradeRetry = null;
 
 export function mountGrades() {
     const options = document.getElementById('grades-query-options');
@@ -26,10 +29,13 @@ export function unmountGrades() {
     gradesCloseQueryMenu();
     resources.dispose();
     resources.api.cancelRequest('grades');
+    resources.api.cancelRequest('grades-picker');
     for (const id of ['semester-picker-modal', 'exam-picker-modal']) {
         closeUiModal(document.getElementById(id), { restoreFocus: false });
     }
     state.gradesReturnFocus = null;
+    lastMainGradeRetry = null;
+    lastPickerGradeRetry = null;
 }
 
 export function gradesBackToMenu({ restoreFocus = true } = {}) {
@@ -138,6 +144,59 @@ export function gradesTotalCredits(grades = []) {
     return Math.round(total * 100) / 100;
 }
 
+function requiresEvaluation(result) {
+    return result?.code === 'EVALUATION_REQUIRED';
+}
+
+function hasEvaluationBlock(result) {
+    return requiresEvaluation(result) || Boolean(result?.errors?.some?.(requiresEvaluation));
+}
+
+function hasPublishedOrPendingMakeupRows(data) {
+    return Boolean(
+        data?.latest_published?.results?.length
+        || data?.latest_session?.pending_results?.length
+    );
+}
+
+export function gradesBuildEvaluationNotice({ blocked = [], retryScope = 'main', spacing = false } = {}) {
+    const partial = Array.isArray(blocked) && blocked.length > 0;
+    const title = partial ? '部分成绩需完成教学评估后查看' : '教学评估尚未完成';
+    const targetText = partial ? escapeHtml(blocked.join('和')) : '成绩';
+    const scope = retryScope === 'picker' ? 'picker' : 'main';
+    return `
+        <div class="grade-eval-notice${spacing ? ' is-inline' : ''}" role="status">
+            <strong class="grade-eval-notice-title">${title}</strong>
+            <p class="grade-eval-notice-desc">教务系统要求完成本学期教学评估后才能查看${targetText}。可前往本站“教学评估”一键评教，或在学校教务系统完成后重新查询。</p>
+            <div class="grade-eval-notice-actions">
+                <button class="btn-primary" type="button" onclick="gradesGoToEvaluation()">前往教学评估</button>
+                <button class="btn-secondary" type="button" onclick="gradesRetryEvaluationBlockedQuery('${scope}')">重新查询</button>
+            </div>
+        </div>
+    `.trim();
+}
+
+export function gradesGoToEvaluation() {
+    resources.api.cancelRequest('grades');
+    resources.api.cancelRequest('grades-picker');
+    for (const id of ['semester-picker-modal', 'exam-picker-modal']) {
+        closeUiModal(document.getElementById(id), { restoreFocus: false });
+    }
+    if (typeof openHomeShortcut === 'function') {
+        openHomeShortcut('evaluation');
+        return;
+    }
+    globalThis.window?.openHomeShortcut?.('evaluation');
+}
+
+export function gradesRetryEvaluationBlockedQuery(scope = 'main') {
+    if (scope === 'picker' && typeof lastPickerGradeRetry === 'function') {
+        return lastPickerGradeRetry();
+    }
+    const retry = typeof lastMainGradeRetry === 'function' ? lastMainGradeRetry : gradesLoadDashboard;
+    return retry();
+}
+
 export function renderGradesDashboard(summaryData, gpaData, makeupData) {
     const grades = Array.isArray(summaryData?.passed) ? summaryData.passed : [];
     const failed = summaryData?.failed || {};
@@ -155,11 +214,18 @@ export function renderGradesDashboard(summaryData, gpaData, makeupData) {
     if (creditsNode) creditsNode.textContent = credits !== null ? String(credits) : '-';
     if (failedNode) failedNode.textContent = String(currentFailed.length);
     failedNode?.parentElement?.classList?.toggle('has-failures', currentFailed.length > 0);
-    document.getElementById('grades-content').innerHTML = gradesBuildLatestSummary(summaryData)
+    const blocked = [];
+    if (hasEvaluationBlock(gpaData)) blocked.push('学分绩点');
+    if (hasEvaluationBlock(makeupData)) blocked.push('补考成绩');
+    const notice = blocked.length
+        ? gradesBuildEvaluationNotice({ blocked, retryScope: 'main', spacing: true })
+        : '';
+    document.getElementById('grades-content').innerHTML = notice + gradesBuildLatestSummary(summaryData)
         + gradesBuildMakeupSummary(makeupData);
 }
 
 export async function gradesLoadDashboard() {
+    lastMainGradeRetry = () => gradesLoadDashboard();
     const operation = resources.capture();
     const request = resources.api.beginRequest('grades');
     const generation = state.academicCacheGeneration;
@@ -168,6 +234,9 @@ export async function gradesLoadDashboard() {
     await operation.wait(checkLoginStatus());
     if (!isCurrent()) return;
     gradesShowResult('一键查本学期成绩');
+    const semesterNode = document.getElementById('grades-kpi-semester');
+    if (semesterNode) semesterNode.textContent = '最新成绩学期';
+    document.getElementById('grades-kpi-failed')?.parentElement?.classList?.remove('has-failures');
     for (const id of ['grades-kpi-gpa', 'grades-kpi-credits', 'grades-kpi-failed']) {
         const node = document.getElementById(id);
         if (node) node.textContent = '-';
@@ -189,9 +258,16 @@ export async function gradesLoadDashboard() {
             if (!isCurrent()) return;
             if (summaryData?.success) {
                 renderGradesDashboard(summaryData, gpaData, makeupData);
+            } else if (summaryData && hasEvaluationBlock(summaryData)) {
+                const makeupSection = makeupData?.success && hasPublishedOrPendingMakeupRows(makeupData)
+                    ? gradesBuildMakeupSummary(makeupData)
+                    : '';
+                document.getElementById('grades-content').innerHTML = gradesBuildEvaluationNotice({
+                    retryScope: 'main',
+                }) + makeupSection;
             } else {
                 document.getElementById('grades-content').innerHTML = (summaryData
-                    ? `<p class="grade-summary-empty result-error">${escapeHtml(summaryData.message || '成绩查询失败')}</p>`
+                    ? `<p class="grade-summary-empty result-error" role="status">${escapeHtml(summaryData.message || '成绩查询失败')}</p>`
                     : '<div class="loading">正在读取本学期成绩…</div>') + gradesBuildMakeupSummary(makeupData);
             }
         };
@@ -274,6 +350,8 @@ export function gradesBuildLatestSummary(data = {}) {
 }
 
 export function gradesBuildMakeupSummary(data = {}) {
+    // 评估限制在概览中统一说明，仅在确有已查到补考记录时保留列表。
+    if (requiresEvaluation(data) || (hasEvaluationBlock(data) && !hasPublishedOrPendingMakeupRows(data))) return '';
     if (data === null) {
         return '<section class="makeup-summary"><h3>补考成绩</h3><p class="loading" role="status">正在查询补考场次与成绩…</p></section>';
     }
@@ -324,6 +402,7 @@ export async function gradesLoadLatestSummary() {
 }
 
 export async function gradesShowCurrentSemester() {
+    lastMainGradeRetry = () => gradesShowCurrentSemester();
     const operation = resources.capture();
     const request = resources.api.beginRequest('grades');
     const generation = state.academicCacheGeneration;
@@ -339,7 +418,9 @@ export async function gradesShowCurrentSemester() {
         if (data.success && data.grades && data.grades.length > 0) {
             displayGrades(data.grades);
         } else if (!data.success) {
-            document.getElementById('grades-content').innerHTML = `<p style="text-align:center;color:var(--error);">${escapeHtml(data.message || '查询失败')}</p>`;
+            document.getElementById('grades-content').innerHTML = hasEvaluationBlock(data)
+                ? gradesBuildEvaluationNotice({ retryScope: 'main' })
+                : `<p style="text-align:center;color:var(--error);">${escapeHtml(data.message || '查询失败')}</p>`;
         } else {
             document.getElementById('grades-content').innerHTML = '<p style="text-align:center;color:var(--text-tertiary);">暂无成绩数据</p>';
         }
@@ -351,6 +432,7 @@ export async function gradesShowCurrentSemester() {
 }
 
 export async function gradesShowSemesterPicker() {
+    lastPickerGradeRetry = () => gradesShowSemesterPicker();
     gradesCloseQueryMenu();
     const operation = resources.capture();
     const request = resources.api.beginRequest('grades-picker');
@@ -367,7 +449,9 @@ export async function gradesShowSemesterPicker() {
         const data = await operation.wait(resp.json());
         if (!isCurrent()) return;
         if (!data.success) {
-            list.innerHTML = `<p style="color:var(--error);text-align:center;">${escapeHtml(data.message || '查询失败')}</p>`;
+            list.innerHTML = hasEvaluationBlock(data)
+                ? gradesBuildEvaluationNotice({ retryScope: 'picker' })
+                : `<p style="color:var(--error);text-align:center;">${escapeHtml(data.message || '查询失败')}</p>`;
             return;
         }
         if (!Array.isArray(data.semesters) || data.semesters.length === 0) {
@@ -390,6 +474,7 @@ export function closeSemesterPicker() {
 }
 
 export async function gradesPickSemester(semester) {
+    lastMainGradeRetry = () => gradesPickSemester(semester);
     const operation = resources.capture();
     closeSemesterPicker();
     const request = resources.api.beginRequest('grades');
@@ -401,7 +486,9 @@ export async function gradesPickSemester(semester) {
         const data = await operation.wait(resp.json());
         if (!isCurrent()) return;
         if (!data.success) {
-            document.getElementById('grades-content').innerHTML = `<p style="text-align:center;color:var(--error);">${escapeHtml(data.message || '查询失败')}</p>`;
+            document.getElementById('grades-content').innerHTML = hasEvaluationBlock(data)
+                ? gradesBuildEvaluationNotice({ retryScope: 'main' })
+                : `<p style="text-align:center;color:var(--error);">${escapeHtml(data.message || '查询失败')}</p>`;
         } else if (Array.isArray(data.grades) && data.grades.length > 0) {
             displayGrades(data.grades);
         } else {
@@ -415,6 +502,7 @@ export async function gradesPickSemester(semester) {
 }
 
 export async function gradesLoadFailed() {
+    lastMainGradeRetry = () => gradesLoadFailed();
     const operation = resources.capture();
     const request = resources.api.beginRequest('grades');
     const generation = state.academicCacheGeneration;
@@ -428,7 +516,9 @@ export async function gradesLoadFailed() {
         const data = await operation.wait(resp.json());
         if (!isCurrent()) return;
         if (!data.success) {
-            document.getElementById('grades-content').innerHTML = `<p style="text-align:center;color:var(--error);">${escapeHtml(data.message || '查询失败')}</p>`;
+            document.getElementById('grades-content').innerHTML = hasEvaluationBlock(data)
+                ? gradesBuildEvaluationNotice({ retryScope: 'main' })
+                : `<p style="text-align:center;color:var(--error);">${escapeHtml(data.message || '查询失败')}</p>`;
             return;
         }
         const current = data.current || [];
@@ -488,6 +578,7 @@ export function buildGpaDetailTable(details) {
 }
 
 export async function gradesLoadGpa() {
+    lastMainGradeRetry = () => gradesLoadGpa();
     const operation = resources.capture();
     const request = resources.api.beginRequest('grades');
     const generation = state.academicCacheGeneration;
@@ -501,7 +592,9 @@ export async function gradesLoadGpa() {
         const data = await operation.wait(resp.json());
         if (!isCurrent()) return;
         if (!data.success) {
-            document.getElementById('grades-content').innerHTML = `<p style="text-align:center;color:var(--error);">${escapeHtml(data.message || '查询失败')}</p>`;
+            document.getElementById('grades-content').innerHTML = hasEvaluationBlock(data)
+                ? gradesBuildEvaluationNotice({ retryScope: 'main' })
+                : `<p style="text-align:center;color:var(--error);">${escapeHtml(data.message || '查询失败')}</p>`;
             return;
         }
         const gpa = data.gpa || {};
@@ -551,6 +644,7 @@ export function examBackToSemesters() {
 }
 
 export async function gradesShowExamPicker() {
+    lastPickerGradeRetry = () => gradesShowExamPicker();
     gradesCloseQueryMenu();
     const operation = resources.capture();
     const request = resources.api.beginRequest('grades-picker');
@@ -570,7 +664,9 @@ export async function gradesShowExamPicker() {
             const data = await operation.wait(resp.json());
             if (!isCurrent()) return;
             if (!data.success) {
-                body.innerHTML = `<p style="color:var(--error);text-align:center;">${escapeHtml(data.message || '加载失败')}</p>`;
+                body.innerHTML = hasEvaluationBlock(data)
+                    ? gradesBuildEvaluationNotice({ retryScope: 'picker' })
+                    : `<p style="color:var(--error);text-align:center;">${escapeHtml(data.message || '加载失败')}</p>`;
                 return;
             }
             state._examSessions = data;
@@ -601,6 +697,7 @@ export function examPickSemester(jxzxjh, semesterText) {
 }
 
 export async function examPickExam(jxzxjh, ksbh, examName) {
+    lastMainGradeRetry = () => examPickExam(jxzxjh, ksbh, examName);
     const operation = resources.capture();
     closeExamPicker();
     const request = resources.api.beginRequest('grades');
@@ -614,7 +711,9 @@ export async function examPickExam(jxzxjh, ksbh, examName) {
         const data = await operation.wait(resp.json());
         if (!isCurrent()) return;
         if (!data.success) {
-            document.getElementById('grades-content').innerHTML = `<p style="text-align:center;color:var(--error);">${escapeHtml(data.message || '查询失败')}</p>`;
+            document.getElementById('grades-content').innerHTML = hasEvaluationBlock(data)
+                ? gradesBuildEvaluationNotice({ retryScope: 'main' })
+                : `<p style="text-align:center;color:var(--error);">${escapeHtml(data.message || '查询失败')}</p>`;
             return;
         }
         if (!data.grades || data.grades.length === 0) {

@@ -7,6 +7,7 @@ Page({
   data: {
     loading: true,
     bound: false,
+    evaluationRequired: false,
     errorMessage: '',
     summary: { semester: '', passed: [], failed: { current: [], past: [] } },
     currentGrades: [],
@@ -23,7 +24,7 @@ Page({
 
   clearAccountData() {
     this.hasLoaded = false;
-    this.setData({ loading: false, bound: false, errorMessage: '', summary: { semester: '', passed: [], failed: { current: [], past: [] } }, currentGrades: [] });
+    this.setData({ loading: false, bound: false, evaluationRequired: false, errorMessage: '', summary: { semester: '', passed: [], failed: { current: [], past: [] } }, currentGrades: [] });
   },
 
   onPullDownRefresh() {
@@ -32,7 +33,7 @@ Page({
 
   loadGrades() {
     const context = app.beginAccountRequest(this);
-    this.setData({ loading: true, errorMessage: '' });
+    this.setData({ loading: true, evaluationRequired: false, errorMessage: '' });
     return auth
       .ensureSession()
       .then(() => app.isCurrentAccountRequest(this, context)
@@ -57,6 +58,7 @@ Page({
         this.hasLoaded = true;
         this.setData({
           loading: false,
+          evaluationRequired: false,
           summary: {
             semester: summary.semester || '',
             passed: (summary.passed || []).map(item => ({
@@ -77,10 +79,16 @@ Page({
       })
       .catch(error => {
         if (!app.isCurrentAccountRequest(this, context)) return null;
-        wx.showToast({ title: (error.message || '读取成绩失败，请重试').slice(0, 20), icon: 'none' });
+        const evaluationRequired = error?.data?.code === 'EVALUATION_REQUIRED';
+        const message = error.message || '读取成绩失败，请重试';
+        wx.showToast({
+          title: evaluationRequired ? '请先完成教学评估' : message.slice(0, 20),
+          icon: 'none',
+        });
         this.setData({
           loading: false,
-          errorMessage: error.message || '读取成绩失败，请重试',
+          evaluationRequired,
+          errorMessage: message,
         });
         return null;
       });

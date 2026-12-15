@@ -62,6 +62,9 @@ Thumbs.db
 !/tests/test_lab_recovery.py
 !/tests/test_lab_ui.js
 !/tests/browser_lab_submission.cjs
+!/tests/test_grade_evaluation.py
+!/tests/test_grade_evaluation_ui.js
+!/tests/browser_grade_evaluation.cjs
 !/tests/helpers/
 /tests/helpers/*
 !/tests/helpers/app-source.js

@@ -8,6 +8,11 @@
   </view>
 
   <view wx:if="{{loading}}" class="state">正在读取成绩…</view>
+  <view wx:elif="{{evaluationRequired}}" class="card state eval-required-card">
+    <text class="card-title eval-required-title">教学评估尚未完成</text>
+    <text class="eval-required-desc">{{errorMessage}}</text>
+    <button class="primary-button state-action eval-required-action" bindtap="loadGrades">已完成，重新查询</button>
+  </view>
   <view wx:elif="{{errorMessage}}" class="state state-error">
     <text>{{errorMessage}}</text>
     <button class="secondary-button state-action" bindtap="loadGrades">重试</button>

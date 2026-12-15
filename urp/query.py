@@ -41,6 +41,31 @@ _EVAL_HEADERS_BASE = {
 }
 
 
+class GradeEvaluationRequiredError(RuntimeError):
+    code = 'EVALUATION_REQUIRED'
+
+    def __init__(self, message=None):
+        super().__init__(
+            message or '教学评估尚未完成，暂时无法查看成绩。请先在本站“教学评估”或学校教务系统完成评估，再重新查询。'
+        )
+
+
+_GRADE_EVALUATION_REQUIRED_RE = re.compile(
+    r'(?:(?:没有|尚未|未)(?:完成|进行)(?:教学)?(?:评估|评教)[，,、\s]*(?:不能|无法|暂不能)(?:查看|查询)成绩'
+    r'|(?:请先|先)完成(?:教学)?(?:评估|评教)[，,、\s]*(?:再|后|才能|方可)?(?:查看|查询)成绩)'
+)
+
+
+def _parse_grade_page(html):
+    """教务系统会以 HTTP 200 返回评估限制提示，须在判断空成绩之前识别。"""
+    soup = BeautifulSoup(html, 'html.parser')
+    if ('评估' in html or '评教' in html) and _GRADE_EVALUATION_REQUIRED_RE.search(
+        soup.get_text(strip=True)
+    ):
+        raise GradeEvaluationRequiredError()
+    return soup
+
+
 class URP_query:
     def __init__(self, url, account):
         self.url = normalize_urp_url(url)
@@ -112,7 +137,7 @@ class URP_query:
 
     def _score_overview(self):
         if not hasattr(self, '_score_overview_soup'):
-            self._score_overview_soup = BeautifulSoup(self._fetch_score_html(), 'html.parser')
+            self._score_overview_soup = _parse_grade_page(self._fetch_score_html())
         return self._score_overview_soup
 
     def get_semesters(self):
@@ -163,7 +188,7 @@ class URP_query:
         response = self._request('GET', f'{self.url}bxqcjcxAction.do', params={
             'mytype': 'bxqcj', 'yzxh': self.account
         }, verify=False, timeout=10)
-        soup = BeautifulSoup(_response_text(response), 'html.parser')
+        soup = _parse_grade_page(_response_text(response))
         # 检测错误提示页面
         error_td = soup.find('td', class_='errorTop')
         if error_td:
@@ -184,7 +209,7 @@ class URP_query:
         response = self._request('GET', f'{self.url}gradeLnAllAction.do', params={
             'type': 'ln', 'oper': 'bjg', 'yzxh': self.account
         }, verify=False)
-        soup = BeautifulSoup(_response_text(response), 'html.parser')
+        soup = _parse_grade_page(_response_text(response))
 
         def parse_table(table):
             courses = []
@@ -231,7 +256,7 @@ class URP_query:
     def score_gpa(self):
         """查询学分绩点、学位绩点和学期绩点明细"""
         response = self._request('GET', f'{self.url}gradeLnAllAction.do', params={'oper': 'queryXfjd'}, verify=False)
-        soup = BeautifulSoup(response.content, 'html.parser', from_encoding='gb18030')
+        soup = _parse_grade_page(_response_text(response))
         inputs = soup.find_all('input', style="width: 60px;")
         return {
             '学分绩点': inputs[0].get('value') if len(inputs) > 0 else None,
@@ -247,7 +272,7 @@ class URP_query:
         }, verify=False, timeout=timeout)
         response.raise_for_status()
         html = _response_text(response)
-        soup = BeautifulSoup(html, 'html.parser')
+        soup = _parse_grade_page(html)
         semesters = []
         select = soup.find('select', {'name': 'jxzxjh'})
         if select is None:
@@ -271,7 +296,7 @@ class URP_query:
             'jxzxjh': jxzxjh, 'ksbh': ksbh, 'yzxh': self.account
         }, verify=False, timeout=timeout)
         response.raise_for_status()
-        soup = BeautifulSoup(_response_text(response), 'html.parser')
+        soup = _parse_grade_page(_response_text(response))
         if soup.find('input', attrs={'type': 'password'}) or soup.find('td', class_='errorTop'):
             raise RuntimeError('考试成绩页面未正常打开，请检查教务登录状态')
         courses = []

@@ -1,0 +1,146 @@
+"""成绩查询的评估限制回归。所有教务响应均在本地构造。"""
+import unittest
+from unittest.mock import patch
+
+import requests
+from flask import Flask
+
+from routes.data_routes import data_bp
+from routes.wechat_routes import wechat_bp
+from services.urp_service import get_latest_makeup_grade_summary
+from urp.query import GradeEvaluationRequiredError, URP_query
+
+
+HAR_EVALUATION_HTML = (
+    '<html><head><title>错误信息</title></head><body>'
+    '<table class="error"><tr><td class="errorSpot"></td><td class="errorTop">'
+    '<strong><font color="#990000">没有完成评估,不能查看成绩信息!</font></strong><br>'
+    '</td></tr></table></body></html>'
+)
+
+
+def response(html):
+    result = requests.Response()
+    result.status_code = 200
+    result.url = 'https://urp.example/gradeLnAllAction.do'
+    result.encoding = 'utf-8'
+    result._content = html.encode('utf-8')
+    return result
+
+
+class GradeEvaluationTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('urp.query.load_user_cookies', return_value=({}, None)))
+        self.query = URP_query('https://urp.example/', 'student')
+        self.addCleanup(self.query.x.close)
+
+    def test_evaluation_notice_is_not_an_empty_grade_result(self):
+        notice = '<td class="errorTop"><strong><font>没有完成评估,不能查看成绩信息!</font></strong><br></td>'
+        app = Flask(__name__)
+        app.register_blueprint(data_bp)
+        client = app.test_client()
+        with patch('requests.sessions.Session.request', return_value=response(notice)) as transport, \
+             patch('auth.get_user_by_device', return_value={'username': 'student', 'password': 'test-only'}), \
+             patch('auth.get_config', return_value={'grades_require_member': False}), \
+             patch('auth.check_login_status', return_value=(True, {})), \
+             patch('services.urp_service.get_current_urp_url', return_value='https://urp.example/'):
+            for path in ('latest_summary', 'failed', 'semesters', 'by_semester?semester=term',
+                         'current', 'gpa', 'exam_sessions', 'exam_scores?jxzxjh=term&ksbh=exam', 'latest_makeup'):
+                with self.subTest(path=path):
+                    transport.reset_mock()
+                    result = client.get('/api/grades/' + path, headers={'X-Device-ID': 'offline-device'}).get_json()
+                    self.assertFalse(result['success'])
+                    self.assertEqual(result['code'], 'EVALUATION_REQUIRED')
+                    self.assertIn('教学评估尚未完成', result['message'])
+                    self.assertIn('重新查询', result['message'])
+                    transport.assert_called_once()
+
+    def test_gbk_evaluation_notice_with_full_width_punctuation(self):
+        result = response('')
+        result.encoding = 'ISO-8859-1'
+        result._content = '<td class="errorTop">没有完成评估，<br> 不能查看成绩信息！</td>'.encode('gbk')
+        with patch.object(self.query, '_request', return_value=result):
+            with self.assertRaisesRegex(GradeEvaluationRequiredError, '教学评估尚未完成'):
+                self.query.score_gpa()
+
+    def test_har_gbk_error_page_and_wording_variants_raise_evaluation_required(self):
+        variants = (
+            HAR_EVALUATION_HTML,
+            '<td class="errorTop">未进行评估，不能查看成绩！</td>',
+            '<td class="errorTop">没有完成评教，无法查询成绩信息</td>',
+            '<td class="errorTop">请先完成教学评估，再查看成绩</td>',
+        )
+        for html in variants:
+            with self.subTest(html=html):
+                raw = response('')
+                raw.encoding = 'GBK'
+                raw._content = html.encode('gbk')
+                with patch.object(self.query, '_request', return_value=raw):
+                    with self.assertRaises(GradeEvaluationRequiredError):
+                        self.query.score_failed()
+
+    def test_latest_makeup_short_circuits_on_first_evaluation_blocked_session(self):
+        sessions = {
+            'semesters': [],
+            'exams': [
+                {'jxzxjh': '2026-2027-1-1', 'ksbh': 'a', 'name': '2026秋学期补考-仙林'},
+                {'jxzxjh': '2026-2027-1-1', 'ksbh': 'b', 'name': '2026秋学期补考-高淳'},
+                {'jxzxjh': '2025-2026-2-1', 'ksbh': 'c', 'name': '2026春学期补考'},
+            ],
+        }
+        with patch('services.urp_service.get_current_urp_url', return_value='https://urp.example/'), \
+             patch('urp.URP_query') as query_cls:
+            instance = query_cls.return_value
+            instance.get_exam_sessions.return_value = sessions
+            instance.score_resit.side_effect = GradeEvaluationRequiredError()
+            with self.assertRaises(GradeEvaluationRequiredError):
+                get_latest_makeup_grade_summary('student')
+            self.assertEqual(instance.score_resit.call_count, 1)
+
+    def test_latest_makeup_keeps_published_rows_and_stops_further_periods_when_partially_blocked(self):
+        sessions = {
+            'semesters': [],
+            'exams': [
+                {'jxzxjh': '2026-2027-1-1', 'ksbh': 'a', 'name': '2026秋学期补考-仙林'},
+                {'jxzxjh': '2026-2027-1-1', 'ksbh': 'b', 'name': '2026秋学期补考-高淳'},
+                {'jxzxjh': '2025-2026-2-1', 'ksbh': 'c', 'name': '2026春学期补考'},
+            ],
+        }
+        with patch('services.urp_service.get_current_urp_url', return_value='https://urp.example/'), \
+             patch('urp.URP_query') as query_cls:
+            instance = query_cls.return_value
+            instance.get_exam_sessions.return_value = sessions
+            instance.score_resit.side_effect = [
+                [{'课程名': '高等数学', '学分': '4', '成绩': '75'}],
+                GradeEvaluationRequiredError(),
+            ]
+            summary = get_latest_makeup_grade_summary('student')
+            self.assertEqual(instance.score_resit.call_count, 2)
+            self.assertEqual(summary['latest_published']['results'][0]['course'], '高等数学')
+            self.assertEqual(summary['errors'][0]['code'], 'EVALUATION_REQUIRED')
+
+    def test_unrelated_current_semester_error_keeps_its_own_message(self):
+        with patch.object(self.query, '_request', return_value=response('<td class="errorTop">查询未开放</td>')):
+            with self.assertRaisesRegex(Exception, '本学期成绩查询未打开'):
+                self.query.score_current_semester()
+
+    def test_empty_grades_and_evaluation_course_titles_are_not_blocked(self):
+        html = '<table class="displayTag"><tr><td>教学评估方法</td></tr></table>'
+        with patch.object(self.query, '_request', return_value=response(html)):
+            self.assertEqual(self.query.score_failed(), {'current': [], 'past': []})
+
+    def test_wechat_returns_the_evaluation_notice_instead_of_an_upstream_error(self):
+        app = Flask(__name__)
+        app.register_blueprint(wechat_bp)
+        client = app.test_client()
+        with (patch('auth.get_wechat_request_session', return_value={'openid': 'test'}),
+              patch('services.wechat_access.get_account', return_value={'username': 'student', 'password': 'test'}),
+              patch('services.wechat_access.config_service.get_config', return_value={'grades_require_member': False}),
+              patch('services.wechat_access.urp_service.check_login_status', return_value=(True, {})),
+              patch.object(URP_query, 'get_semesters', side_effect=GradeEvaluationRequiredError),
+              patch('services.urp_service.get_current_urp_url', return_value='https://urp.example/')):
+            for path in ('/api/wechat/grades/latest_summary', '/api/wechat/semesters'):
+                result = client.get(path)
+                self.assertEqual(result.status_code, 409)
+                self.assertEqual(result.get_json()['code'], 'EVALUATION_REQUIRED')
+                self.assertIn('教学评估尚未完成', result.get_json()['message'])

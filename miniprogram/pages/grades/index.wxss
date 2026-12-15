@@ -80,3 +80,27 @@
   font-size: 28rpx;
   font-weight: 700;
 }
+
+.eval-required-card {
+  padding: 40rpx 32rpx;
+  border-color: #ecd6b2;
+  background: #fffcf7;
+  text-align: left;
+}
+
+.eval-required-title {
+  color: #8a560b;
+}
+
+.eval-required-desc {
+  display: block;
+  margin-top: 14rpx;
+  color: #475467;
+  font-size: 26rpx;
+  line-height: 1.65;
+}
+
+.eval-required-action {
+  width: 320rpx;
+  margin: 28rpx 0 0;
+}

@@ -16,6 +16,7 @@ from services.ad_service import EVENT_COLUMNS, record_ad_event
 from services.config_service import get_current_urp_url
 from services.login_rate_limit_service import begin_login_attempt, login_limit_response
 from urp.login import LOGIN_CREDENTIALS_ERROR
+from urp.query import GradeEvaluationRequiredError
 
 wechat_bp = Blueprint('wechat', __name__)
 
@@ -199,6 +200,8 @@ def historical_schedule(account):
 def semesters(account):
     try:
         result = urp.get_semesters(account['username'])
+    except GradeEvaluationRequiredError as error:
+        return jsonify(success=False, code=error.code, message=str(error)), 409
     except Exception:
         current_app.logger.exception('微信学期查询失败')
         return jsonify(success=False, message='教务查询失败，请稍后重试'), 502
@@ -234,6 +237,8 @@ def grades(account, kind):
             result = {'grades': urp.get_exam_scores(username, term, exam)}
         else:
             return jsonify(success=False, message='查询类型不存在'), 404
+    except GradeEvaluationRequiredError as error:
+        return jsonify(success=False, code=error.code, message=str(error)), 409
     except Exception:
         current_app.logger.exception('微信成绩查询失败')
         return jsonify(success=False, message='教务查询失败，请稍后重试'), 502

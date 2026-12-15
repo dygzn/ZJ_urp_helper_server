@@ -8,6 +8,7 @@ import requests
 from flask import Blueprint, request, jsonify
 from auth import require_login, require_binding, require_member, require_grade_login, require_member_login
 from urp.login import URPSessionExpiredError, VPNUnavailableError
+from urp.query import GradeEvaluationRequiredError
 from database import get_db
 from services.config_service import get_config
 from services.urp_service import (
@@ -125,6 +126,12 @@ def api_update_exams(user):
         return jsonify({'success': False, 'message': f'更新失败: {str(e)}'})
 
 
+def _grade_query_error(error):
+    if isinstance(error, GradeEvaluationRequiredError):
+        return jsonify(success=False, code=error.code, message=str(error))
+    return jsonify(success=False, message=str(error))
+
+
 @data_bp.route('/api/grades/current', methods=['GET'])
 @require_grade_login('basic')
 def api_grades_current(user):
@@ -134,7 +141,7 @@ def api_grades_current(user):
     except URPSessionExpiredError:
         raise
     except Exception as e:
-        return jsonify({'success': False, 'message': str(e)})
+        return _grade_query_error(e)
 
 @data_bp.route('/api/grades/latest_summary', methods=['GET'])
 @require_grade_login('basic')
@@ -145,7 +152,7 @@ def api_grades_latest_summary(user):
     except URPSessionExpiredError:
         raise
     except Exception as e:
-        return jsonify({'success': False, 'message': str(e)})
+        return _grade_query_error(e)
 
 @data_bp.route('/api/grades/semesters', methods=['GET'])
 @require_grade_login('basic')
@@ -156,7 +163,7 @@ def api_grade_semesters(user):
     except URPSessionExpiredError:
         raise
     except Exception as e:
-        return jsonify({'success': False, 'message': str(e)})
+        return _grade_query_error(e)
 
 
 @data_bp.route('/api/grades/by_semester', methods=['GET'])
@@ -171,7 +178,7 @@ def api_grades_by_semester(user):
     except URPSessionExpiredError:
         raise
     except Exception as e:
-        return jsonify({'success': False, 'message': str(e)})
+        return _grade_query_error(e)
 
 
 @data_bp.route('/api/grades/failed', methods=['GET'])
@@ -183,7 +190,7 @@ def api_grades_failed(user):
     except URPSessionExpiredError:
         raise
     except Exception as e:
-        return jsonify({'success': False, 'message': str(e)})
+        return _grade_query_error(e)
 
 
 @data_bp.route('/api/grades/gpa', methods=['GET'])
@@ -195,7 +202,7 @@ def api_grades_gpa(user):
     except URPSessionExpiredError:
         raise
     except Exception as e:
-        return jsonify({'success': False, 'message': str(e)})
+        return _grade_query_error(e)
 
 
 @data_bp.route('/api/grades/exam_sessions', methods=['GET'])
@@ -207,7 +214,7 @@ def api_exam_sessions(user):
     except URPSessionExpiredError:
         raise
     except Exception as e:
-        return jsonify({'success': False, 'message': str(e)})
+        return _grade_query_error(e)
 
 
 @data_bp.route('/api/grades/exam_scores', methods=['GET'])
@@ -223,7 +230,7 @@ def api_exam_scores(user):
     except URPSessionExpiredError:
         raise
     except Exception as e:
-        return jsonify({'success': False, 'message': str(e)})
+        return _grade_query_error(e)
 
 
 @data_bp.route('/api/grades/latest_makeup', methods=['GET'])
@@ -234,7 +241,7 @@ def api_latest_makeup_grades(user):
     except URPSessionExpiredError:
         raise
     except Exception as e:
-        return jsonify({'success': False, 'message': str(e)})
+        return _grade_query_error(e)
 
 
 @data_bp.route('/api/unevaluated_courses', methods=['GET'])

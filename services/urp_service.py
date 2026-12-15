@@ -1240,6 +1240,7 @@ def _merge_makeup_results(rows, include_pending=False):
 def get_latest_makeup_grade_summary(username, max_periods=6):
     """返回最新补考场次状态与最近一次已发布的补考成绩。"""
     from urp import URP_query
+    from urp.query import GradeEvaluationRequiredError
 
     url = get_current_urp_url()
     urp_query = URP_query(url, username)
@@ -1265,6 +1266,7 @@ def get_latest_makeup_grade_summary(username, max_periods=6):
     errors = []
     queried_sessions = 0
     truncated = False
+    evaluation_error = None
     for period in periods[:max(1, int(max_periods or 1))]:
         checked_periods += 1
         exams = groups[period]
@@ -1285,6 +1287,10 @@ def get_latest_makeup_grade_summary(username, max_periods=6):
                 ))
             except URPSessionExpiredError:
                 raise
+            except GradeEvaluationRequiredError as error:
+                evaluation_error = error
+                group_errors.append({'session': name, 'code': error.code, 'message': str(error)})
+                break
             except Exception:
                 group_errors.append({'session': name, 'message': '该场次查询失败，请稍后重试'})
         errors.extend(group_errors)
@@ -1310,8 +1316,13 @@ def get_latest_makeup_grade_summary(username, max_periods=6):
                 'results': published,
             }
             break
-        if truncated:
+        if evaluation_error is not None or truncated:
             break
+
+    if evaluation_error is not None and latest_published is None and not (
+        latest_session and latest_session.get('pending_count')
+    ):
+        raise evaluation_error
 
     return {
         'latest_session': latest_session,

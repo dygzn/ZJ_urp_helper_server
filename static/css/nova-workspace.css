@@ -471,6 +471,44 @@
 :where(body.urp-app) .grades-query-toolbar { gap: var(--ui-space-2); margin-bottom: var(--ui-space-6); }
 :where(body.urp-app) .grades-query-toolbar [aria-pressed=true] { box-shadow: none; }
 :where(body.urp-app) :is(.grades-query-menu, .service-contact-popover) { box-shadow: var(--ui-shadow-popover); }
+:where(body.urp-app) .grade-eval-notice {
+    display: grid;
+    gap: 8px;
+    padding: 18px 20px;
+    border: 1px solid color-mix(in srgb, var(--ui-warning) 36%, var(--ui-line));
+    border-radius: var(--ui-radius-sm);
+    background: color-mix(in srgb, var(--ui-warning) 7%, var(--ui-surface));
+    color: var(--ui-ink);
+    text-align: left;
+}
+:where(body.urp-app) .grade-eval-notice.is-inline { margin-bottom: 18px; }
+:where(body.urp-app) .grade-eval-notice-title {
+    display: block;
+    color: var(--ui-warning);
+    font-size: 15px;
+    font-weight: 650;
+    line-height: 1.4;
+}
+:where(body.urp-app) .grade-eval-notice-desc {
+    margin: 0;
+    max-width: 62ch;
+    color: var(--ui-muted);
+    font-size: 14px;
+    line-height: 1.65;
+}
+:where(body.urp-app) .grade-eval-notice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 4px;
+}
+:where(body.urp-app) .grade-eval-notice-actions button {
+    min-height: 44px;
+    padding: 10px 16px;
+    font-size: 14px;
+    white-space: nowrap;
+}
 :where(body.urp-app) .member-plan-card { display: flex; flex-direction: column; }
 :where(body.urp-app) .member-plan-card > .btn-full { margin-top: auto; }
 :where(body.urp-app) .member-plan-advanced { border-color: color-mix(in srgb, var(--ui-accent) 50%, var(--ui-line)); background: var(--ui-surface); }
@@ -798,6 +836,7 @@
     :where(body.urp-app) .service-intro-card { padding: var(--ui-space-6); }
     :where(body.urp-app) .grades-kpi { padding: 16px 12px; }
     :where(body.urp-app) .grades-kpi strong { font-size: 26px; }
+    :where(body.urp-app) .grade-eval-notice { padding: 14px 16px; }
     :where(body.urp-app) :is(input:where(:not([type=checkbox]):not([type=radio])), select, textarea):where(:not(.week-select-wrap > select)) { font-size: 16px; }
     :where(body.urp-app) :where(#week-select) { min-height: 0; }
     :where(body.urp-app) .site-footer { padding-bottom: 12px; }
