@@ -10,7 +10,8 @@ export function mountScheduleMenu() {
     const root = document.documentElement;
     const narrow = window.matchMedia('(max-width: 1099px)');
     const mobile = window.matchMedia('(max-width: 768px)');
-    const activeTrigger = () => (mobile.matches && mobileNavTrigger ? mobileNavTrigger : trigger);
+    const quickTrigger = document.getElementById('schedule-quick-action');
+    const activeTrigger = () => (mobile.matches ? quickTrigger || mobileNavTrigger : trigger);
     const sources = Array.from(document.querySelectorAll('[data-schedule-action]'));
     const originalControls = trigger.getAttribute('aria-controls');
     const originalPopup = trigger.getAttribute('aria-haspopup');
@@ -38,17 +39,22 @@ export function mountScheduleMenu() {
     function restoreFocus() {
         if (!page.classList.contains('active') || document.querySelector('dialog[open], .modal.active')) return;
         const desktopTrigger = document.getElementById('schedule-more')?.querySelector('summary');
-        const target = [opener, activeTrigger(), trigger, desktopTrigger].find(element => element?.getClientRects().length);
+        const target = [opener, activeTrigger(), desktopTrigger].find(element => element?.getClientRects().length);
         target?.focus({ preventScroll: true });
+    }
+
+    function syncExpanded() {
+        trigger.setAttribute('aria-expanded', String(menu.open));
+        quickTrigger?.setAttribute('aria-expanded', String(menu.open));
+        if (mobile.matches) mobileNavTrigger?.setAttribute('aria-expanded', String(menu.open));
+        document.body.classList.toggle('schedule-action-menu-open', menu.open);
     }
 
     function close({ restoreFocus: shouldRestore = true } = {}) {
         if (!menu.open) return;
         restoreOnClose = shouldRestore;
         menu.close();
-        trigger.setAttribute('aria-expanded', 'false');
-        mobileNavTrigger?.setAttribute('aria-expanded', 'false');
-        document.body.classList.remove('schedule-action-menu-open');
+        syncExpanded();
     }
 
     function syncMenuMeta() {
@@ -63,28 +69,22 @@ export function mountScheduleMenu() {
         meta.hidden = parts.length === 0;
     }
 
-    function renderActions() {
-        list.replaceChildren();
-        copies.clear();
-        syncMenuMeta();
-        const thisWeekSource = mobile.matches ? document.getElementById('schedule-this-week') : null;
-        const orderedSources = thisWeekSource ? [thisWeekSource, ...sources] : sources;
-        orderedSources.forEach(source => {
-            const action = document.createElement('button');
-            action.type = 'button';
-            action.className = 'schedule-action-menu-item';
-            action.dataset.scheduleCommand = source.dataset.scheduleAction || 'this-week';
-            action.textContent = source.textContent.trim();
-            action.disabled = source.disabled;
-            copies.set(source, action);
-            resources.listen(action, 'click', () => {
-                if (source.disabled) return;
-                close({ restoreFocus: false });
-                activeTrigger().focus({ preventScroll: true });
-                source.click();
-            });
-            list.append(action);
+    // 复用原按钮，每次挂载只创建一套菜单，避免反复打开时累积事件监听。
+    for (const source of sources) {
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'schedule-action-menu-item';
+        action.dataset.scheduleCommand = source.dataset.scheduleAction;
+        action.textContent = source.textContent.trim();
+        action.disabled = source.disabled;
+        copies.set(source, action);
+        resources.listen(action, 'click', () => {
+            if (source.disabled) return;
+            close({ restoreFocus: false });
+            restoreFocus();
+            source.click();
         });
+        list.append(action);
     }
 
     function positionMenu() {
@@ -110,14 +110,13 @@ export function mountScheduleMenu() {
     function open() {
         if (!isEnabled() || !page.classList.contains('active') || menu.open) return;
         if (!isExclusive()) hideScheduleActions(false);
-        renderActions();
+        syncMenuMeta();
         restoreOnClose = true;
-        opener = document.activeElement;
+        opener = [trigger, quickTrigger, mobileNavTrigger].includes(document.activeElement)
+            ? document.activeElement : activeTrigger();
         menu.showModal();
         positionMenu();
-        trigger.setAttribute('aria-expanded', 'true');
-        mobileNavTrigger?.setAttribute('aria-expanded', 'true');
-        document.body.classList.add('schedule-action-menu-open');
+        syncExpanded();
         (list.querySelector('button:not(:disabled)') || menu.querySelector('.schedule-action-menu-close')).focus();
     }
 
@@ -140,14 +139,15 @@ export function mountScheduleMenu() {
 
     function syncMode() {
         close();
-        const next = mobile.matches || (root.dataset.uiTemplate === 'glass' && narrow.matches);
+        const next = narrow.matches;
         // Collapse the old panel through its normal path before enabling the new presentation.
         enabled = false;
         resetScheduleActionGesture();
-        if (root.dataset.uiTemplate === 'glass' && narrow.matches) hideScheduleActions(false);
+        if (mobile.matches || (root.dataset.uiTemplate === 'glass' && narrow.matches)) hideScheduleActions(false);
         enabled = next;
         page.classList.toggle('has-schedule-action-menu', enabled);
         page.classList.toggle('has-glass-action-menu', enabled && root.dataset.uiTemplate === 'glass');
+        quickTrigger?.setAttribute('aria-expanded', 'false');
         trigger.setAttribute('aria-controls', enabled ? menu.id : originalControls);
         if (enabled) trigger.setAttribute('aria-haspopup', 'dialog');
         else if (originalPopup) trigger.setAttribute('aria-haspopup', originalPopup);
@@ -174,9 +174,7 @@ export function mountScheduleMenu() {
     });
     resources.listen(menu, 'close', () => {
         if (menu.open) return;
-        trigger.setAttribute('aria-expanded', 'false');
-        mobileNavTrigger?.setAttribute('aria-expanded', 'false');
-        document.body.classList.remove('schedule-action-menu-open');
+        syncExpanded();
         if (restoreOnClose) restoreFocus();
     });
     resources.listen(menu, 'keydown', event => {

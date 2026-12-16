@@ -1,3 +1,6 @@
+{% macro brand_logo() -%}
+<svg class="urp-logo" viewBox="30 32 72 56" fill="currentColor" aria-hidden="true"><use href="{{ static_versioned('icons/urp.svg') }}#mark"/></svg>
+{%- endmacro %}
 {% macro chat_icon() -%}
 <svg class="nav-icon chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#message-square"/></svg>
 {%- endmacro %}
@@ -20,6 +23,7 @@
     <script src="{{ static_versioned('js/appearance.js') }}"></script>
     <script src="{{ static_versioned('js/liquid-glass.js') }}" defer></script>
     <script src="{{ static_versioned('js/mobile-nav.js') }}" defer></script>
+    <link rel="icon" type="image/svg+xml" href="{{ static_versioned('icons/urp.svg') }}">
     <title>URP教务助手</title>
     <link rel="stylesheet" href="{{ static_versioned('css/layers.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/style.css') }}">
@@ -35,7 +39,8 @@
     <link rel="stylesheet" href="{{ static_versioned('css/liquid-glass.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/natural-themes.css') }}">
 </head>
-<body class="urp-app">
+<body class="urp-app" data-auth-view="checking">
+    <div class="login-pending" role="status">正在检查登录状态…<noscript>请启用 JavaScript 后刷新页面。</noscript></div>
     <a class="skip-link" href="#workspace-main">跳到主要内容</a>
 
     <div id="sidebar" class="sidebar" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="sidebar-title">
@@ -86,7 +91,7 @@
     <div id="main-content" class="main-content">
         <div class="schedule-status-bar-background" aria-hidden="true"></div>
         <header class="header">
-            <a class="desktop-only desktop-brand" href="#" onclick="event.preventDefault();openHomeShortcut('home')"><span class="brand-mark" aria-hidden="true">U</span><span>URP 教务助手</span></a>
+            <a class="desktop-only desktop-brand" href="#" onclick="event.preventDefault();openHomeShortcut('home')">{{ brand_logo() }}<span>URP 教务助手</span></a>
             <div id="desktop-navigation" class="desktop-only"></div>
             <details id="desktop-nav-more" class="desktop-only desktop-menu"><summary>更多</summary><div class="desktop-menu-items"><button id="desktop-miniapp-trigger" class="miniapp-menu-trigger btn-secondary" type="button" onclick="openMiniAppDialog()" aria-haspopup="dialog" aria-controls="miniapp-dialog" disabled>微信小程序</button></div></details>
             <div id="desktop-member-slot" class="desktop-only desktop-member-slot"></div>
@@ -387,7 +392,7 @@
                     </div>
                         </div>
                         <div id="schedule-mobile-actions" class="schedule-mobile-only">
-                            <button id="schedule-mobile-more" class="btn-secondary" type="button" aria-label="日程表更多操作" aria-controls="schedule-actions" aria-expanded="false" onclick="toggleScheduleActions()"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg></button>
+                            <button id="schedule-mobile-more" class="btn-secondary" type="button" aria-label="日程表更多操作" aria-controls="schedule-actions" aria-expanded="false" onclick="toggleScheduleActions()">更多</button>
                         </div>
                     </div>
                     <div id="schedule-mobile-gesture" class="schedule-mobile-only"></div>
@@ -399,11 +404,12 @@
                         </div>
                         <div class="schedule-data-actions" role="group" aria-label="日程表操作">
                             <details id="schedule-more" class="desktop-only desktop-menu"><summary>更多</summary><div class="desktop-menu-items"></div></details>
-                            <button id="update-schedule-btn" data-schedule-action="update" class="btn-primary" type="button" onclick="updateScheduleData(event)">更新课表</button>
+                            <button id="update-schedule-btn" data-schedule-action="update" class="btn-secondary" type="button" onclick="updateScheduleData(event)">更新课表</button>
+                            <button id="schedule-update-exams" data-schedule-action="update-exams" class="btn-secondary" type="button" onclick="updateExamsData()">更新考试</button>
                             <button id="schedule-add-course" data-schedule-action="add" class="btn-secondary" type="button" onclick="addScheduleCourse()">新增课程</button>
                             <button id="schedule-exams-btn" data-schedule-action="exams" class="btn-secondary" type="button" onclick="openScheduleExams()">考试安排</button>
                             <button class="btn-secondary" data-schedule-action="export" type="button" onclick="openCalendarExport('all')">导出课表/考试</button>
-                            <button class="btn-secondary" data-schedule-action="history" type="button" onclick="showHistoricalSchedule()">历年课表查询</button>
+                            <button class="btn-secondary" data-schedule-action="history" type="button" onclick="showHistoricalSchedule()">历年课表</button>
                         </div>
                     </div>
                     </div>
@@ -763,54 +769,97 @@
   <circle cx="5" cy="12" r="1" /></svg><span class="mobile-more-unread-dot" aria-hidden="true"></span><span>更多</span></a>
     </nav>
 
-    <div id="login-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="login-modal-title" data-dismissible="false">
-        <div class="modal-content login-card">
-            <button class="modal-close login-close" type="button" onclick="skipBind()" aria-label="暂不登录，以访客身份浏览">访客浏览</button>
-            <div class="login-intro">
-                <span class="login-brand"><span class="brand-mark" aria-hidden="true">U</span>URP 教务助手</span>
-                <div class="login-intro-copy">
-                    <h2 id="login-modal-title">登录教务账号</h2>
-                    <p class="modal-desc">查询课表、成绩和考试安排</p>
+    <section id="login-modal" class="login-page" aria-labelledby="login-modal-title">
+        <div class="login-card">
+            <header class="login-heading">
+                <div class="login-brand">{{ brand_logo() }}URP 教务助手</div>
+                <button class="login-link login-about" type="button" data-login-info="login-about-modal">关于本站<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+            </header>
+            <ul class="login-features" aria-label="功能介绍">
+                <li>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7.5 2.5V7m9-4.5V7M3 10h18M8 15h2m4 0h2"/></svg>
+                    <strong>日程表</strong><span>免费查看课表和考试安排</span>
+                </li>
+                <li>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20v-6m8 6V4m8 16V9" stroke-width="2.5"/></svg>
+                    <strong>成绩查询</strong><span>{% if grades_require_member | default(true) %}会员可查成绩、绩点和补考记录{% else %}限时免费查成绩、绩点和补考记录{% endif %}</span>
+                </li>
+                <li>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 6 5 4 5-7 5 7 5-4-2.5 14h-15z"/></svg>
+                    <strong>会员功能</strong><span>网上选课、实验提交、一键评教</span>
+                </li>
+            </ul>
+            <h2 id="login-modal-title" tabindex="-1">登录教务账号</h2>
+            <form id="login-form" method="post" onsubmit="handleLogin(event)">
+                <div class="login-field">
+                    <label for="username">学号</label>
+                    <input type="text" id="username" name="username" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="请输入学号">
                 </div>
-            </div>
-            <div class="login-form-panel">
-                <h3 class="login-form-title">账号信息</h3>
-                <form id="login-form" class="login-form" onsubmit="handleLogin(event)">
-                    <div class="login-field-grid">
-                        <div class="form-group">
-                            <label for="username">学号</label>
-                            <input type="text" id="username" name="username" required autocomplete="username" placeholder="请输入学号">
-                        </div>
-                        <div class="form-group">
-                            <label for="password">教务密码</label>
-                            <input type="password" id="password" name="password" required autocomplete="current-password" placeholder="请输入教务密码">
-                        </div>
+                <div class="login-field">
+                    <div class="login-field-heading">
+                        <label for="password">教务密码</label>
+                        <button type="button" class="login-link" data-login-info="login-password-modal">为什么需要密码？</button>
                     </div>
-                    <div class="login-bind-option">
-                        <label class="login-bind-label" for="bind-account">
-                            <input type="checkbox" id="bind-account" name="bind_account" aria-labelledby="disclaimer-consent-text password-disclaimer-trigger">
-                            <span id="disclaimer-consent-text">保存密码并长期绑定，我已阅读并同意</span>
-                        </label>
-                        <a id="password-disclaimer-trigger" class="login-disclaimer-trigger" href="#password-disclaimer-modal" onclick="showPasswordDisclaimer(); return false;">免责声明</a>
+                    <div class="login-password">
+                        <input type="password" id="password" name="password" required autocomplete="current-password" placeholder="请输入教务密码">
+                        <button type="button" id="login-reveal" class="login-link login-reveal" aria-label="显示密码" aria-controls="password" aria-pressed="false">
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M1.7 12S5.5 5 12 5s10.3 7 10.3 7S18.5 19 12 19 1.7 12 1.7 12Z"/>
+                                <circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/>
+                            </svg>
+                        </button>
                     </div>
-                    <p class="login-session-note">不勾选也可直接登录：仅临时使用 10 分钟、不保存密码，到期或失效后需重新输入。</p>
-                    <div id="login-error" class="error-message" role="alert"></div>
-                    <div class="login-actions">
-                        <button type="submit" class="btn-primary btn-full">登录教务账号</button>
-                    </div>
-                </form>
-            </div>
+                </div>
+                <div class="login-bind-option">
+                    <label for="bind-account">
+                        <input type="checkbox" id="bind-account" name="bind_account" autocomplete="off" aria-describedby="login-session-note">
+                        保存密码并长期登录
+                    </label>
+                    <button id="password-disclaimer-trigger" class="login-link" type="button" data-login-info="password-disclaimer-modal">《免责声明》</button>
+                </div>
+                <p id="login-session-note" class="login-session-note" aria-live="polite">默认临时登录，最多 10 分钟，不保存密码。</p>
+                <div id="login-error" class="login-error" role="alert"></div>
+                <button type="submit" class="btn-primary btn-full login-submit">立即登录</button>
+            </form>
+            <footer class="login-footer">
+                <div class="login-links">
+                    <button class="login-link" type="button" data-login-info="login-privacy-modal">隐私说明</button>
+                    <button class="login-link" type="button" data-login-info="login-contact-modal">联系开发者</button>
+                </div>
+                <p>本站为第三方工具，非学校官方网站</p>
+            </footer>
         </div>
-    </div>
+    </section>
 
-    <div id="password-disclaimer-modal" class="modal password-disclaimer-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="password-disclaimer-title">
-        <div class="modal-content password-disclaimer-card">
-            <button id="password-disclaimer-close" class="modal-close" type="button" onclick="closePasswordDisclaimer()" aria-label="关闭密码保存免责声明">关闭</button>
-            <h2 id="password-disclaimer-title">密码保存免责声明</h2>
-            <p class="password-disclaimer-copy">勾选并绑定成功后，网站会保存学号和教务密码，方便下次直接使用。教务密码会加密保存在服务器上，仅在需要自动登录教务系统时解密使用。请勿在公共设备上勾选，也不要与其他服务共用密码。未勾选时，本次输入的密码不会保存；网站会暂时保留本次登录所需的信息，到期自动清除。登录失效后需重新输入学号和密码。</p>
-            <button class="btn-primary btn-full" type="button" onclick="closePasswordDisclaimer()">我已了解</button>
+    {% macro login_info(id, title) -%}
+    <div id="{{ id }}" class="modal login-info" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="{{ id }}-title">
+        <div class="modal-content login-info-card">
+            <button class="modal-close" type="button" onclick="closeUiModal(this.closest('.modal'))">关闭</button>
+            <h2 id="{{ id }}-title">{{ title }}</h2>
+            {{ caller() }}
+            <button class="btn-primary btn-full" type="button" onclick="closeUiModal(this.closest('.modal'))">我已了解</button>
         </div>
     </div>
+    {%- endmacro %}
+    {% call login_info('login-about-modal', '关于本站') %}
+        <p>URP 教务助手是独立的第三方工具，登录后可免费查看课表和考试安排。</p>
+        <p>{% if grades_require_member | default(true) %}成绩查询需要基础会员。{% else %}成绩查询目前限时免费开放。{% endif %}网上选课、实验提交和一键评教需要基础会员。{% if member_page_enabled | default(true) %}基础会员 3 元 / 180 天。{% endif %}</p>
+    {% endcall %}
+    {% call login_info('login-password-modal', '为什么需要密码？') %}
+        <p>学校教务系统需要核对你的身份。本站服务器会使用你输入的学号和密码登录教务系统，获取你的教务数据。</p>
+        <p>临时登录不保存密码。如需下次自动登录，可在个人设备上勾选长期登录。</p>
+    {% endcall %}
+    {% call login_info('password-disclaimer-modal', '密码保存免责声明') %}
+        <p>勾选并绑定成功后，网站会保存学号和教务密码，方便下次直接使用。教务密码会加密保存在服务器上，仅在需要自动登录教务系统时解密使用。请勿在公共设备上勾选，也不要与其他服务共用密码。</p>
+        <p>未勾选时，本次输入的密码不会保存。网站会暂时保留本次登录所需的信息，到期自动清除。登录失效后需重新输入学号和密码。</p>
+    {% endcall %}
+    {% call login_info('login-privacy-modal', '隐私说明') %}
+        <p>临时登录最多可用 10 分钟。服务器临时保留设备标识、学号、登录状态和查询数据，到期后清理。提前失效时需重新登录。</p>
+        <p>长期登录会将账号关联到当前浏览器，教务密码加密保存在服务器上。解绑仅解除当前设备关联，不会删除账号和已保存的密码。</p>
+    {% endcall %}
+    {% call login_info('login-contact-modal', '联系开发者') %}
+        <p>登录后，打开「更多」中的「反馈建议」即可留言并查看回复。涉及个人信息时请选择「仅自己可见」。请勿发送教务密码。</p>
+    {% endcall %}
 
     <div id="rebind-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="rebind-modal-title"><div class="modal-content"><button class="modal-close" type="button" onclick="closeRebindDialog()" aria-label="关闭">关闭</button><h2 id="rebind-modal-title">重新绑定账号</h2><p class="modal-desc">确认后会解绑当前设备账号，然后重新打开绑定窗口。</p><form id="rebind-form" onsubmit="handleRebind(event)"><button type="submit" class="btn-primary btn-full">确认解绑并重新绑定</button></form><div id="rebind-error" class="error-message"></div></div></div>
 
@@ -862,7 +911,7 @@
             </div>
             <div id="exams-content" class="exams-content" tabindex="0" role="region" aria-label="考试列表"><div class="loading">加载中...</div></div>
             <div class="action-bar exams-actions">
-                <button id="update-exams-btn" class="btn-primary" type="button" onclick="updateExamsData(event)">更新考试安排</button>
+                <button id="update-exams-btn" class="btn-primary" type="button" onclick="updateExamsData()">更新考试安排</button>
                 <button class="btn-secondary" type="button" onclick="openCalendarExport('all')">导出课表/考试</button>
                 <button class="btn-secondary" type="button" onclick="loadExams()">刷新显示</button>
             </div>

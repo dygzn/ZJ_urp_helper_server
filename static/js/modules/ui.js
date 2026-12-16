@@ -1,6 +1,5 @@
 import { pageResources } from './lifecycle.js';
 import { state } from './store.js';
-import { closePasswordDisclaimer } from './auth.js';
 import { closeSidebar } from './navigation.js';
 import { setServiceContactPopoverOpen } from './service.js';
 const resources = pageResources('ui');
@@ -180,7 +179,6 @@ export function handleOverlayClick(event) {
     const modal = state.uiModalState.activeModal;
     if (modal && (!urpUi || urpUi.isModalDismissible(modal))) {
         if (modal.id === 'ui-confirm-modal') resolveUiConfirmation(false);
-        else if (modal.id === 'password-disclaimer-modal') closePasswordDisclaimer();
         else closeUiModal(modal);
         return;
     }
@@ -193,7 +191,6 @@ export function handleModalBackdropClick(event) {
         return;
     }
     if (modal.id === 'ui-confirm-modal') resolveUiConfirmation(false);
-    else if (modal.id === 'password-disclaimer-modal') closePasswordDisclaimer();
     else if (!urpUi || urpUi.isModalDismissible(modal)) closeUiModal(modal);
 }
 
@@ -202,7 +199,6 @@ export function handleUiKeydown(event) {
     if (event.key === 'Escape') {
         if (modal) {
             if (modal.id === 'ui-confirm-modal') resolveUiConfirmation(false);
-            else if (modal.id === 'password-disclaimer-modal') closePasswordDisclaimer();
             else if (!urpUi || urpUi.isModalDismissible(modal)) closeUiModal(modal);
             return;
         }

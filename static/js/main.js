@@ -57,9 +57,15 @@ ui.registerModalCleanup('calendar-export-modal', calendar.unmountCalendar);
 function start() {
     ui.initializeUI();
     auth.initializeAuth();
+    auth.initializeLoginPage();
     navigation.initializeNavigation();
-    auth.getDeviceId();
-    ad.initializeHeaderAd();
+    // checkBindStatus handles missing browser storage. Count ad views only
+    // once a signed-in user can actually see the header.
+    const stopWatchingLogin = store.subscribe((current, key) => {
+        if (key !== 'isGuestMode' || current.isGuestMode) return;
+        stopWatchingLogin();
+        ad.initializeHeaderAd();
+    });
     auth.capturePendingInvitationToken();
     auth.sanitizeIndexUrl();
     state.isGuestMode = true;

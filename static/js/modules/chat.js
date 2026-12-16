@@ -1,5 +1,5 @@
 import { setChatUnreadIndicator } from './announcements.js';
-import { chatSessionChangeKey, expireChatSession } from './auth.js';
+import { expireChatSession } from './auth.js';
 import { pageResources } from './lifecycle.js';
 import { state, store } from './store.js';
 import { closeUiModal, focusUiElement, openUiModal, requestUiConfirmation, resolveUiConfirmation, showUiToast } from './ui.js';
@@ -144,10 +144,6 @@ export function initializeChatIndicators() {
     indicatorResources.listen(window, 'pageshow', refresh);
     indicatorResources.listen(window, 'storage', event => {
         if (event.key === seenPrefix + viewerKey) setUnread(eligible() && latestUnreadId > seenId(viewerKey));
-        if ((event.key === chatSessionChangeKey || event.key === 'device_id') && event.oldValue !== event.newValue) {
-            state.chatSessionStale = true;
-            if (mounted) expireChatSession('账号会话已在其他页面变更，请重新登录。');
-        }
     });
     indicatorResources.setInterval(refresh, 60_000);
     syncAccount();
@@ -993,7 +989,7 @@ function bindChat(room) {
     scope.listen(input, 'blur', () => {
         room.inputFocused = false;
         room.hadHeightShrink = false;
-        syncViewport(room);
+        scope.setTimeout(() => syncViewport(room), 0);
         scope.setTimeout(() => syncViewport(room), 150);
     });
     scope.listen(input, 'input', () => {

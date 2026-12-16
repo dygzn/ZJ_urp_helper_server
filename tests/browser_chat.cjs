@@ -67,14 +67,12 @@ print(env.get_template('index.html').render(ad={'enabled': False}, chat_enabled=
         });
         await page.goto('http://urp.test/');
         await page.locator('#login-modal.active').waitFor();
-        await page.evaluate(() => URP.auth.skipBind());
         assert.equal(await page.locator('#mobile-bottom-nav .nav-item').count(), 4);
-        await page.locator('#mobile-nav-more').click();
-        await page.locator('#more-chat-entry').click();
-        await page.getByText('公共聊天室需要登录教务账号').waitFor();
+        await page.keyboard.press('Escape');
+        assert.equal(await page.locator('#login-modal').isVisible(), true);
+        assert.equal(await page.locator('#mobile-nav-more').isVisible(), false);
+        assert.equal(await page.locator('#more-chat-entry').isVisible(), false);
         assert.equal(calls.some(name => name.startsWith('/api/chat/')), false);
-        await page.getByRole('button', { name: '返回更多' }).click();
-        assert.equal(await page.evaluate(() => document.activeElement.id), 'more-chat-entry');
 
         guest = false;
         await page.goto('http://urp.test/');
@@ -82,6 +80,10 @@ print(env.get_template('index.html').render(ad={'enabled': False}, chat_enabled=
         await page.locator('#mobile-nav-more').click();
         await page.waitForFunction(() => document.querySelector('#mobile-nav-more').getAttribute('aria-label').includes('聊天室有新消息'));
         assert.match(await page.locator('#mobile-nav-more').getAttribute('aria-label'), /未读公告/);
+        await page.locator('#more-chat-entry').click();
+        await page.getByText(hostile, { exact: true }).waitFor();
+        await page.getByRole('button', { name: '返回更多' }).click();
+        assert.equal(await page.evaluate(() => document.activeElement.id), 'more-chat-entry');
         await page.locator('#more-chat-entry').click();
         await page.getByText(hostile, { exact: true }).waitFor();
         assert.equal(await page.locator('#page-chat img').count(), 0);
@@ -103,6 +105,7 @@ print(env.get_template('index.html').render(ad={'enabled': False}, chat_enabled=
             await page.screenshot({ path: process.env.CHAT_SCREENSHOT });
         }
         await page.setViewportSize({ width: 1200, height: 900 });
+        await page.waitForFunction(() => document.querySelector('#desktop-nav-more .desktop-menu-items > :first-child')?.getAttribute('data-page') === 'chat');
         assert.equal(await page.locator('#desktop-nav-more .desktop-menu-items > :first-child').getAttribute('data-page'), 'chat');
         assert.ok(await page.locator('#desktop-nav-more').evaluate(el => el.classList.contains('has-active-child')));
         for (const width of [320, 768, 769, 1099, 1100, 1200]) {

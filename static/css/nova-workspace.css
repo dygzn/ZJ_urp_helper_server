@@ -740,31 +740,142 @@
 /* Keep all modal controllers and focus restoration; unify their visible shell. */
 :where(body.urp-app, body.urp-admin) .modal-content { border: 1px solid var(--ui-line); border-radius: var(--ui-radius); background: var(--ui-surface); box-shadow: var(--ui-shadow-dialog); }
 :where(body.urp-app, body.urp-admin) .modal-close { border-color: var(--ui-line); background: var(--ui-surface); color: var(--ui-muted); font-size: 13px; font-weight: 500; }
-:where(body.urp-app) :where(#login-modal) .login-card {
-    display: block;
-    width: min(440px, calc(100vw - 32px));
-    max-width: 440px;
-    max-height: calc(100dvh - 32px);
-    padding: 0;
+/* The login page lives outside the workspace and its dismissible dialogs. */
+.urp-logo { flex: none; width: 1.32em; height: auto; color: var(--ui-accent); }
+.login-pending, .login-page { display: none; }
+:where(body[data-auth-view="checking"]) .login-pending {
+    display: grid;
+    place-content: center;
+    min-height: 100svh;
+    color: var(--ui-muted);
+}
+.login-page.active {
+    display: flow-root;
+    position: fixed;
+    inset: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
+    background: var(--ui-canvas);
+    line-height: 1.55;
 }
-:where(body.urp-app) :where(#login-modal) .login-intro { min-height: 0; padding: 28px 28px 0; display: block; background: transparent; border: 0; }
-:where(body.urp-app) :where(#login-modal) .login-brand { display: flex; align-items: center; gap: 9px; font-size: 12px; font-weight: 600; color: var(--ui-muted); }
-:where(body.urp-app) :where(#login-modal) .login-intro-copy { margin-top: 28px; }
-:where(body.urp-app) :where(#login-modal) .login-intro h2 { max-width: none; margin: 0 0 6px; padding: 0; font-size: 24px; font-weight: 680; }
-:where(body.urp-app) :where(#login-modal) .login-intro .modal-desc { font-size: 13px; margin: 0; line-height: 1.7; }
-:where(body.urp-app) :where(#login-modal) .login-form-panel { padding: 24px 28px 28px; border: 0; }
-:where(body.urp-app) :where(#login-modal) .login-form-title { display: none; }
-:where(body.urp-app) :where(#login-modal) .login-form { gap: 0; }
-:where(body.urp-app) :where(#login-modal) .login-field-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
-:where(body.urp-app) :where(#login-modal) .form-group { margin: 0; }
-:where(body.urp-app) :where(#login-modal) .form-group label { margin-bottom: 7px; font-size: 13px; }
-:where(body.urp-app) :where(#login-modal) .form-group input { min-height: 46px; font-size: 16px; }
-:where(body.urp-app) :where(#login-modal) .login-bind-option { margin-top: 12px; padding: 0; min-height: 36px; background: transparent; border: 0; gap: 5px; }
-:where(body.urp-app) :where(#login-modal) .login-session-note { font-size: 12px; margin-block: 6px 0; line-height: 1.7; }
-:where(body.urp-app) :where(#login-modal) .login-actions { margin-top: 16px; }
-:where(body.urp-app) :where(#login-modal) .login-close { top: 20px; right: 20px; width: auto; padding-inline: 10px; border-color: transparent; box-shadow: none; font-size: 12px; }
+.login-card {
+    width: min(478px, 100%);
+    margin: clamp(24px, 7vh, 88px) auto 24px;
+    padding: 0 32px;
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius);
+}
+.login-heading, .login-brand, .login-features li, .login-field-heading,
+.login-bind-option, .login-bind-option label, .login-links {
+    display: flex;
+    align-items: center;
+}
+.login-heading, .login-field-heading { justify-content: space-between; }
+.login-heading { min-height: 86px; }
+.login-brand { font-size: 21px; gap: 10px; font-weight: 650; letter-spacing: -.25px; }
+.login-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ui-accent);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+}
+.login-link:hover { color: var(--ui-accent-hover); }
+.login-about { color: var(--ui-muted); font-size: 15px; gap: 3px; }
+:where(.login-card) svg:not(.urp-logo) {
+    flex: none;
+    width: 19px;
+    height: 19px;
+    stroke: currentColor;
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    fill: none;
+}
+.login-about svg { width: 16px; }
+.login-features {
+    display: grid;
+    list-style: none;
+    padding: 16px 0 18px;
+    gap: 14px;
+    border-block: 1px solid var(--ui-line);
+}
+.login-features li { gap: 12px; line-height: 1.5; color: var(--ui-muted); }
+.login-features svg { color: var(--ui-accent); }
+.login-features strong { min-width: 4em; font-size: 15px; font-weight: 600; color: var(--ui-ink); }
+.login-card h2 { margin-top: 24px; font-size: 21px; line-height: 1.4; }
+.login-card h2:focus { outline: none; }
+.login-field { margin-top: 20px; }
+.login-field label { font-size: 15px; font-weight: 600; }
+.login-field-heading button { margin-block: -8px; }
+.login-field input { width: 100%; height: 46px; margin-top: 8px; padding: 0 14px; font-size: 16px; }
+.login-password { position: relative; margin-top: 8px; }
+.login-password input { display: block; margin-top: 0; padding-right: 48px; }
+.login-reveal { position: absolute; inset: 0 0 0 auto; width: 46px; color: var(--ui-subtle); }
+.login-reveal svg { width: 22px; height: 22px; }
+.login-reveal[aria-pressed="true"] .eye-slash { display: none; }
+.login-bind-option { flex-wrap: wrap; margin-top: 13px; }
+.login-bind-option label { min-height: 44px; gap: 9px; cursor: pointer; font-weight: 400; }
+.login-bind-option input { width: 18px; height: 18px; cursor: pointer; }
+.login-bind-option:has(input:disabled) label, .login-bind-option input:disabled { cursor: not-allowed; opacity: .65; }
+.login-session-note { margin: -3px 0 0 27px; font-size: 13px; color: var(--ui-muted); }
+.login-error { margin: 10px 0 -6px; color: var(--ui-danger); overflow-wrap: anywhere; }
+.login-error:empty { display: none; }
+.login-card .login-submit { margin-top: 22px; min-height: 48px; font-size: 17px; font-weight: 600; }
+.login-footer {
+    text-align: center;
+    font-size: 13px;
+    color: var(--ui-muted);
+    margin-top: 24px;
+    padding-bottom: max(26px, env(safe-area-inset-bottom));
+}
+.login-links { justify-content: center; gap: 15px; font-size: 14px; }
+.login-links::before { content: ""; height: 13px; width: 1px; background: var(--ui-control-line); }
+.login-links button:first-child { order: -1; }
+.login-info { align-items: center; }
+.login-info-card { width: min(100%, 430px); }
+.login-info-card p { margin-block: 14px; font-size: 15px; color: var(--ui-muted); line-height: 1.75; }
+.login-info-card .btn-primary { margin-top: 8px; }
+
+@media (max-width: 540px) {
+    .login-page.active { background: var(--ui-surface); }
+    .login-card { margin: 0 auto; padding: env(safe-area-inset-top) 20px 0; background: none; border: 0; border-radius: 0; }
+    .login-heading { min-height: 76px; }
+    .login-brand { font-size: 20px; gap: 9px; }
+    .login-about { font-size: 14px; }
+    .login-features { padding-block: 18px; }
+    .login-features li { gap: 10px; }
+    .login-field { margin-top: 16px; }
+    .login-field > input, .login-password { margin-top: 6px; }
+    .login-bind-option { margin-top: 11px; }
+    .login-card .login-submit { margin-top: 20px; }
+}
+@media (max-width: 374px) {
+    .login-card { padding-inline: 14px; }
+    .login-features li { font-size: 13px; gap: 7px; }
+    .login-features strong { font-size: 14px; }
+    .login-features svg { width: 17px; height: 17px; }
+    .login-bind-option, .login-field-heading button { font-size: 13px; }
+    .login-session-note { font-size: 12px; }
+}
+@media (max-height: 760px) {
+    .login-card { min-height: 100%; margin-block: 0; border-block: 0; border-radius: 0; }
+    .login-heading { min-height: 62px; }
+    .login-features { padding-block: 14px; gap: 10px; }
+    .login-card h2 { margin-top: 18px; }
+    .login-field { margin-top: 12px; }
+    .login-bind-option { margin-top: 7px; }
+    .login-card .login-submit, .login-footer { margin-top: 14px; }
+    .login-footer { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+}
+
 :where(body.urp-app, body.urp-admin) :is(.ui-toast, .admin-toast) { border: 1px solid var(--ui-line); border-radius: var(--ui-radius-sm); background: var(--ui-surface); color: var(--ui-ink); box-shadow: var(--ui-shadow-popover); font-size: 13px; }
 :where(body.urp-app, body.urp-admin) :is(.ui-toast-error, .admin-toast-error) { border-left: 3px solid var(--ui-danger); }
 :where(body.urp-app, body.urp-admin) :is(.ui-toast-success, .admin-toast-success) { border-left: 3px solid var(--ui-success); }
@@ -852,8 +963,6 @@
     :where(body.urp-app) :where(#page-home) .home-exam-item { grid-template-columns: 74px minmax(0, 1fr); }
     :where(body.urp-app) :where(#page-home) .home-exam-seat { grid-column: 2; justify-self: start; }
     :where(body.urp-app) :where(#page-home) .home-member-cta { width: 100%; }
-    :where(body.urp-app) :where(#login-modal) .login-intro { padding-inline: 22px; }
-    :where(body.urp-app) :where(#login-modal) .login-form-panel { padding-inline: 22px; }
 }
 @media (prefers-reduced-motion: no-preference) {
     :where(body.urp-app, body.urp-admin) .modal.active:not(:where(#course-detail-modal)) > .modal-content { animation: nova-dialog-in 160ms var(--ui-ease); }

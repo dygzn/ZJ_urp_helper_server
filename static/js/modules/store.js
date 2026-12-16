@@ -38,7 +38,6 @@ const initialState = {
     returnFocus: null,
     confirmationResolve: null,
 },
-    passwordDisclaimerReturnToLogin: false,
     countdownTimer: null,
     nextCountdownTimer: null,
     userIsFreshman: false,

@@ -124,11 +124,12 @@ export async function updateScheduleData(event) {
     const operation = resources.capture();
     const generation = state.academicCacheGeneration;
     const btn = event?.currentTarget || event?.target || document.getElementById('update-schedule-btn');
-    if (!btn) return;
+    if (!btn || btn.disabled) return;
     const originalText = btn.textContent;
 
     btn.disabled = true;
-    btn.textContent = '更新中...';
+    btn.textContent = '更新课表中…';
+    showUiToast('正在更新课表…', 'info');
 
     try {
         const response = await operation.wait(resources.api.request('/api/update_schedule', { method: 'POST', timeout: 60000 }));
@@ -138,8 +139,7 @@ export async function updateScheduleData(event) {
         if (data.success) {
             showUiToast('课程表更新成功', 'success');
             state.cachedSchedule = null;  // 清除缓存，重新拉取
-            // 重新加载课程表
-            loadSchedule();
+            await loadSchedule(state.currentWeek, true);
         } else {
             showUiToast(data.message || '更新失败', 'error');
         }
@@ -241,7 +241,7 @@ export async function loadSchedule(week = null, autoFetched = false) {
             if (!currentSemesterStartValue()) {
                 showMessage('学期起始日期待核对，请管理员在后台设置后刷新显示。');
             } else if (state.scheduleExamsStale) {
-                showMessage('考试缓存属于旧学期，请到“考试安排”更新后查看。');
+                showMessage('考试缓存属于旧学期，请点击“更新考试”后查看。');
             }
         }
     }

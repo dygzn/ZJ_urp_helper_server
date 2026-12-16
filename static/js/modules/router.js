@@ -57,7 +57,7 @@ export function switchPage(pageName, params = {}) {
     // Unmount before hiding DOM, so focus and resource cleanup still see the old page.
     unmountCurrentPage();
     const modal = state.uiModalState.activeModal;
-    if (modal && !['login-modal', 'password-disclaimer-modal', 'announcement-dialog'].includes(modal.id)) {
+    if (modal && modal.id !== 'announcement-dialog') {
         closeUiModal(modal, { restoreFocus: false, animate: false });
     }
     state.currentPage = pageName;
