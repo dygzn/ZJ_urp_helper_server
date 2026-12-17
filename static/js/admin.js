@@ -287,7 +287,10 @@ function switchTab(tabName) {
             toggleAdminNavigation(toggle, false);
         }
     }
-    if (tabName !== 'users') stopUserGrowthRefresh();
+    if (tabName !== 'users') {
+        stopUserGrowthRefresh();
+        if (typeof AdminForecast !== 'undefined') AdminForecast.stop();
+    }
     if (tabName !== 'chat' && typeof AdminChat !== 'undefined') AdminChat.unmount();
     const tabBtns = document.querySelectorAll('.tab-btn');
     const tabContents = document.querySelectorAll('.tab-content');
@@ -556,6 +559,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function loadUsers() {
+    if (typeof AdminForecast !== 'undefined') AdminForecast.refresh();
     if (usersPending) return usersPending;
     stopUserGrowthRefresh();
     const container = document.getElementById('users-list');

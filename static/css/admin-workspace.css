@@ -362,6 +362,51 @@ color: var(--ui-ink);
     font-variant-numeric: tabular-nums;
 }
 :where(body.urp-admin) .member-growth-values b { color: var(--ui-ink); }
+:where(body.urp-admin) .forecast-header {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 16px;
+}
+:where(body.urp-admin) .forecast-header > * { margin: 0; }
+:where(body.urp-admin) .revenue-forecast .member-growth-values {
+    margin: 10px 0;
+    font-size: 14px;
+}
+:where(body.urp-admin) .revenue-forecast summary {
+    width: fit-content;
+    min-height: 44px;
+    line-height: 44px;
+    color: var(--ui-accent);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+}
+:where(body.urp-admin) .revenue-forecast summary:focus-visible {
+    outline: 2px solid var(--ui-accent);
+    outline-offset: 2px;
+}
+:where(body.urp-admin) .revenue-forecast dl {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 10px 24px;
+    border-top: 1px solid var(--admin-line);
+    padding-top: 14px;
+    margin: 0 0 16px;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+}
+:where(body.urp-admin) .revenue-forecast dt { color: var(--ui-muted); }
+:where(body.urp-admin) .revenue-forecast dd { margin: 0; }
+:where(body.urp-admin) .revenue-forecast details .config-desc { margin: 6px 0 0; }
+@media (max-width: 768px) {
+    :where(body.urp-admin) .revenue-forecast dl {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 4px;
+    }
+    :where(body.urp-admin) .revenue-forecast dd { margin-bottom: 8px; }
+}
 :where(body.urp-admin) .grade-stats-content {
     display: grid;
     grid-template-columns: minmax(160px, 220px) minmax(0, 1fr);

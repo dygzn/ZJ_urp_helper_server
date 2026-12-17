@@ -22,6 +22,7 @@ from services.temporary_session_service import current_temporary_session
 from services.ad_service import get_ad_click_stats
 from services.activity_service import BEIJING_TIME, get_today_activity
 from services.binding_archive_service import preview_archive, execute_archive, historical_users, _table_names
+from services.revenue_forecast import revenue_forecast
 from constants import MEMBER_DURATION_DAYS
 
 admin_bp = Blueprint('admin_bp', __name__)
@@ -313,6 +314,14 @@ def _membership_growth(rows, memberships, now, events=None, paid_orders=None, or
         'rate': delta * 100 / previous if previous else None,
         'baseline_date': baseline_date.isoformat(),
     }
+
+
+@admin_bp.route('/api/admin/revenue_forecast', methods=['GET'])
+@require_admin
+def admin_revenue_forecast():
+    with get_db() as conn:
+        data = revenue_forecast(conn, datetime.now(BEIJING_TIME))
+    return jsonify(success=True, data=data), 200, {'Cache-Control': 'no-store'}
 
 
 @admin_bp.route('/api/admin/users', methods=['GET'])

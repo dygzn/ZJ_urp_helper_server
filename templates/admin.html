@@ -83,6 +83,28 @@
                     <div class="section-header"><h2>用户增长</h2><button class="icon-btn" type="button" onclick="loadUsers()">刷新</button></div>
                     <p class="config-desc">包含当前绑定与归档历史，按学号去重统计；重新绑定不会重复计入新增用户。</p>
                     <p id="users-stats-status" class="config-desc" role="status"></p>
+                    <section class="ud-section revenue-forecast" aria-labelledby="forecast-title">
+                        <div class="forecast-header">
+                            <h3 id="forecast-title" class="ud-section-title">预计剩余收入（中性）</h3>
+                            <span id="forecast-status" class="config-desc" role="status">正在计算…</span>
+                        </div>
+                        <div id="forecast-result" hidden>
+                            <div class="member-growth-values">
+                                <strong id="forecast-amount"></strong>
+                                <span id="forecast-equation"></span>
+                                <span id="forecast-period"></span>
+                            </div>
+                            <details>
+                                <summary>查看计算公式与假设</summary>
+                                <dl id="forecast-groups"></dl>
+                                <p class="config-desc" id="forecast-growth"></p>
+                                <p class="config-desc" id="forecast-price"></p>
+                                <p class="config-desc">仅统计 23 至 26 级。上学期为 2026 年 3 月 2 日至 7 月 19 日。已付人数从 7 月 20 日起按学号去重。</p>
+                                <p class="config-desc">各组人数四舍五入后扣除已付人数，最低为 0。上限为未付款且会员在截止前到期或无会员的人数。</p>
+                                <p class="config-desc"><span id="forecast-assumption"></span>金额为预计订单流水，未扣返佣和运营成本。</p>
+                            </details>
+                        </div>
+                    </section>
                     <div id="users-list" class="users-list"><div class="loading">加载中...</div></div>
                 </section>
 
@@ -466,6 +488,7 @@
     <script src="{{ static_versioned('js/service-status-ui.js') }}"></script>
     <script src="{{ static_versioned('js/ui-ux.js') }}"></script>
     <script src="{{ static_versioned('js/admin.js') }}"></script>
+    <script src="{{ static_versioned('js/admin-forecast.js') }}"></script>
     <script src="{{ static_versioned('js/admin-chat.js') }}"></script>
     <script src="{{ static_versioned('js/admin-wechat.js') }}"></script>
 <script src="{{ static_versioned('js/admin-ad.js') }}"></script>
