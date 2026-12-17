@@ -48,7 +48,7 @@ async function loadAdvertisement() {
     const save = document.getElementById('ad-save');
     save.disabled = true; advertisementLoaded = false; status.textContent = '正在加载配置…';
     try {
-        const response = await fetch('/api/admin/advertisement', {headers: {'X-Admin-Key': adminKey}});
+        const response = await adminFetch('/api/admin/advertisement');
         const result = await response.json();
         if (!response.ok || !result.success) throw new Error(result.message || '加载失败');
         if (version !== adVersion) return;
@@ -66,7 +66,7 @@ async function saveAdvertisement(event) {
     const version = adVersion;
     save.disabled = true; status.textContent = '正在保存…';
     try {
-        const response = await fetch('/api/admin/advertisement', {method: 'PUT', headers: {'X-Admin-Key': adminKey, 'Content-Type': 'application/json'}, body: submitted});
+        const response = await adminFetch('/api/admin/advertisement', {method: 'PUT', headers: { 'Content-Type': 'application/json'}, body: submitted});
         const result = await response.json();
         if (!response.ok || !result.success) throw new Error(result.message || '保存失败');
         if (version !== adVersion) return;

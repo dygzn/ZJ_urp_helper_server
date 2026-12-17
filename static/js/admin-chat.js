@@ -25,9 +25,9 @@ const AdminChat = (() => {
 
     async function request(workspace, path, options = {}) {
         const { signal = workspace.abort.signal, method = 'GET', body } = options;
-        const headers = { 'X-Admin-Key': adminKey };
+        const headers = {};
         if (body !== undefined) headers['Content-Type'] = 'application/json';
-        const response = await fetch(endpoint + path, {
+        const response = await adminFetch(endpoint + path, {
             method, headers, cache: 'no-store', signal,
             body: body === undefined ? undefined : JSON.stringify(body),
         });

@@ -1,5 +1,7 @@
 // ==================== 全局变量 ====================
-let adminKey = null;  // 管理员密钥
+let adminSession = null;
+let adminExpiryTimer = null;
+let adminAuthGeneration = 0;
 const adminUi = typeof URPUI !== 'undefined' ? URPUI : null;
 const adminModalState = {
     activeModal: null,
@@ -125,84 +127,148 @@ document.addEventListener('DOMContentLoaded', function() {
     const selected = document.querySelector('.tab-btn.active');
     if (nav && selected) nav.firstElementChild.textContent = selected.textContent.trim();
     initializeUrpRoutingForm();
-    // 检查是否已登录（从sessionStorage获取）
-    const savedKey = sessionStorage.getItem('admin_key');
-    if (savedKey) {
-        adminKey = savedKey;
-        showAdminPanel();
-        loadUsers();
-    }
+    restoreAdminLogin();
 });
 
 // ==================== 管理员登录 ====================
-async function handleAdminLogin(event) {
-    event.preventDefault();
-
-    const key = document.getElementById('admin-key').value;
-    const errorDiv = document.getElementById('login-error');
-    const submitBtn = document.querySelector?.('#admin-login-form button[type="submit"]') || null;
-    if (submitBtn?.disabled) return;
-
-    if (submitBtn) {
-        submitBtn.disabled = true;
-        submitBtn.textContent = '登录中...';
+async function adminFetch(url, options = {}) {
+    const session = adminSession;
+    const response = await fetch(url, {
+        ...options, cache: 'no-store', mode: 'same-origin',
+        headers: { ...options.headers, ...session?.headers },
+    });
+    if (session && session === adminSession && response.status === 403
+            && response.headers.get('X-Admin-Auth') === 'denied') {
+        closeAdminSession('expired');
     }
-    errorDiv.textContent = '';
-
-    // 只校验管理员密钥，统计状态不可用时仍允许登录后台。
-    try {
-        const response = await fetch('/api/admin/auth', {
-            cache: 'no-store',
-            headers: {
-                'X-Admin-Key': key
-            }
-        });
-
-        const data = await response.json();
-
-        if (data.success) {
-            adminKey = key;
-            sessionStorage.setItem('admin_key', key);
-            showAdminPanel();
-            if (document.getElementById('tab-chat')?.classList.contains('active')) switchTab('chat');
-            else if (document.getElementById('tab-config')?.classList.contains('active')) switchTab('config');
-            else loadUsers();
-        } else {
-            errorDiv.textContent = data.message || '密钥错误';
-        }
-    } catch (error) {
-        console.error('登录失败:', error);
-        errorDiv.textContent = '网络错误，请重试';
-    } finally {
-        if (submitBtn) {
-            submitBtn.disabled = false;
-            submitBtn.textContent = '登录';
-        }
-    }
+    return response;
 }
 
-function showAdminPanel() {
+function saveAdminKey(key) {
+    try {
+        if (key) sessionStorage.setItem('admin_key', key);
+        else sessionStorage.removeItem('admin_key');
+    } catch { /* 禁用存储时仍可在当前页面使用密钥。 */ }
+}
+
+function showAdminLogin(message = '') {
+    document.getElementById('admin-panel').style.display = 'none';
+    document.getElementById('admin-login').style.display = 'flex';
+    document.getElementById('admin-login-status').hidden = true;
+    document.getElementById('admin-login-form').hidden = false;
+    document.getElementById('login-error').textContent = message;
+}
+
+async function verifyAdmin(headers) {
+    const response = await fetch('/api/admin/auth', {
+        cache: 'no-store', mode: 'same-origin', headers, signal: AbortSignal.timeout?.(10000),
+    });
+    if (response.status === 403) return null;
+    const result = await response.json();
+    if (!response.ok || !result.success) throw new Error('验证失败');
+    return result;
+}
+
+function enterAdmin(headers, result) {
+    const key = headers['X-Admin-Key'];
+    adminSession = { headers };
+    saveAdminKey(key);
+    if (!key && Number.isFinite(result.expires_in)) {
+        adminExpiryTimer = setTimeout(() => closeAdminSession('expired'),
+            result.expires_in * 1000);
+    }
+    document.getElementById('admin-key').value = '';
     document.getElementById('admin-login').style.display = 'none';
     document.getElementById('admin-panel').style.display = 'block';
+    document.querySelector('.logout-btn').textContent = key ? '退出' : '返回首页';
+    switchTab('users');
 }
+
+async function restoreAdminLogin() {
+    const reason = new URLSearchParams(window.location.search).get('login');
+    if (['changed', 'expired', 'logout'].includes(reason)) {
+        window.history.replaceState(null, '', window.location.pathname);
+        showAdminLogin(reason === 'changed' ? '首页登录状态已变化，请刷新后重新验证。'
+            : reason === 'expired' ? '管理权限已失效，请重新登录。' : '');
+        document.getElementById('admin-key').focus();
+        return;
+    }
+    const generation = ++adminAuthGeneration;
+    let deviceId, key;
+    try { deviceId = localStorage.getItem('device_id'); } catch { /* 密钥登录仍可用 */ }
+    try { key = sessionStorage.getItem('admin_key'); } catch { /* 忽略 */ }
+    const candidates = [];
+    // 非安全页面无法保存 Secure Cookie，不消耗已有登录的首次领取机会。
+    if (deviceId && window.isSecureContext) candidates.push({ 'X-Device-ID': deviceId });
+    if (key) candidates.push({ 'X-Admin-Key': key });
+    let error = '';
+    for (const headers of candidates) {
+        try {
+            const result = await verifyAdmin(headers);
+            if (generation !== adminAuthGeneration) return;
+            if (result) return enterAdmin(headers, result);
+            if (headers['X-Admin-Key']) saveAdminKey(null);
+        } catch {
+            if (generation !== adminAuthGeneration) return;
+            error = '暂时无法验证登录状态，请刷新或使用管理员密钥。';
+        }
+    }
+    showAdminLogin(error);
+}
+
+async function handleAdminLogin(event) {
+    event.preventDefault();
+    const submit = document.querySelector('#admin-login-form button[type="submit"]');
+    if (submit.disabled) return;
+    const generation = ++adminAuthGeneration;
+    const headers = { 'X-Admin-Key': document.getElementById('admin-key').value };
+    submit.disabled = true;
+    submit.textContent = '登录中…';
+    document.getElementById('login-error').textContent = '';
+    try {
+        const result = await verifyAdmin(headers);
+        if (generation !== adminAuthGeneration) return;
+        if (result) enterAdmin(headers, result);
+        else showAdminLogin('管理员密钥错误');
+    } catch {
+        if (generation === adminAuthGeneration) showAdminLogin('网络错误，请重试');
+    } finally {
+        submit.disabled = false;
+        submit.textContent = '登录';
+    }
+}
+
+window.addEventListener?.('storage', event => {
+    if (event.key !== null && !['device_id', 'urp_chat_session_change'].includes(event.key)) return;
+    if (adminSession?.headers['X-Device-ID']) {
+        closeAdminSession('changed');
+    } else if (!adminSession && document.getElementById('admin-login-form').hidden) {
+        restoreAdminLogin();
+    }
+});
+
+window.addEventListener?.('pagehide', () => {
+    document.getElementById('admin-panel').style.display = 'none';
+});
+window.addEventListener?.('pageshow', event => {
+    if (event.persisted) window.location.reload();
+});
 
 function adminLogout() {
     if (adHasChanges() && !confirm('退出将丢弃未保存的广告草稿，确认退出？')) return;
-    stopUserGrowthRefresh();
-    if (typeof AdminChat !== 'undefined') AdminChat.unmount();
-    resetUrpRouting();
-    expiryController?.abort();
-    expiryController = null;
-    resetAdvertisementDraft();
-    pendingGrant = null;
-    resetMemberQuery();
-    document.getElementById('grant-username').value = '';
-    memberExpiry = null;
-    document.getElementById('expiry-report').replaceChildren();
-    adminKey = null;
-    sessionStorage.removeItem('admin_key');
-    document.getElementById('admin-login').style.display = 'flex';
+    closeAdminSession(adminSession?.headers['X-Device-ID'] ? 'home' : 'logout');
+}
+
+function closeAdminSession(reason) {
+    ++adminAuthGeneration;
+    clearTimeout(adminExpiryTimer);
+    adminSession = null;
+    saveAdminKey(null);
     document.getElementById('admin-panel').style.display = 'none';
+    adminCloseModal(adminModalState.activeModal, false);
+    resetAdvertisementDraft();
+    // 丢弃旧页面中的敏感数据及未完成的请求，失效后不再自动重试。
+    window.location.replace(reason === 'home' ? '/' : '/admin?login=' + reason);
 }
 
 // ==================== 标签页切换 ====================
@@ -292,9 +358,7 @@ async function loadAdminServiceStatus() {
     message.textContent = '正在加载...';
 
     try {
-        const response = await fetch('/api/admin/service-status', {
-            headers: {'X-Admin-Key': adminKey}
-        });
+        const response = await adminFetch('/api/admin/service-status');
         const result = await response.json();
         if (!response.ok || !result.success) {
             throw new Error(result.message || '状态加载失败');
@@ -332,10 +396,9 @@ async function saveAdminServiceStatus(event) {
     message.textContent = '正在保存...';
 
     try {
-        const response = await fetch('/api/admin/service-status', {
+        const response = await adminFetch('/api/admin/service-status', {
             method: 'PUT',
             headers: {
-                'X-Admin-Key': adminKey,
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify({
@@ -377,7 +440,7 @@ async function previewBindingArchive() {
     document.getElementById('binding-archive-prepared').checked = false;
     status.textContent = '正在读取当前数据库…';
     try {
-        const response = await fetch('/api/admin/bindings/archive', {cache: 'no-store', headers: {'X-Admin-Key': adminKey}});
+        const response = await adminFetch('/api/admin/bindings/archive');
         const result = await response.json();
         if (!response.ok || !result.success) throw new Error(result.message || '预览失败');
         const data = result.data;
@@ -423,8 +486,8 @@ async function executeBindingArchive() {
     previewButton.disabled = true;
     status.textContent = '正在归档、核对并清理，请勿关闭页面…';
     try {
-        const response = await fetch('/api/admin/bindings/archive', {
-            method: 'POST', headers: {'X-Admin-Key': adminKey, 'Content-Type': 'application/json'},
+        const response = await adminFetch('/api/admin/bindings/archive', {
+            method: 'POST', headers: { 'Content-Type': 'application/json'},
             body: JSON.stringify({protocol_version: 2, fingerprint: bindingArchivePreview.fingerprint, batch_id: bindingArchiveBatch, prepared: true})
         });
         const result = await response.json();
@@ -459,7 +522,7 @@ let userGrowthTimer = null;
 let userStatsClockOffset = null;
 
 function isUserGrowthVisible() {
-    return adminKey && document.visibilityState !== 'hidden'
+    return adminSession && document.visibilityState !== 'hidden'
         && document.getElementById('tab-users').classList.contains('active');
 }
 
@@ -503,8 +566,8 @@ function loadUsers() {
     status.textContent = '正在刷新用户统计...';
     usersPending = (async () => {
         try {
-            const response = await fetch('/api/admin/users', {
-                headers: { 'X-Admin-Key': adminKey }, cache: 'no-store', signal: controller.signal
+            const response = await adminFetch('/api/admin/users', {
+                cache: 'no-store', signal: controller.signal
             });
             const raw = await response.text();
             let data;
@@ -545,9 +608,7 @@ async function loadAdStats() {
     if (!container) return;
     container.innerHTML = '<div class="loading">加载中</div>';
     try {
-        const response = await fetch('/api/admin/ad_stats', {
-            headers: { 'X-Admin-Key': adminKey }
-        });
+        const response = await adminFetch('/api/admin/ad_stats');
         const data = await response.json();
         if (!data.success) {
             container.innerHTML = `<p style="color:var(--error);text-align:center;">${escapeHtml(data.message || '加载失败')}</p>`;
@@ -778,11 +839,7 @@ async function loadConfig() {
     const status = document.getElementById('system-config-status');
     if (status) status.textContent = '';
     try {
-        const response = await fetch('/api/admin/config', {
-            headers: {
-                'X-Admin-Key': adminKey
-            }
-        });
+        const response = await adminFetch('/api/admin/config');
 
         const data = await response.json();
 
@@ -877,11 +934,10 @@ async function handleUpdateDatabase(event) {
     }
 
     try {
-        const response = await fetch('/api/admin/config/database', {
+        const response = await adminFetch('/api/admin/config/database', {
             method: 'POST',
             headers: {
-                'Content-Type': 'application/json',
-                'X-Admin-Key': adminKey
+                'Content-Type': 'application/json'
             },
             body: JSON.stringify(payload)
         });
@@ -921,11 +977,10 @@ async function handleMigrateSqliteData() {
         status.className = 'config-inline-status';
     }
     try {
-        const response = await fetch('/api/admin/config/database/migrate_sqlite', {
+        const response = await adminFetch('/api/admin/config/database/migrate_sqlite', {
             method: 'POST',
             headers: {
-                'Content-Type': 'application/json',
-                'X-Admin-Key': adminKey
+                'Content-Type': 'application/json'
             },
             body: JSON.stringify({ sqlite_path: sqlitePath })
         });
@@ -961,11 +1016,10 @@ async function handleUpdateGradesMemberRequired() {
     }
 
     try {
-        const response = await fetch('/api/admin/config/grades_member', {
+        const response = await adminFetch('/api/admin/config/grades_member', {
             method: 'POST',
             headers: {
-                'Content-Type': 'application/json',
-                'X-Admin-Key': adminKey
+                'Content-Type': 'application/json'
             },
             body: JSON.stringify({ grades_require_member: required })
         });
@@ -1005,11 +1059,10 @@ async function handleUpdateMemberPageEnabled() {
     }
 
     try {
-        const response = await fetch('/api/admin/config/member_page', {
+        const response = await adminFetch('/api/admin/config/member_page', {
             method: 'POST',
             headers: {
-                'Content-Type': 'application/json',
-                'X-Admin-Key': adminKey
+                'Content-Type': 'application/json'
             },
             body: JSON.stringify({ member_page_enabled: enabled })
         });
@@ -1154,7 +1207,7 @@ function urpRoutePort(address) {
 }
 
 function recoverUrpRoute(route) {
-    if (urpRoutingState.request || !adminKey) return;
+    if (urpRoutingState.request || !adminSession) return;
     if (route.recovery === 'server') {
         return requestUrpRouting({ recovery: { url: route.url } });
     }
@@ -1242,7 +1295,7 @@ function loadUrpRouting() {
 }
 
 async function requestUrpRouting({ settings, recovery } = {}) {
-    if (urpRoutingState.request || !adminKey) return;
+    if (urpRoutingState.request || !adminSession) return;
     const saving = settings !== undefined;
     const form = document.getElementById('urp-routing-form');
     const fields = form.querySelector('fieldset');
@@ -1270,24 +1323,23 @@ async function requestUrpRouting({ settings, recovery } = {}) {
     try {
         const options = {
             cache: 'no-store',
-            headers: { 'X-Admin-Key': adminKey },
             signal: controller.signal,
         };
         let result;
         if (recovery) {
-            const probe = await fetch('/api/admin/urp-routing/recover', {
+            const probe = await adminFetch('/api/admin/urp-routing/recover', {
                 ...options, method: 'POST',
-                headers: { ...options.headers, 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(recovery),
             });
             result = await probe.json();
             if (controller.signal.aborted) return;
         } else if (saving) {
             options.method = 'POST';
-            options.headers['Content-Type'] = 'application/json';
+            options.headers = { 'Content-Type': 'application/json' };
             options.body = JSON.stringify(settings);
         }
-        const response = await fetch('/api/admin/urp-routing', options);
+        const response = await adminFetch('/api/admin/urp-routing', options);
         const data = await response.json();
         if (controller.signal.aborted) return;
         if (!response.ok || !data.success) {
@@ -1354,11 +1406,10 @@ async function handleUpdateSemester(event) {
     }
 
     try {
-        const response = await fetch('/api/admin/semester', {
+        const response = await adminFetch('/api/admin/semester', {
             method: 'POST',
             headers: {
-                'Content-Type': 'application/json',
-                'X-Admin-Key': adminKey
+                'Content-Type': 'application/json'
             },
             body: JSON.stringify({ semester_start: dateStr })
         });
@@ -1383,11 +1434,7 @@ async function loadAnnouncements() {
     listDiv.innerHTML = '<div class="loading">加载中...</div>';
 
     try {
-        const response = await fetch('/api/admin/announcements', {
-            headers: {
-                'X-Admin-Key': adminKey
-            }
-        });
+        const response = await adminFetch('/api/admin/announcements');
 
         const data = await response.json();
 
@@ -1504,11 +1551,10 @@ async function handleAnnouncementSubmit(event) {
     }
 
     try {
-        const response = await fetch(url, {
+        const response = await adminFetch(url, {
             method: method,
             headers: {
-                'Content-Type': 'application/json',
-                'X-Admin-Key': adminKey
+                'Content-Type': 'application/json'
             },
             body: JSON.stringify({
                 title: title,
@@ -1543,11 +1589,8 @@ async function deleteAnnouncement(id) {
     }
 
     try {
-        const response = await fetch(`/api/admin/announcements/${id}`, {
+        const response = await adminFetch(`/api/admin/announcements/${id}`, {
             method: 'DELETE',
-            headers: {
-                'X-Admin-Key': adminKey
-            }
         });
 
         const data = await response.json();
@@ -1572,11 +1615,7 @@ async function loadAdminFeedbacks() {
     listDiv.innerHTML = '<div class="loading">加载中...</div>';
 
     try {
-        const response = await fetch('/api/admin/feedback', {
-            headers: {
-                'X-Admin-Key': adminKey
-            }
-        });
+        const response = await adminFetch('/api/admin/feedback');
 
         const data = await response.json();
 
@@ -1682,11 +1721,10 @@ async function handleFeedbackReplySubmit(event) {
     }
 
     try {
-        const response = await fetch(`/api/admin/feedback/${currentReplyFeedbackId}/reply`, {
+        const response = await adminFetch(`/api/admin/feedback/${currentReplyFeedbackId}/reply`, {
             method: 'POST',
             headers: {
-                'Content-Type': 'application/json',
-                'X-Admin-Key': adminKey
+                'Content-Type': 'application/json'
             },
             body: JSON.stringify({ content })
         });
@@ -1712,11 +1750,8 @@ async function deleteAdminFeedback(id) {
     }
 
     try {
-        const response = await fetch(`/api/admin/feedback/${id}`, {
+        const response = await adminFetch(`/api/admin/feedback/${id}`, {
             method: 'DELETE',
-            headers: {
-                'X-Admin-Key': adminKey
-            }
         });
 
         const data = await response.json();
@@ -1759,8 +1794,8 @@ function loadTodayActivity() {
     status.textContent = '加载中...';
     activityPending = (async () => {
         try {
-            const response = await fetch('/api/admin/activity/today', {
-                headers: { 'X-Admin-Key': adminKey }, cache: 'no-store', signal: controller.signal
+            const response = await adminFetch('/api/admin/activity/today', {
+                cache: 'no-store', signal: controller.signal
             });
             const result = await response.json();
             if (!response.ok || !result.success) throw new Error(result.message || '读取失败');
@@ -1826,8 +1861,8 @@ async function loadMemberExpiry() {
     memberExpiry = null;
     report.textContent = '正在统计会员到期时间…';
     try {
-        const response = await fetch('/api/admin/members/expiry', {
-            headers: { 'X-Admin-Key': adminKey }, cache: 'no-store', signal: controller.signal
+        const response = await adminFetch('/api/admin/members/expiry', {
+            cache: 'no-store', signal: controller.signal
         });
         const result = await response.json();
         if (controller !== expiryController) return;
@@ -1889,7 +1924,7 @@ async function loadAdminMembers(usernameArg = '') {
 
     listDiv.innerHTML = '<div class="loading">\u67e5\u8be2\u4e2d...</div>';
     try {
-        const resp = await fetch(`/api/admin/members?username=${encodeURIComponent(username)}`, { headers: { 'X-Admin-Key': adminKey } });
+        const resp = await adminFetch(`/api/admin/members?username=${encodeURIComponent(username)}`);
         const data = await resp.json();
         if (!isCurrent()) return;
         if (!data.success) {
@@ -2003,9 +2038,9 @@ async function handleGrantMember(event) {
     msgDiv.className = 'member-form-msg';
     msgDiv.textContent = '\u5904\u7406\u4e2d...';
     try {
-        const resp = await fetch('/api/admin/members/grant', {
+        const resp = await adminFetch('/api/admin/members/grant', {
             method: 'POST',
-            headers: { 'X-Admin-Key': adminKey, 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         });
         const data = await resp.json();
@@ -2048,9 +2083,9 @@ async function handleRevokeMember() {
 async function revokeMember(username) {
     if (!confirm(`\u786e\u5b9a\u8981\u64a4\u9500 ${username} \u7684\u4f1a\u5458\u8d44\u683c\u5417\uff1f`)) return;
     try {
-        const resp = await fetch('/api/admin/members/revoke', {
+        const resp = await adminFetch('/api/admin/members/revoke', {
             method: 'POST',
-            headers: { 'X-Admin-Key': adminKey, 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ username })
         });
         const data = await resp.json();
@@ -2080,9 +2115,7 @@ async function reconcileCommission(button) {
     if (button.disabled || !confirm('确认对历史首付订单进行核对并补记缺失的佣金和里程碑奖励？')) return;
     button.disabled = true;
     try {
-        const response = await fetch('/api/admin/commission/reconcile', {
-            method: 'POST', headers: { 'X-Admin-Key': adminKey }
-        });
+        const response = await adminFetch('/api/admin/commission/reconcile', { method: 'POST' });
         const data = await response.json();
         if (!response.ok || !data.success) throw new Error();
         showAdminToast(data.message, 'success');
@@ -2098,7 +2131,7 @@ async function loadAdminWithdrawals() {
     const listDiv = document.getElementById('withdrawals-list');
     listDiv.innerHTML = '<div class="loading">加载中...</div>';
     try {
-        const resp = await fetch('/api/admin/withdrawals', { headers: { 'X-Admin-Key': adminKey } });
+        const resp = await adminFetch('/api/admin/withdrawals');
         const data = await resp.json();
         if (!data.success) { listDiv.innerHTML = `<p style="color:var(--error);">${escapeHtml(data.message || '加载失败')}</p>`; return; }
         const items = data.data;
@@ -2157,9 +2190,9 @@ async function approveWithdrawal(id) {
     const triggerBtn = document.querySelector?.(`button[onclick="approveWithdrawal(${Number(id)})"]`) || null;
     if (triggerBtn) triggerBtn.disabled = true;
     try {
-        const resp = await fetch(`/api/admin/withdrawals/${id}/approve`, {
+        const resp = await adminFetch(`/api/admin/withdrawals/${id}/approve`, {
             method: 'POST',
-            headers: { 'X-Admin-Key': adminKey, 'Content-Type': 'application/json' }
+            headers: { 'Content-Type': 'application/json' }
         });
         const data = await resp.json();
         if (data.success) {
@@ -2183,9 +2216,9 @@ async function rejectWithdrawal(id) {
     const triggerBtn = document.querySelector?.(`button[onclick="rejectWithdrawal(${Number(id)})"]`) || null;
     if (triggerBtn) triggerBtn.disabled = true;
     try {
-        const resp = await fetch(`/api/admin/withdrawals/${id}/reject`, {
+        const resp = await adminFetch(`/api/admin/withdrawals/${id}/reject`, {
             method: 'POST',
-            headers: { 'X-Admin-Key': adminKey, 'Content-Type': 'application/json' }
+            headers: { 'Content-Type': 'application/json' }
         });
         const data = await resp.json();
         if (data.success) {
@@ -2207,7 +2240,7 @@ async function loadCommissionStats() {
     const container = document.getElementById('commission-stats');
     container.innerHTML = '<div class="loading">加载中...</div>';
     try {
-        const resp = await fetch('/api/admin/commission_stats', { headers: { 'X-Admin-Key': adminKey } });
+        const resp = await adminFetch('/api/admin/commission_stats');
         const data = await resp.json();
         if (!data.success) { container.innerHTML = `<p style="color:var(--error);text-align:center;">${escapeHtml(data.message || '加载失败')}</p>`; return; }
         const { users, summary } = data.data;

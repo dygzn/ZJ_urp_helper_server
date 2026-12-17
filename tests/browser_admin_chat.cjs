@@ -41,6 +41,9 @@ const list = (items, next_cursor = null) => ({ items, next_cursor, has_more: nex
                 const url = new URL(request.url());
                 if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
                 if (url.pathname.startsWith('/static/')) return route.fulfill({ path: root + url.pathname });
+                if (url.pathname === '/api/admin/auth') {
+                    return route.fulfill({ json: { success: request.headers()['x-admin-key'] === 'offline-key' } });
+                }
                 if (!url.pathname.startsWith('/api/admin/chat/')) return route.fulfill({ json: { success: false } });
                 assert.equal(request.headers()['x-admin-key'], 'offline-key');
                 const endpoint = url.pathname.slice('/api/admin/chat'.length);

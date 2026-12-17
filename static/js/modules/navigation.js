@@ -35,6 +35,9 @@ export function initMobileWorkspaceLayout() {
     sync();
     const syncAccount = () => {
         const loggedIn = Boolean(state.currentUsername && !state.isGuestMode);
+        for (const link of document.querySelectorAll('[data-admin-entry]')) {
+            link.hidden = !loggedIn || state.adminEntryAccount !== state.currentUsername;
+        }
         const displayName = loggedIn
             ? `${state.currentUsername}${state.temporarySessionExpiresAt ? ' · 临时' : ''}`
             : '访客';
@@ -63,7 +66,7 @@ export function initMobileWorkspaceLayout() {
     };
     syncAccount();
     resources.addCleanup(store.subscribe((value, key) => {
-        if (['currentUsername', 'temporarySessionExpiresAt', 'isGuestMode'].includes(key)) syncAccount();
+        if (['currentUsername', 'adminEntryAccount', 'temporarySessionExpiresAt', 'isGuestMode'].includes(key)) syncAccount();
     }));
 }
 
@@ -167,6 +170,8 @@ export function initializeNavigation() {
         else focusCurrentPage('more');
     });
     document.querySelectorAll('.nav-item').forEach(item => {
+        // 后台是独立页面，保留普通链接的跳转和新标签页行为。
+        if (!item.getAttribute('data-page')) return;
         item.addEventListener('click', function(event) {
             event.preventDefault();
             const pageName = this.getAttribute('data-page');

@@ -383,6 +383,7 @@ export async function checkBindStatus() {
         if (generation !== state.academicCacheGeneration) return;
         if (data.success && data.bound) {
             setTemporarySession(data.temporary ? data.expires_at : null);
+            state.adminEntryAccount = data.show_admin_entry === true ? data.username : null;
             state.currentUsername = data.username;
             rememberBoundUsername(state.currentUsername);
             state.chatSessionStale = false;
@@ -419,6 +420,7 @@ export async function checkBindStatus() {
 }
 
 function leaveWorkspace(view) {
+    state.adminEntryAccount = null;
     document.body.setAttribute('data-auth-view', view);
     const modal = state.uiModalState.activeModal;
     if (modal?.id === 'ui-confirm-modal') resolveUiConfirmation(false);
@@ -586,6 +588,7 @@ export async function handleLogin(event) {
                 state.cachedExams = null;
                 state.cachedScheduleExams = [];
             }
+            state.adminEntryAccount = data.show_admin_entry === true ? data.username : null;
             state.currentUsername = data.username;
             rememberBoundUsername(state.currentUsername);
             state.chatSessionStale = false;

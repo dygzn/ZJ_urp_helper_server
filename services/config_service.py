@@ -219,6 +219,17 @@ _EXAMPLE_VALUES = frozenset({
 })
 
 
+def _admin_username():
+    """仅在本部署启用，显式空环境变量可禁用本地文件中的配置。"""
+    if 'ADMIN_USERNAME' in os.environ:
+        return os.environ['ADMIN_USERNAME'].strip()
+    try:
+        with open(os.path.join(os.path.dirname(CONFIG_FILE), 'admin_username'), encoding='utf-8') as stream:
+            return stream.read().strip()
+    except (OSError, UnicodeError):
+        return ''
+
+
 def configure_app_security(app):
     """在数据库初始化前检查安全配置，同时覆盖直接启动与 WSGI 导入。"""
     from constants import MERCHANT_NUM, PAY_SECRET_KEY
@@ -244,6 +255,7 @@ def configure_app_security(app):
             raise RuntimeError(message)
         app.logger.warning(message + '；当前仅允许本机开发调试')
 
+    app.config['ADMIN_USERNAME'] = _admin_username()
     app.secret_key = secrets.token_hex(32) if debug and 'SECRET_KEY' in invalid else secret_key
 
 

@@ -18,6 +18,7 @@ from services.member_service import (
     beijing_datetime as _beijing_datetime, extend_membership, lock_membership, member_now,
     membership_status, ensure_invitation_earnings, record_membership_event, _money, _money_string,
 )
+from services.temporary_session_service import current_temporary_session
 from services.ad_service import get_ad_click_stats
 from services.activity_service import BEIJING_TIME, get_today_activity
 from services.binding_archive_service import preview_archive, execute_archive, historical_users, _table_names
@@ -787,7 +788,11 @@ def admin_members_revoke():
 @admin_bp.route('/api/admin/auth', methods=['GET'])
 @require_admin
 def admin_auth():
-    response = jsonify(success=True)
+    temporary = current_temporary_session()
+    result = {'success': True}
+    if temporary:
+        result['expires_in'] = max(0, temporary['expires_at'] - time.time())
+    response = jsonify(result)
     response.headers['Cache-Control'] = 'no-store'
     return response
 

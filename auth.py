@@ -4,6 +4,7 @@
 from functools import wraps
 from urp.login import URPSessionExpiredError
 import hmac
+from services.admin_session_service import has_admin_login
 from services.member_service import membership_status
 from flask import request, jsonify
 from database import get_db
@@ -72,10 +73,17 @@ def require_admin(f):
     def decorated_function(*args, **kwargs):
         admin_key = request.headers.get('X-Admin-Key', '')
         expected_key = get_admin_key()
-        if not admin_key or not expected_key or not hmac.compare_digest(
-            admin_key.encode('utf-8'), expected_key.encode('utf-8')
-        ):
-            return jsonify({'success': False, 'message': '管理员密钥错误'}), 403
+        if 'X-Admin-Key' in request.headers:
+            authorized = expected_key and hmac.compare_digest(
+                admin_key.encode('utf-8'), expected_key.encode('utf-8')
+            )
+        else:
+            authorized = expected_key and has_admin_login()
+        if not authorized:
+            response = jsonify(success=False, message='管理员身份验证失败')
+            response.headers['X-Admin-Auth'] = 'denied'
+            response.cache_control.no_store = True
+            return response, 403
         return f(*args, **kwargs)
     return decorated_function
 

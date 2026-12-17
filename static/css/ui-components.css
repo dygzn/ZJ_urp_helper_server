@@ -5221,6 +5221,8 @@ border-color: var(--glass-contrast-line);
 }
 
 @layer utilities {
+[data-admin-entry][hidden] { display: none; }
+
 /* Never expose the workspace before device/session restoration completes. */
 :where(body.urp-app[data-auth-view]) > :is(.skip-link, .sidebar, .main-content, .mobile-bottom-nav) {
     display: none;

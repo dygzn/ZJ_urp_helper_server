@@ -71,7 +71,7 @@ def static_versioned(filename):
 def initialize_database():
     """初始化当前配置的业务数据库。"""
     try:
-        init_db()
+        init_db(admin_username=app.config['ADMIN_USERNAME'])
     except Exception as e:
         print(f"数据库初始化失败，请进入管理员后台检查数据库配置: {e}")
 

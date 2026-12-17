@@ -6,7 +6,7 @@ async function loadWechatBindings(page = wechatPage) {
     container.textContent = '正在加载…';
     const username = document.getElementById('wechat-username-filter').value.trim();
     try {
-        const response = await fetch(`/api/admin/wechat/bindings?page=${Math.max(1, page)}&username=${encodeURIComponent(username)}`, {headers: {'X-Admin-Key': adminKey}});
+        const response = await adminFetch(`/api/admin/wechat/bindings?page=${Math.max(1, page)}&username=${encodeURIComponent(username)}`);
         const result = await response.json();
         if (!response.ok || !result.success) throw new Error(result.message || '加载失败');
         if (requestId !== wechatRequest) return;
@@ -31,7 +31,7 @@ async function loadWechatBindings(page = wechatPage) {
                 if (!window.confirm(`确认解除学号 ${binding.username} 的微信绑定？网页绑定和会员权益不受影响。`)) return;
                 button.disabled = true;
                 try {
-                    const res = await fetch('/api/admin/wechat/bindings/' + encodeURIComponent(binding.openid), {method:'DELETE', headers:{'X-Admin-Key':adminKey}});
+                    const res = await adminFetch('/api/admin/wechat/bindings/' + encodeURIComponent(binding.openid), {method: 'DELETE' });
                     const data = await res.json();
                     if (!res.ok || !data.success) throw new Error(data.message || '解绑失败');
                     await loadWechatBindings();

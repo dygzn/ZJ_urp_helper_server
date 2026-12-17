@@ -1,6 +1,9 @@
 {% macro brand_logo() -%}
 <svg class="urp-logo" viewBox="30 32 72 56" fill="currentColor" aria-hidden="true"><use href="{{ static_versioned('icons/urp.svg') }}#mark"/></svg>
 {%- endmacro %}
+{% macro admin_icon() -%}
+<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M14 17H5" /><path d="M19 7h-9" /><circle cx="17" cy="17" r="3" /><circle cx="7" cy="7" r="3" /></svg>
+{%- endmacro %}
 {% macro chat_icon() -%}
 <svg class="nav-icon chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#message-square"/></svg>
 {%- endmacro %}
@@ -76,6 +79,7 @@
             <a href="#page-chat" class="nav-item" data-page="chat" data-desktop-slot="more">{{ chat_icon() }}<span>公共聊天室</span></a>
             {% endif %}
             <a href="#" class="nav-item" data-page="feedback" data-desktop-slot="more"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" /></svg><span>反馈建议</span></a>
+            <a href="/admin" class="nav-item" data-desktop-slot="more" data-admin-entry hidden>{{ admin_icon() }}<span>管理后台</span></a>
             {% if member_page_enabled | default(true) %}
             <a href="#" class="nav-item" data-page="member" data-desktop-slot="member"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z" />
   <path d="M5 21h14" /></svg><span>会员权益</span></a>
@@ -193,6 +197,7 @@
   <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
   <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
   <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" /></svg><span>外观</span><span class="more-row-detail">主题与明暗模式</span><span class="more-arrow" aria-hidden="true">›</span></button>
+                        <a href="/admin" class="more-row" data-admin-entry hidden>{{ admin_icon() }}<span>管理后台</span><span class="more-row-detail" aria-hidden="true">用户与系统设置</span><span class="more-arrow" aria-hidden="true">›</span></a>
                     </div>
                 </section>
             </div>

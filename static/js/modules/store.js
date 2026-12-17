@@ -7,6 +7,7 @@ const listeners = new Set();
 const initialState = {
     currentWeek: readCurrentWeek(),
     currentUsername: null,
+    adminEntryAccount: null,
     currentMemberStatus: null,
     loginStatusPromise: null,
     loginStatusResult: null,

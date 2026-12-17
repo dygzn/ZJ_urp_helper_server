@@ -8,6 +8,7 @@ from services.user_service import SavedCredentialMismatch, get_device_id, get_us
 from services.urp_service import (
     AllLoginRoutesUnavailable, OFFLINE_LOGIN_MESSAGE, urp_login, check_login_status, start_daily_exam_update,
 )
+from services.admin_session_service import clear_admin_login, set_admin_login
 from services.activity_service import record_daily_activity
 from services.config_service import get_current_urp_url
 from services.credential_service import CredentialCipher, CredentialError
@@ -33,6 +34,8 @@ def check_bind():
             'username': user['username'],
             'temporary': user.get('temporary', False),
         }
+        if user['username'] == current_app.config.get('ADMIN_USERNAME'):
+            resp['show_admin_entry'] = True
         if user.get('temporary'):
             resp['expires_at'] = user['expires_at']
     else:
@@ -109,7 +112,9 @@ def login():
         result.update(temporary=True, expires_at=expires_at, message='已登录，本次输入的密码不会保存。登录失效后请重新输入。')
     if offline:
         result.update(offline=True, message=OFFLINE_LOGIN_MESSAGE)
-    return jsonify(result)
+    if username == current_app.config.get('ADMIN_USERNAME'):
+        result['show_admin_entry'] = True
+    return set_admin_login(jsonify(result), device_id, username, offline=offline)
 
 
 @auth_bp.route('/api/request_rebind', methods=['POST'])
@@ -122,14 +127,15 @@ def request_rebind():
 
     if current_user.get('temporary'):
         delete_temporary_session(device_id)
-        return jsonify({'success': True, 'message': '已退出本次登录，请重新登录'})
+        message = '已退出本次登录，请重新登录'
+    else:
+        unbind_user(device_id)
+        message = '当前设备已解绑，请重新绑定新账号'
 
-    unbind_user(device_id)
-
-    return jsonify({
-        'success': True,
-        'message': '当前设备已解绑，请重新绑定新账号'
-    })
+    response = jsonify(success=True, message=message)
+    if current_user['username'] == current_app.config.get('ADMIN_USERNAME'):
+        clear_admin_login(response)
+    return response
 
 
 @auth_bp.route('/api/check_login_status', methods=['GET'])

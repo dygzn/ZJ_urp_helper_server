@@ -835,7 +835,7 @@ def _migrate_plural_user_accounts(conn):
             VALUES (?, ?, ?, ?, ?)''', values)
 
 
-def init_db(config_override=None):
+def init_db(config_override=None, *, admin_username=None):
     """初始化当前配置指向的数据库表结构。"""
     db_config = get_database_config(config_override)
     with get_db(config_override, ensure_database=True) as conn:
@@ -865,6 +865,14 @@ def init_db(config_override=None):
         _migrate_urp_credentials(conn, db_config['type'])
         _migrate_plural_user_accounts(conn)
         _migrate_legacy_wechat_bindings(conn)
+
+    if admin_username:
+        # 单独提交，升级准备失败也不会回滚其他用户的初始化。
+        from services.admin_session_service import prepare_admin_upgrade
+        with get_db(config_override) as conn:
+            conn.execute('CREATE TABLE IF NOT EXISTS admin_login_upgrades '
+                         '(fingerprint VARCHAR(64) PRIMARY KEY)' + suffix)
+            prepare_admin_upgrade(conn, admin_username)
 
 
 def _table_columns(conn, table, db_type):
