@@ -13,7 +13,7 @@ misc_bp = Blueprint('misc', __name__)
 @misc_bp.get('/api/site-stats')
 def public_site_stats():
     from services.site_stats import site_stats
-    return jsonify(success=True, data=site_stats()), 200, {'Cache-Control': 'public, max-age=30'}
+    return jsonify(success=True, data=site_stats()), 200, {'Cache-Control': 'no-store'}
 
 
 DEFAULT_SERVICE_STATUS = {

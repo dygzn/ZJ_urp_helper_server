@@ -42,7 +42,26 @@ class SiteStatsTest(unittest.TestCase):
         """)
         with patch.object(site_stats, 'get_db', return_value=nullcontext(db)):
             result = site_stats._summary(date(2026, 2, 3), 0)
-        self.assertEqual(result, dict(total_users=3, running_days=3, active_users=0, active_days=1))
+        self.assertEqual(result, dict(total_users=3, running_days=3))
+
+    def test_today_uses_live_admin_total_without_source_breakdown(self):
+        snapshots = [{'active_users': 42, 'sources': {'web': 40}}, {'active_users': 43}]
+        with patch.object(site_stats, 'historical_users', return_value=[]), \
+                patch.object(site_stats, 'get_db', return_value=nullcontext()), \
+                patch.object(activity_service.daily_activity, 'snapshot', side_effect=snapshots):
+            for count in (42, 43):
+                self.assertEqual(site_stats.site_stats(), dict(total_users=0, active_days=1, active_users=count))
+
+    def test_multiple_days_keep_unique_accounts(self):
+        today = activity_service.datetime.now(activity_service.BEIJING_TIME).date().toordinal()
+        self.tracker.record('a', today - 1)
+        self.tracker.record('a', today)
+        self.tracker.record('b', today)
+        with patch.object(site_stats, 'historical_users', return_value=[]), \
+                patch.object(site_stats, 'get_db', return_value=nullcontext()), \
+                patch.object(site_stats, 'get_today_activity') as daily:
+            self.assertEqual(site_stats.site_stats(), dict(total_users=0, active_days=2, active_users=2))
+            daily.assert_not_called()
 
     def test_independent_failures(self):
         with patch.object(activity_service.daily_activity, 'record', side_effect=OSError), \
