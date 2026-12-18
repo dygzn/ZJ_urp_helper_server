@@ -5,6 +5,7 @@ import logging
 import os
 from pathlib import Path
 import struct
+import sqlite3
 import tempfile
 import threading
 import time
@@ -13,6 +14,7 @@ from datetime import date, datetime, timedelta, timezone
 from flask import request
 
 from services.user_service import get_device_id
+from services.weekly_activity import weekly_activity
 
 
 BEIJING_TIME = timezone(timedelta(hours=8))
@@ -196,16 +198,24 @@ _logger = logging.getLogger(__name__)
 _last_error_at = None
 
 
-def _record_safely(tracker, username, source):
+def _warn_unavailable():
     global _last_error_at
+    now = time.monotonic()
+    if _last_error_at is None or now - _last_error_at >= 60:
+        _last_error_at = now
+        _logger.warning('活跃统计共享状态不可用，请检查运行目录权限')
+
+
+def _record_safely(tracker, username, source):
     try:
         tracker.record(username, source=source)
     except OSError:
-        # 统计不可用不能让用户登录/教务查询失败，也不循环刷写错误日志。
-        now = time.monotonic()
-        if _last_error_at is None or now - _last_error_at >= 60:
-            _last_error_at = now
-            _logger.warning('今日活跃统计共享状态不可用，请检查运行目录权限')
+        _warn_unavailable()
+    if tracker is daily_activity and username:
+        try:
+            weekly_activity.record(username, datetime.now(BEIJING_TIME).date().toordinal())
+        except (OSError, sqlite3.Error):
+            _warn_unavailable()
 
 
 def record_daily_activity(username):

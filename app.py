@@ -92,7 +92,7 @@ def ensure_temporary_session_cleanup():
         from services.urp_route_probe import start_route_probes
         start_route_probes()
 
-# 注册只使用内存的今日活跃计数
+# 注册今日活跃及近七日去重计数
 init_activity_tracking(app)
 
 # 注册所有 Blueprint

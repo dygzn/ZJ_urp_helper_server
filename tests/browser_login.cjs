@@ -36,6 +36,9 @@ print(env.get_template('index.html').render(ad={'enabled': False}, grades_requir
             const send = fields => route.fulfill({ json: { success: true, ...fields } });
             if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
             if (url.pathname.startsWith('/static/')) return route.fulfill({ path: path.join(root, url.pathname) });
+            if (url.pathname === '/api/site-stats') {
+                return send({data: {total_users: 12345, active_users: 1200, active_days: 7, running_days: 300}});
+            }
             if (url.pathname === '/api/check_bind') {
                 checks++;
                 await checking;
@@ -78,6 +81,8 @@ print(env.get_template('index.html').render(ad={'enabled': False}, grades_requir
         assert.equal(await login.isVisible(), false);
         release();
         await login.waitFor();
+        await login.locator('.login-stats').waitFor();
+        assert.deepEqual(await login.locator('.login-stats dd').allTextContents(), ['12,345', '1,200', '300']);
         assert.match(await login.innerText(), /限时免费/);
         assert.equal(await page.locator('#main-content').isVisible(), false);
         assert.equal(await nav.isVisible(), false);

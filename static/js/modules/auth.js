@@ -430,6 +430,33 @@ function leaveWorkspace(view) {
     state.isGuestMode = true;
 }
 
+async function loadLoginStats(page) {
+    const stats = page.querySelector('.login-stats');
+    if (!stats) return;
+    try {
+        const response = await fetch('/api/site-stats', { credentials: 'omit' });
+        if (!response.ok) return;
+        const { data, success } = await response.json();
+        if (!success || !data) return;
+        const days = data.active_days;
+        const validDays = Number.isInteger(days) && days >= 1 && days <= 7;
+        for (const item of stats.querySelectorAll('[data-stat]')) {
+            const key = item.dataset.stat;
+            const value = data[key];
+            item.hidden = !Number.isSafeInteger(value) || value < 0 || (key === 'active_users' && !validDays);
+            if (item.hidden) continue;
+            if (key === 'active_users') {
+                item.querySelector('dt').textContent = days === 1 ? '今日活跃' : `近 ${days} 日活跃`;
+            }
+            item.querySelector('dd').textContent = value.toLocaleString('zh-CN');
+        }
+        stats.hidden = !stats.querySelector('div:not([hidden])');
+    } catch {
+        // 汇总不可用时不打断登录，也不显示占位数字。
+        stats.hidden = true;
+    }
+}
+
 // The sign-in screen stays mounted underneath help dialogs. Only a confirmed
 // session reveals the workspace, including on the first device check.
 export function showLoginModal() {
@@ -439,6 +466,7 @@ export function showLoginModal() {
     leaveWorkspace('login');
     syncLoginFormState?.();
     page.classList.add('active');
+    loadLoginStats(page);
     page.scrollTop = 0;
     // Do not open the mobile keyboard over the feature summary on arrival.
     focusUiElement(document.getElementById('login-modal-title'));

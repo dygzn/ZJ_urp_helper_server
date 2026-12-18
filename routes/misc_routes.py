@@ -10,6 +10,12 @@ from services.user_service import get_device_id
 misc_bp = Blueprint('misc', __name__)
 
 
+@misc_bp.get('/api/site-stats')
+def public_site_stats():
+    from services.site_stats import site_stats
+    return jsonify(success=True, data=site_stats()), 200, {'Cache-Control': 'public, max-age=30'}
+
+
 DEFAULT_SERVICE_STATUS = {
     'status_text': '暂未设置状态',
     'accepting_orders': False,

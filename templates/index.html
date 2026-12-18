@@ -819,6 +819,11 @@
                     <strong>会员功能</strong><span>网上选课、实验提交、一键评教</span>
                 </li>
             </ul>
+            <dl class="login-stats" aria-label="网站使用情况" hidden>
+                <div data-stat="total_users" title="按历史绑定的教务账号去重" hidden><dt>累计绑定用户</dt><dd></dd></div>
+                <div data-stat="active_users" title="按北京时间统计，跨端按教务账号去重" hidden><dt>近 7 日活跃</dt><dd></dd></div>
+                <div data-stat="running_days" title="从最早的绑定记录起算，含当天" hidden><dt>运行天数</dt><dd></dd></div>
+            </dl>
             <h2 id="login-modal-title" tabindex="-1">登录教务账号</h2>
             <form id="login-form" method="post" onsubmit="handleLogin(event)">
                 <div class="login-field">
@@ -874,6 +879,7 @@
     {% call login_info('login-about-modal', '关于本站') %}
         <p>URP 教务助手是独立的第三方工具，登录后可免费查看课表和考试安排。</p>
         <p>{% if grades_require_member | default(true) %}成绩查询需要基础会员。{% else %}成绩查询目前限时免费开放。{% endif %}网上选课、实验提交和一键评教需要基础会员。{% if member_page_enabled | default(true) %}基础会员 3 元 / 180 天。{% endif %}</p>
+        <p>累计绑定用户按历史绑定的教务账号去重。活跃人数包含临时登录，同一账号在统计期内只计一次。运行天数从最早的绑定记录起算，含当天。</p>
     {% endcall %}
     {% call login_info('login-password-modal', '为什么需要密码？') %}
         <p>学校教务系统需要核对你的身份。本站服务器会使用你输入的学号和密码登录教务系统，获取你的教务数据。</p>
@@ -886,6 +892,7 @@
     {% call login_info('login-privacy-modal', '隐私说明') %}
         <p>临时登录最多可用 10 分钟。服务器临时保留设备标识、学号、登录状态和查询数据，到期后清理。提前失效时需重新登录。</p>
         <p>长期登录会将账号关联到当前浏览器，教务密码加密保存在服务器上。解绑仅解除当前设备关联，不会删除账号和已保存的密码。</p>
+        <p>为了统计近 7 日活跃人数，服务器保存账号的哈希摘要和最近活跃日期，定期清理超过统计期的记录。登录页只展示汇总数字。</p>
     {% endcall %}
     {% call login_info('login-contact-modal', '联系开发者') %}
         <p>登录后，打开「更多」中的「反馈建议」即可留言并查看回复。涉及个人信息时请选择「仅自己可见」。请勿发送教务密码。</p>
