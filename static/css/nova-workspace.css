@@ -1075,3 +1075,35 @@
     .member-overview .member-status-panel { width: 100%; }
 }
 }
+
+@layer components.workspace {
+.wechat-tip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px;
+    border-radius: 12px;
+    background: var(--ui-accent-soft);
+    color: var(--ui-ink);
+}
+.wechat-tip p { flex: 1 0 100%; margin: 0; font-size: 14px; line-height: 1.55; }
+.wechat-tip [data-install] { color: var(--ui-accent); }
+.wechat-tip button, .install-guide button { min-height: 44px; padding-inline: 14px; }
+.install-guide {
+    width: min(400px, calc(100% - 32px));
+    margin: auto;
+    padding: 16px;
+    border: 1px solid var(--ui-line);
+    border-radius: 12px;
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+}
+.install-guide::backdrop { background: rgb(0 0 0 / 40%); }
+.install-guide form { display: flex; align-items: center; justify-content: space-between; }
+.install-guide h2 { font-size: 18px; margin: 0; }
+.install-guide p:not(:empty) { margin: 12px 0; font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; user-select: text; }
+}
+
+@layer utilities {
+.wechat-tip[hidden], [data-install][hidden], .install-guide [hidden] { display: none; }
+}

@@ -1,3 +1,10 @@
+{% macro wechat_tip() -%}
+<aside class="wechat-tip" hidden>
+    <p>微信内部分功能可能无法使用。建议用其他浏览器打开，再添加到桌面。</p>
+    <button type="button" class="btn-secondary" data-install>添加到桌面</button>
+    <button type="button" class="btn-secondary" data-dismiss-tip aria-label="关闭微信访问提示，不再提醒">关闭</button>
+</aside>
+{%- endmacro %}
 {% macro brand_logo() -%}
 <svg class="urp-logo" viewBox="30 32 72 56" fill="currentColor" aria-hidden="true"><use href="{{ static_versioned('icons/urp.svg') }}#mark"/></svg>
 {%- endmacro %}
@@ -26,6 +33,9 @@
     <script src="{{ static_versioned('js/appearance.js') }}"></script>
     <script src="{{ static_versioned('js/liquid-glass.js') }}" defer></script>
     <script src="{{ static_versioned('js/mobile-nav.js') }}" defer></script>
+    <link rel="manifest" href="{{ static_versioned('app.webmanifest') }}">
+    <link rel="apple-touch-icon" href="{{ static_versioned('icons/urp-180.png') }}">
+    <script defer src="{{ static_versioned('js/install.js') }}"></script>
     <link rel="icon" type="image/svg+xml" href="{{ static_versioned('icons/urp.svg') }}">
     <title>URP教务助手</title>
     <link rel="stylesheet" href="{{ static_versioned('css/layers.css') }}">
@@ -192,6 +202,10 @@
   <path d="M16 12h1" />
   <path d="M21 12v.01" />
   <path d="M12 21v-1" /></svg><span>微信小程序</span><span class="more-row-detail">查看小程序码</span><span class="more-arrow" aria-hidden="true">›</span></button>
+                        <button type="button" class="more-row" data-install hidden>
+                            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+                            <span>添加到桌面</span><span class="more-row-detail">快速打开教务助手</span><span class="more-arrow" aria-hidden="true">›</span>
+                        </button>
                         <button id="more-appearance-trigger" class="more-row appearance-trigger" type="button" aria-haspopup="dialog" aria-controls="appearance-dialog"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z" />
   <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
   <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
@@ -234,6 +248,7 @@
                     <symbol id="home-icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" />
   <polyline points="12 6 12 12 16 14" /></symbol>
                 </defs></svg>
+                {{ wechat_tip() }}
                 <div class="home-heading"><h2 id="home-page-heading">课务概览</h2><time id="home-today-date"></time></div>
                 <div class="home-columns">
                     <div class="home-overview-stage">
@@ -297,6 +312,7 @@
                 {% if chat_enabled | default(false) %}
                 <a id="home-chat-entry" class="nav-item chat-home-entry" href="#page-chat" data-page="chat" hidden>{{ chat_icon() }}<span>公共聊天室</span><small>全校同学群聊</small><span aria-hidden="true">›</span></a>
                 {% endif %}
+                <button class="btn-secondary" type="button" data-install data-home-install hidden>将教务助手添加到桌面</button>
                 <aside id="miniapp-notice" class="miniapp-notice" aria-labelledby="miniapp-notice-title" hidden>
                     <div class="miniapp-notice-copy"><strong id="miniapp-notice-title">微信里也能打开教务助手</strong></div>
                     <button id="miniapp-notice-open" class="btn-secondary" type="button" onclick="openMiniAppDialog()" aria-haspopup="dialog" aria-controls="miniapp-dialog">查看小程序码</button>
@@ -774,12 +790,21 @@
   <circle cx="5" cy="12" r="1" /></svg><span class="mobile-more-unread-dot" aria-hidden="true"></span><span>更多</span></a>
     </nav>
 
+    <dialog class="install-guide" aria-labelledby="install-title">
+        <form method="dialog"><h2 id="install-title">添加到桌面</h2><button class="btn-secondary" autofocus>关闭</button></form>
+        <p data-open-browser hidden></p>
+        <p data-install-steps></p>
+        <button type="button" class="btn-secondary" data-copy-site hidden>复制网址</button>
+        <p role="status"></p>
+    </dialog>
+
     <section id="login-modal" class="login-page" aria-labelledby="login-modal-title">
         <div class="login-card">
             <header class="login-heading">
                 <div class="login-brand">{{ brand_logo() }}URP 教务助手</div>
                 <button class="login-link login-about" type="button" data-login-info="login-about-modal">关于本站<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
             </header>
+            {{ wechat_tip() }}
             <ul class="login-features" aria-label="功能介绍">
                 <li>
                     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7.5 2.5V7m9-4.5V7M3 10h18M8 15h2m4 0h2"/></svg>
