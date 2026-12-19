@@ -233,3 +233,92 @@ test('miniprogram grades page presents clean evaluation state and non-truncated 
     assert.equal(page.data.errorMessage, '');
     assert.equal(page.data.currentGrades[0].course, '概率论');
 });
+
+test('exam picker keeps all semesters and searches sessions directly across terms', async () => {
+    const { context, nodes } = createGradesHarness();
+    const semesters = Array.from({ length: 33 }, (_, i) => ({
+        value: String(1993 + i), text: `${1993 + i} 学年秋季`,
+    }));
+    const exams = [
+        { jxzxjh: '1993', ksbh: 'first', name: '补考' },
+        { jxzxjh: '2025', ksbh: 'second', name: '补考 <东校区>' },
+        { jxzxjh: '2025', ksbh: 'third', name: '期末考试' },
+    ];
+    context.fetch = async () => ({ json: async () => ({ success: true, semesters, exams }) });
+    const search = context.document.getElementById('exam-picker-search');
+    let update;
+    search.value = '';
+    search.addEventListener = (type, handler) => { if (type === 'input') update = handler; };
+    await context.gradesShowExamPicker();
+    const options = nodes.get('exam-picker-options');
+    const initial = options.innerHTML;
+    assert.equal((initial.match(/class="semester-option-btn exam-semester"/g) || []).length, 33);
+    assert.match(initial, /2025 学年秋季<\/span><small>2 场/);
+    assert.match(initial, /1994 学年秋季<\/span><small>0 场/);
+    search.value = '补考';
+    update();
+    assert.match(options.innerHTML, /data-exam-id="first"/);
+    assert.match(options.innerHTML, /data-exam-id="second"/);
+    assert.doesNotMatch(options.innerHTML, /third/);
+    search.value = '2025 补考';
+    update();
+    assert.match(options.innerHTML, /data-semester-id="2025" data-exam-id="second"/);
+    assert.match(options.innerHTML, /补考 &lt;东校区&gt;/);
+    assert.match(options.innerHTML, /onclick="examPickExam/);
+    assert.doesNotMatch(options.innerHTML, /first|third/);
+    search.value = '不存在';
+    update();
+    assert.equal(options.innerHTML, '');
+    assert.match(nodes.get('exam-picker-count').textContent, /没有匹配/);
+    search.value = '';
+    update();
+    assert.equal(options.innerHTML, initial);
+
+    let focused;
+    const button = semesterId => ({ dataset: { semesterId }, focus() { focused = this; } });
+    const back = button('1993');
+    const oldest = button('1993');
+    const body = nodes.get('exam-picker-body');
+    body.querySelector = () => back;
+    context.examPickSemester('1993', '1993 学年秋季');
+    assert.equal(focused, back);
+    assert.match(body.innerHTML, /data-exam-id="first"/);
+    assert.doesNotMatch(body.innerHTML, /second|third/);
+    context.document.querySelector = () => back;
+    context.document.querySelectorAll = () => [button('2025'), oldest];
+    context.examBackToSemesters();
+    assert.equal(focused, oldest);
+});
+
+test('exam results distinguish an empty session, unpublished scores and a published zero', async () => {
+    const { context, nodes } = createGradesHarness();
+    const grades = [];
+    context.fetch = async () => ({ json: async () => ({ success: true, grades }) });
+    const show = async () => {
+        await context.examPickExam('term', 'exam', '秋季期末');
+        return nodes.get('grades-content').innerHTML;
+    };
+    assert.match(await show(), /该场次没有课程记录.*换个场次/);
+    grades.push({ course: '程序设计', score: '', credit: '3' });
+    assert.match(await show(), /1 门课程均暂未发布成绩/);
+    grades.push({ course: '英语', score: 0, credit: '2' });
+    const result = await show();
+    assert.match(result, /已发布 1 门，待发布 1 门/);
+    assert.match(result, /score-low">0</);
+    assert.match(result, /data-term="term"/);
+});
+
+test('semester picker prioritizes recent terms and results hide overview metrics', async () => {
+    const { context, nodes } = createGradesHarness();
+    context.fetch = async () => ({ json: async () => ({
+        success: true, semesters: ['2024-2025学年秋', '2025-2026学年秋', '2025-2026学年春'],
+    }) });
+    await context.gradesShowSemesterPicker();
+    const html = nodes.get('semester-picker-list').innerHTML;
+    assert.ok(html.indexOf('2025-2026学年春') < html.indexOf('2025-2026学年秋'));
+    assert.ok(html.indexOf('2025-2026学年秋') < html.indexOf('2024-2025学年秋'));
+    context.renderGradesDashboard({ semester: '2025-2026学年春' }, {}, null);
+    assert.equal(nodes.get('grades-overview').hidden, false);
+    context.gradesShowResult('学分绩点');
+    assert.equal(nodes.get('grades-overview').hidden, true);
+});

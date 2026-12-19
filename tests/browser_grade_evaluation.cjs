@@ -67,7 +67,7 @@ const unlockedFixtures = {
             let evaluationCompleted = false;
             await context.route('**/*', async route => {
                 const pathname = new URL(route.request().url()).pathname;
-                if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
+                if (pathname === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html });
                 if (pathname.startsWith('/static/')) return route.fulfill({ path: root + pathname });
                 if (pathname === '/api/check_bind') {
                     return route.fulfill({ json: { success: true, bound: true, username: '2415108118' } });

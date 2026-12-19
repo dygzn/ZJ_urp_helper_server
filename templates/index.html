@@ -46,6 +46,8 @@
     <link rel="stylesheet" href="{{ static_versioned('css/ui-components.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/nova-workspace.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/home-tools.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/grades.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/grade-picker.css') }}">
     {% if chat_enabled | default(false) %}
     <link rel="stylesheet" href="{{ static_versioned('css/chat.css') }}">
     {% endif %}
@@ -448,31 +450,35 @@
                     <div class="grades-dashboard-main">
                         <header class="grades-dashboard-header">
                             <h2 id="grades-page-title">成绩查询</h2>
-                            <p class="page-section-desc">本学期成绩、补考记录与学分绩点。</p>
+                            <button type="button" class="btn-secondary grade-exam-quick" data-grade-query="exam" onclick="gradesShowExamPicker()">按考试场次查询</button>
                         </header>
                         <div class="grades-query-toolbar" role="group" aria-label="成绩查询方式">
-                            <button id="grades-one-click" data-grade-query="summary" class="btn-primary" type="button" aria-pressed="true" onclick="gradesLoadLatestSummary()">一键查本学期成绩</button>
-                            <button id="grades-gpa-quick" data-grade-query="gpa" class="btn-secondary" type="button" aria-pressed="false" onclick="gradesLoadGpa()">学分绩点查询</button>
+                            <button id="grades-one-click" data-grade-query="summary" class="btn-secondary" type="button" aria-pressed="true" onclick="gradesLoadLatestSummary()">成绩概览</button>
+                            <button id="grades-term-quick" data-grade-query="semester" class="btn-secondary" type="button" aria-pressed="false" onclick="gradesShowSemesterPicker()">按学期</button>
+                            <button id="grades-gpa-quick" data-grade-query="gpa" class="btn-secondary" type="button" aria-pressed="false" onclick="gradesLoadGpa()">学分绩点</button>
                             <details id="grades-query-options" class="grades-more-queries">
-                                <summary id="grades-query-summary" aria-controls="grades-query-menu">其他查询 <span aria-hidden="true">⌄</span></summary>
-                                <div id="grades-query-menu" class="grades-query-menu" role="group" aria-label="全部其他成绩查询">
-                                    <button data-grade-query="current" type="button" onclick="gradesShowCurrentSemester()"><strong>本学期成绩</strong><span>教务系统里面的本学期成绩，可能暂未开放</span></button>
-                                    <button data-grade-query="semester" type="button" onclick="gradesShowSemesterPicker()"><strong>按学期查询</strong><span>选择本学期或过往学期查看成绩</span></button>
-                                    <button data-grade-query="failed" type="button" onclick="gradesLoadFailed()"><strong>不及格成绩</strong><span>全部学期的不及格记录及当前通过状态</span></button>
-                                    <button data-grade-query="gpa" type="button" onclick="gradesLoadGpa()"><strong>学分绩点</strong><span>总体绩点、学位绩点与各学期明细</span></button>
-                                    <button data-grade-query="exam" type="button" onclick="gradesShowExamPicker()"><strong>考试成绩</strong><span>按考试场次查询，含补考成绩</span></button>
+                                <summary id="grades-query-summary" aria-controls="grades-query-menu">更多 <span aria-hidden="true">⌄</span></summary>
+                                <div id="grades-query-menu" class="grades-query-menu" role="group" aria-label="其他成绩查询">
+                                    <button data-grade-query="exam" type="button" onclick="gradesShowExamPicker()"><strong>考试成绩</strong><span>按校区和场次查期末、补考及待发布成绩</span></button>
+                                    <button data-grade-query="failed" type="button" onclick="gradesLoadFailed()"><strong>不及格成绩</strong><span>区分仍未通过和后来已通过的课程</span></button>
+                                    <button data-grade-query="semester" type="button" onclick="gradesShowSemesterPicker()"><strong>按学期查询</strong><span>查看指定学期已及格的课程和学分</span></button>
+                                    <button data-grade-query="gpa" type="button" onclick="gradesLoadGpa()"><strong>学分绩点</strong><span>查看总体绩点和历年学期明细</span></button>
+                                    <button data-grade-query="current" type="button" onclick="gradesShowCurrentSemester()"><strong>教务本学期成绩</strong><span>学校单独开放的入口，未开放时仍可查看概览</span></button>
                                 </div>
                             </details>
                         </div>
-                        <section class="grades-kpi-strip" aria-label="最新成绩学期概览">
-                            <div class="grades-kpi"><span>查询学期 GPA</span><strong id="grades-kpi-gpa">-</strong><small id="grades-kpi-semester">最新成绩学期</small></div>
-                            <div class="grades-kpi"><span>总学分</span><strong id="grades-kpi-credits">-</strong><small>本期已查及格课程</small></div>
-                            <div class="grades-kpi grades-kpi-risk"><span>尚不及格门数</span><strong id="grades-kpi-failed">-</strong><small>全部学期</small></div>
+                        <section id="grades-overview" aria-labelledby="grades-kpi-semester" hidden>
+                            <h3 id="grades-kpi-semester">最新成绩学期</h3>
+                            <div class="grades-kpi-strip">
+                                <div class="grades-kpi"><span>学期 GPA</span><strong id="grades-kpi-gpa">-</strong><small id="grades-gpa-note">本学期</small></div>
+                                <div class="grades-kpi"><span>已获学分</span><strong id="grades-kpi-credits">-</strong><small>该学期及格课</small></div>
+                                <div class="grades-kpi grades-kpi-risk"><span>尚未通过</span><strong id="grades-kpi-failed">-</strong><small>全部学期</small></div>
+                            </div>
                         </section>
                         <div id="grades-result" class="grades-result grades-table-panel">
                             <div class="grades-result-header grades-table-header">
                                 <button id="grades-result-back" class="in-page-back grades-result-back" type="button" onclick="gradesBackToMenu()" hidden>← 返回成绩概览</button>
-                                <h3 id="grades-result-title">一键查本学期成绩</h3>
+                                <h3 id="grades-result-title">成绩概览</h3>
                                 <p id="grades-result-description" class="page-section-desc"></p>
                             </div>
                             <div id="grades-content" class="grades-content"></div>
@@ -940,7 +946,7 @@
         </div>
     </div>
 
-    <div id="semester-picker-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="semester-picker-title"><div class="modal-content"><button class="modal-close" type="button" onclick="closeSemesterPicker()" aria-label="关闭">关闭</button><h2 id="semester-picker-title">选择学期</h2><div id="semester-picker-list" class="semester-picker-list"></div></div></div>
+    <div id="semester-picker-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="semester-picker-title"><div class="modal-content"><button class="modal-close" type="button" onclick="closeSemesterPicker()" aria-label="关闭">关闭</button><h2 id="semester-picker-title">选择学期查看及格成绩</h2><div id="semester-picker-list" class="semester-picker-list"></div></div></div>
 
     <div id="exam-picker-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="exam-picker-title"><div class="modal-content"><button class="modal-close" type="button" onclick="closeExamPicker()" aria-label="关闭">关闭</button><h2 id="exam-picker-title">选择学期</h2><div id="exam-picker-body" class="exam-picker-body"></div></div></div>
 

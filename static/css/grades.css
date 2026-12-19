@@ -1,0 +1,157 @@
+@layer components.workspace {
+.grades-dashboard-main { min-width: 0; }
+.grades-table-header[hidden] { display: none; }
+.grades-dashboard-main .grades-result-back { justify-self: start; }
+.grades-dashboard-main .grades-table-header h3 { overflow-wrap: anywhere; }
+@media (min-width: 1000px) {
+    .grades-content:has(.grade-history) {
+        display: grid;
+        grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+        gap: 20px 28px;
+        align-items: start;
+    }
+    .grades-content:has(.grade-history) > .failed-section { grid-column: 1; grid-row: span 2; }
+    .grades-content:has(.grade-history) > .grade-eval-notice { grid-column: 1 / -1; }
+    .grades-content:has(.grade-history) > .grade-history { grid-column: 2; border: 0; margin: 0; padding: 0; }
+    .grades-content:has(.grade-history) > .makeup-summary { grid-column: 2; margin: 0; }
+}
+.grades-dashboard-main .grades-dashboard-header,
+.grade-exam-status, .grade-block-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0 0 12px;
+}
+.grades-dashboard-header h2 { margin: 0; }
+.grades-dashboard-header .grade-exam-quick { font-size: 14px; padding-inline: 12px; }
+.grades-dashboard-main .grades-query-toolbar {
+    display: grid;
+    grid-template-columns: repeat(4, max-content);
+    gap: 6px;
+    margin: 0 0 20px;
+}
+.grades-query-toolbar > .btn-secondary, .grades-more-queries > summary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    width: 100%;
+    padding: 8px 16px;
+    font-size: 14px;
+    font-weight: 550;
+    color: var(--ui-ink);
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-line);
+}
+.grades-query-toolbar > [aria-pressed=true],
+.grades-more-queries button[aria-pressed=true],
+.grades-more-queries[open] > summary,
+.grades-more-queries:has([data-grade-query="failed"][aria-pressed=true], [data-grade-query="current"][aria-pressed=true]) > summary,
+.grades-dashboard-header .grade-exam-quick[aria-pressed=true] {
+    background: var(--ui-accent-soft);
+    color: var(--ui-accent);
+    border-color: color-mix(in srgb, var(--ui-accent) 35%, var(--ui-line));
+}
+.grades-dashboard-main :where([id="grades-kpi-semester"]) {
+    font-size: 16px;
+    font-weight: 600;
+    margin: 0 0 10px;
+}
+.grades-kpi-strip .grades-kpi { padding: 16px 20px; }
+.grades-kpi-strip .grades-kpi span { min-height: 0; font-size: 13px; }
+.grades-kpi-strip .grades-kpi small { margin-top: 4px; font-size: 12px; }
+.grades-content .grade-block-title, .grades-content .makeup-summary h3,
+.grades-content .gpa-title { font-size: 16px; color: var(--ui-ink); text-align: left; }
+.grade-block-title small { font-size: 13px; font-weight: 450; color: var(--ui-muted); }
+.grades-content .failed-section { margin: 0; }
+.grades-content .failed-section + .failed-section { margin-top: 16px; }
+.grades-content .failed-section-title { padding: 0; margin-bottom: 8px; background: none; font-size: 14px; }
+.grades-content .failed-past, .grades-content .grade-summary-empty { color: var(--ui-muted); }
+.grades-content .grade-history, .grades-content .makeup-summary {
+    border-top: 1px solid var(--ui-line);
+    margin: 20px 0 0;
+    padding-top: 18px;
+}
+.grades-content .grades-table { font-variant-numeric: tabular-nums; margin: 0; }
+.grades-content .grades-table :is(th,td) { padding: 12px; font-size: 14px; }
+.grades-content :is(.grades-failed-table, .makeup-results-table) :is(th,td) { padding-inline: 6px; }
+.grades-content .grades-table .score-medium { color: var(--ui-ink); }
+.grades-content .grades-table .score-high { color: var(--ui-success); }
+.grades-content .grades-table .score-low { color: var(--ui-danger); }
+.grades-content .grades-table:not(.gpa-detail-table) :is(td,th):first-child { text-align: left; }
+.grades-content .grades-course-table :is(td,th):last-child { text-align: right; }
+.grades-content :is(.gpa-info-card, .gpa-detail-card) {
+    padding: 0;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    margin: 20px 0 0;
+}
+.grades-content .gpa-items { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(145px,100%),1fr)); gap: 8px; }
+.grades-content .gpa-item { min-width: 0; padding: 16px 8px; background: var(--ui-surface-soft); }
+.grades-content .gpa-value { font-variant-numeric: tabular-nums; font-size: 24px; color: var(--ui-ink); }
+.grade-query-empty { padding: 16px; background: var(--ui-surface-soft); border-radius: var(--ui-radius-sm); }
+.grade-query-empty p { margin: 6px 0 14px; color: var(--ui-muted); line-height: 1.6; }
+.grade-exam-status { font-size: 14px; }
+.grade-exam-status button { flex-shrink: 0; }
+@media (max-width: 768px) {
+    .grades-dashboard-main .grades-query-toolbar { grid-template-columns: 1.2fr 1fr 1.2fr 1fr; gap: 4px; margin-bottom: 16px; }
+    .grades-query-toolbar > .btn-secondary, .grades-more-queries > summary { padding-inline: 2px; font-size: 14px; gap: 4px; }
+    .grades-query-toolbar .grades-more-queries { position: static; }
+    .grades-query-toolbar .grades-more-queries > .grades-query-menu {
+        position: absolute;
+        inset: calc(100% + 6px) 0 auto auto;
+        width: 100%;
+        margin: 0;
+        max-width: 100%;
+        max-height: min(50dvh, 370px);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+    .grades-dashboard-main .grades-table-panel { padding: 14px 12px; }
+    .grades-kpi-strip .grades-kpi { padding: 12px 4px; text-align: center; }
+    .grades-kpi-strip .grades-kpi strong { font-size: 23px; }
+    .grades-content .grades-table :is(th,td) { padding: 10px 6px; font-size: 14px; }
+    .grades-content .grades-table th { font-size: 13px; }
+    .grades-content .grades-course-table th:last-child { width: 74px; }
+    .grades-content .grades-course-table:has(th:nth-child(3)) th:nth-child(2) { width: 52px; }
+    .grades-content :is(.grades-failed-table, .makeup-results-table) tr {
+        display: grid;
+        grid-template-columns: minmax(0,1fr) 52px 74px;
+        align-items: center;
+        border-bottom: 1px solid var(--ui-line);
+    }
+    .grades-content :is(.grades-failed-table, .makeup-results-table) :is(th, td):nth-child(n) {
+        width: auto;
+        border: none;
+        text-align: right;
+    }
+    .grades-content :is(.grades-failed-table, .makeup-results-table) :is(th, td):first-child { text-align: left; }
+    .grades-content :is(.grades-failed-table, .makeup-results-table) th:last-child {
+        position: absolute;
+        clip-path: inset(50%);
+    }
+    .grades-content :is(.grades-failed-table, .makeup-results-table) td:last-child {
+        grid-column: 1 / -1;
+        text-align: left;
+        color: var(--ui-muted);
+        padding: 0 6px 10px;
+        font-size: 13px;
+    }
+    .grades-failed-table td:last-child::before { content: "考试时间 "; }
+    .makeup-results-table td:last-child::before { content: "考试场次 "; }
+    .grades-content .gpa-items { display: flex; flex-direction: column; gap: 0; }
+    .grades-content .gpa-item { flex-direction: row; justify-content: space-between; border-radius: 0; padding: 10px 12px; }
+    .grades-content .gpa-value { font-size: 19px; }
+    .grades-content .gpa-detail-table td { padding: 6px 10px; }
+    .grades-content .gpa-detail-table .gpa-cell-value { text-align: right; }
+}
+}
+
+@layer components.appearance {
+    :where(html[data-ui-template="glass"]) .grades-dashboard-main button[data-grade-query][aria-pressed=true] {
+        color: var(--ui-on-accent);
+        background: var(--ui-accent);
+    }
+}

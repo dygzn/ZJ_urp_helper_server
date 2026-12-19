@@ -1048,7 +1048,7 @@ def get_grades_by_semester(username, semester):
     url = get_current_urp_url()
     urp_query = URP_query(url, username)
     courses = urp_query.score_by_semester(semester)
-    return [{'course': c.get('课程名', ''), 'score': c.get('成绩', '')} for c in courses]
+    return _format_grade_courses(courses)
 
 
 def _format_grade_courses(courses, include_failed_fields=False):

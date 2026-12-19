@@ -1,0 +1,71 @@
+@layer components.workspace {
+    .exam-picker-body,
+    .exam-picker-options {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 8px;
+    }
+
+    .exam-picker-body .form-group,
+    .exam-picker-note {
+        margin: 0;
+    }
+
+    .exam-picker-body .in-page-back {
+        justify-self: start;
+    }
+
+    .exam-picker-body .semester-option-btn {
+        min-height: 44px;
+        padding: 10px 14px;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .exam-picker-body .exam-semester {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 12px;
+    }
+
+    .exam-picker-body small,
+    .exam-picker-note {
+        display: block;
+        font-size: 13px;
+        color: var(--text-secondary);
+    }
+
+    .exam-picker-body .semester-option-btn:hover {
+        border-color: var(--ui-accent);
+    }
+}
+
+@layer components.workspace {
+    :where(#exam-picker-modal, #semester-picker-modal) .modal-content {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+    :where(#exam-picker-modal, #semester-picker-modal) .modal-content h2 {
+        padding-right: 70px;
+        overflow-wrap: anywhere;
+    }
+    .exam-picker-body {
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        grid-auto-rows: max-content;
+    }
+    .exam-picker-body:has(.exam-picker-options) {
+        grid-template-rows: auto auto minmax(0, 1fr);
+        overflow: visible;
+    }
+    .exam-picker-options {
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        grid-auto-rows: max-content;
+        padding: 4px;
+    }
+    .exam-picker-body .form-group { margin: 4px; }
+}

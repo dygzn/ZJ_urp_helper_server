@@ -5,7 +5,7 @@ import * as auth from './modules/auth.js';
 import * as router from './modules/router.js';
 import * as schedule from './modules/schedule.js';
 import * as scheduleGestures from './modules/schedule-gestures.js';
-import * as grades from './modules/grades.js?v=2';
+import * as grades from './modules/grades.js?v=3';
 import * as home from './modules/home.js';
 import * as exams from './modules/exams.js';
 import * as calendar from './modules/calendar.js';
