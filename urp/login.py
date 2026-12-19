@@ -462,12 +462,39 @@ def _looks_like_vpn_error_page(resp):
     )
 
 
+_LOGIN_REDIRECT_RE = re.compile(
+    r'(?:(?:window|top|parent|self)\.)?location(?:\.href)?\s*=\s*["\'][^"\']*(?:loginAction\.do|logout\.do|index\.jsp|login\.jsp|/login)["\']'
+    r'|location\.replace\s*\(\s*["\'][^"\']*(?:loginAction\.do|logout\.do|index\.jsp|login\.jsp|/login)["\']'
+    r'|<meta[^>]+http-equiv\s*=\s*["\']?refresh["\']?[^>]+url\s*=\s*[^"\'>]*(?:loginAction\.do|logout\.do|index\.jsp|login\.jsp|/login)',
+    re.I,
+)
+_SESSION_EXPIRED_TEXT_RE = re.compile(
+    r'请您?重新登[录陆]|请您?登[录陆]后再使用|请先登[录陆]|登[录陆]后再使用'
+    r'|(?:登录|会话|session)已?(?:超时|过期|失效)|您尚未登录|未登录或(?:登录|会话)已?(?:超时|过期|失效)',
+    re.I,
+)
+
+
 def _looks_like_urp_login_page(resp):
     text = _response_text(resp)
-    return bool(
+    if (
         re.search(r'(?:name|id)\s*=\s*["\']loginForm["\']', text, re.I)
         and re.search(r'loginAction\.do', text, re.I)
-    )
+    ):
+        return True
+    if _looks_like_urp_home_page(resp):
+        return False
+    if (
+        re.search(r'<input[^>]+type\s*=\s*["\']?password["\']?', text, re.I)
+        and re.search(r'loginForm|loginAction\.do|name\s*=\s*["\'](?:zjh|v_yzm)["\']', text, re.I)
+    ):
+        return True
+    if 'displayTag' not in text:
+        if _LOGIN_REDIRECT_RE.search(text):
+            return True
+        if _SESSION_EXPIRED_TEXT_RE.search(text):
+            return True
+    return False
 
 
 def _looks_like_urp_home_page(resp):

@@ -199,10 +199,10 @@ def require_grade_login(level='basic'):
                 if not ok:
                     return jsonify(error)
 
-            return _run_with_urp_session(
-                user,
-                urp_url,
-                lambda: f(user=user, *args, **kwargs),
+            from services.grade_recovery import run_grade_query
+            return run_grade_query(
+                user, urp_url, lambda: f(user=user, *args, **kwargs),
+                check_login_status, _expired_login_response,
             )
 
         return decorated_function

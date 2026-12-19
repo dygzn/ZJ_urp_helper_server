@@ -322,3 +322,132 @@ test('semester picker prioritizes recent terms and results hide overview metrics
     context.gradesShowResult('学分绩点');
     assert.equal(nodes.get('grades-overview').hidden, true);
 });
+
+const savedGrade = time => ({ success: true, stale: true, cached_at: `2026-12-20T${time}:00+08:00` });
+
+test('grade dashboard identifies each historical source and retries only the selected section', async () => {
+    const { context, nodes } = createGradesHarness();
+    const calls = [];
+    const payloads = {
+        latest_summary: { ...savedGrade('02:35'), semester: '2026-2027-1', passed: [{ course: '离散数学', score: '65' }] },
+        gpa: { ...savedGrade('03:25'), gpa: { 学分绩点: '3.7' } },
+        latest_makeup: { ...savedGrade('04:15'), latest_session: { status: 'published' },
+            latest_published: { results: [{ course: '大学英语', score: '85' }] } },
+    };
+    context.fetch = async url => {
+        const key = url.split('/').pop();
+        calls.push(key);
+        return { json: async () => payloads[key] };
+    };
+    await context.gradesLoadDashboard();
+    const panel = nodes.get('grades-content');
+    assert.match(panel.innerHTML, /及格成绩和不及格记录.*历史数据.*2026-12-20 02:35/);
+    assert.match(panel.innerHTML, /学分绩点.*历史数据.*03:25/);
+    assert.match(panel.innerHTML, /补考成绩.*历史数据.*04:15/);
+    payloads.latest_summary = { success: false, message: '连接失败' };
+    await context.gradesRetrySection('summary');
+    assert.equal(calls.length, 4);
+    assert.equal(calls[3], 'latest_summary');
+    assert.match(panel.innerHTML, /连接失败/);
+    assert.match(panel.innerHTML, /大学英语/);
+    assert.match(panel.innerHTML, /总体绩点.*3\.7/);
+    assert.doesNotMatch(panel.innerHTML, /离散数学/);
+    assert.equal(nodes.get('grades-overview').hidden, true);
+    payloads.gpa = { success: true, gpa: { 学分绩点: '3.9' } };
+    await context.gradesRetrySection('gpa');
+    assert.match(panel.innerHTML, /3\.9/);
+    assert.doesNotMatch(panel.innerHTML, /03:25/);
+    vm.runInContext('state.academicCacheGeneration++', context);
+    await context.gradesRetrySection('summary');
+    assert.equal(calls.length, 5);
+});
+
+test('secondary views and pickers label saved responses and reject blocked history', async () => {
+    const { context, nodes } = createGradesHarness();
+    let data = savedGrade('05:38');
+    context.fetch = async () => ({ json: async () => data });
+    for (const query of [
+        () => context.gradesPickSemester('秋季'),
+        () => context.gradesLoadGpa(),
+        () => context.examPickExam('term', 'exam', '期末考试'),
+        () => context.gradesShowCurrentSemester(),
+        () => context.gradesLoadFailed(),
+    ]) {
+        await query();
+        assert.match(nodes.get('grades-content').innerHTML, /历史数据.*05:38/);
+    }
+    await context.gradesShowSemesterPicker();
+    assert.match(nodes.get('semester-picker-list').innerHTML, /学期列表.*05:38/);
+    await context.gradesShowExamPicker();
+    assert.match(nodes.get('exam-picker-body').innerHTML, /考试场次.*05:38/);
+    data = { ...savedGrade('05:38'), code: EVAL_ERROR.code, grades: [{ course: '受限课程' }] };
+    await context.gradesRetryEvaluationBlockedQuery('picker');
+    assertCleanNoticeCopy(nodes.get('exam-picker-body').innerHTML);
+    await context.gradesShowCurrentSemester();
+    assertCleanNoticeCopy(nodes.get('grades-content').innerHTML);
+    assert.doesNotMatch(nodes.get('grades-content').innerHTML, /受限课程|历史数据/);
+});
+
+test('makeup failure keeps section heading and GPA retry shows in-place loading while summary failed', async () => {
+    const { context, nodes } = createGradesHarness();
+    let resolveGpaRetry;
+    let gpaAttempt = 0;
+    context.fetch = async url => {
+        if (url.endsWith('/api/grades/latest_summary')) {
+            return { json: async () => ({ success: false, message: '主成绩暂不可用' }) };
+        }
+        if (url.endsWith('/api/grades/gpa')) {
+            gpaAttempt++;
+            if (gpaAttempt === 1) return { json: async () => ({ success: false, message: '绩点超时' }) };
+            return new Promise(resolve => {
+                resolveGpaRetry = () => resolve({ json: async () => ({ success: true, gpa: { 学分绩点: '3.95' } }) });
+            });
+        }
+        if (url.endsWith('/api/grades/latest_makeup')) {
+            return { json: async () => ({ success: false, message: '补考超时' }) };
+        }
+        throw new Error(`unexpected: ${url}`);
+    };
+    await context.gradesLoadDashboard();
+    const panel = nodes.get('grades-content');
+    assert.match(panel.innerHTML, /<section class="makeup-summary"><h3>补考成绩<\/h3>[\s\S]*补考超时[\s\S]*aria-label="重新查询补考成绩"/);
+    assert.match(panel.innerHTML, /aria-label="重新查询学分绩点"/);
+    assert.doesNotMatch(panel.innerHTML, /\u00b7/);
+
+    const retryPromise = context.gradesRetrySection('gpa');
+    assert.match(panel.innerHTML, /正在重新查询学分绩点/);
+    resolveGpaRetry();
+    await retryPromise;
+    assert.match(panel.innerHTML, /总体绩点.*3\.95/);
+    assert.match(panel.innerHTML, /主成绩暂不可用/);
+    assert.match(panel.innerHTML, /补考超时/);
+});
+
+test('retrying summary does not falsely display makeup loading when makeup already settled stale', async () => {
+    const { context, nodes } = createGradesHarness();
+    let resolveSummaryRetry;
+    let summaryAttempt = 0;
+    context.fetch = async url => {
+        if (url.endsWith('/api/grades/latest_summary')) {
+            summaryAttempt++;
+            if (summaryAttempt === 1) {
+                return { json: async () => ({ ...savedGrade('02:35'), semester: '2026-2027-1', passed: [{ course: '线代', score: '80' }] }) };
+            }
+            return new Promise(resolve => {
+                resolveSummaryRetry = () => resolve({ json: async () => ({ success: true, semester: '2026-2027-1', passed: [{ course: '线代', score: '82' }] }) });
+            });
+        }
+        if (url.endsWith('/api/grades/gpa')) return { json: async () => ({ success: true, gpa: { 学分绩点: '3.6' } }) };
+        if (url.endsWith('/api/grades/latest_makeup')) {
+            return { json: async () => ({ ...savedGrade('02:35'), latest_session: { status: 'published' }, latest_published: { results: [{ course: '英语', score: '78' }] } }) };
+        }
+        throw new Error(`unexpected: ${url}`);
+    };
+    await context.gradesLoadDashboard();
+    const retryPromise = context.gradesRetrySection('summary');
+    assert.doesNotMatch(nodes.get('grades-content').innerHTML, /正在查询补考场次与成绩/);
+    resolveSummaryRetry();
+    await retryPromise;
+    assert.match(nodes.get('grades-content').innerHTML, /线代.*82/);
+    assert.match(nodes.get('grades-content').innerHTML, /英语.*78/);
+});

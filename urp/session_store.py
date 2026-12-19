@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import tempfile
@@ -102,3 +103,14 @@ def delete_user_cookies(account, url):
 
 def user_cookie_exists(account, url):
     return user_cookie_path(account, url).is_file()
+
+
+def user_cookie_version(account, url):
+    """返回当前磁盘 Cookie 的脱敏版本标识，用于跨进程区分新旧会话。"""
+    path = user_cookie_path(account, url)
+    try:
+        stat = path.stat()
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+        return f'{stat.st_mtime_ns}:{digest}'
+    except OSError:
+        return ''

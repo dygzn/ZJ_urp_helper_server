@@ -8,7 +8,7 @@ import requests
 from flask import Blueprint, request, jsonify
 from auth import require_login, require_binding, require_member, require_grade_login, require_member_login
 from urp.login import URPSessionExpiredError, VPNUnavailableError
-from urp.query import GradeEvaluationRequiredError
+from urp.query import GradeEvaluationRequiredError, GradePageError
 from database import get_db
 from services.config_service import get_config
 from services.urp_service import (
@@ -127,6 +127,8 @@ def api_update_exams(user):
 
 
 def _grade_query_error(error):
+    if isinstance(error, (GradePageError, requests.RequestException, VPNUnavailableError)):
+        raise error
     if isinstance(error, GradeEvaluationRequiredError):
         return jsonify(success=False, code=error.code, message=str(error))
     return jsonify(success=False, message=str(error))

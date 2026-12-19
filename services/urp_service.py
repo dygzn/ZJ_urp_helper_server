@@ -7,8 +7,10 @@ import logging
 import os
 import re
 import sqlite3
+import tempfile
 import threading
 import time
+import requests
 from concurrent.futures import Future, wait
 from weakref import WeakValueDictionary
 from contextlib import contextmanager
@@ -22,10 +24,14 @@ from services.config_service import (
 )
 from services import urp_routing_store
 from services.temporary_session_service import current_temporary_session, get_temporary_session, user_data_file
-from urp.session_store import VPN_COOKIE_PREFIX, delete_user_cookies, save_user_cookies, user_cookie_exists
+from urp.session_store import (
+    VPN_COOKIE_PREFIX, delete_user_cookies, save_user_cookies,
+    user_cookie_exists, user_cookie_path, user_cookie_version,
+)
 from urp.login import (
-    URPSessionExpiredError, UpstreamUnavailableMessage, _LOGIN_FAILURE_MESSAGES,
-    _is_vpn_url, _limit_login_deadline, _with_login_budget,
+    URPSessionExpiredError, UpstreamUnavailableMessage, VPNUnavailableError,
+    _LOGIN_FAILURE_MESSAGES, _is_vpn_url, _limit_login_deadline,
+    _request_timeout, _with_login_budget,
 )
 
 OFFLINE_LOGIN_MESSAGE = '已登录教务助手。教务系统暂不可用，实时查询和更新请稍后重试。'
@@ -47,7 +53,7 @@ _login_failures = {}
 LOGIN_SHORT_TTL = 30
 LOGIN_FAILURE_TTL = 5
 LOGIN_CACHE_LIMIT = 4096
-LOGIN_CACHE_TTL = 900
+LOGIN_CACHE_TTL = 120
 _auto_update_state_lock = threading.Lock()
 _auto_update_running = set()
 _auto_update_next = {}
@@ -100,12 +106,16 @@ def invalidate_login_cache(username, url=None):
             for key in list(cache):
                 if key[0] == username and (fingerprint is None or key[1] == fingerprint):
                     cache.pop(key, None)
+    if url is not None:
+        flag_grade_session(username, url)
 
 
 def mark_login_verified(username, url=None):
     target_url = normalize_urp_url(url or get_current_urp_url())
     key = _status_key(username, target_url)
-    _remember_login(key, time.time())
+    now = time.time()
+    _remember_login(key, now)
+    _record_session_verified(username, target_url, now)
     with _login_locks_guard:
         _login_failures.pop(key, None)
 
@@ -124,11 +134,164 @@ def _remember_login(key, value, failure=False):
         cache[key] = value
 
 
+def _session_state_path(username, url):
+    return user_cookie_path(username, url).with_suffix('.state.json')
+
+
+def _read_session_state(username, url):
+    try:
+        payload = json.loads(_session_state_path(username, url).read_text(encoding='utf-8'))
+        return payload if isinstance(payload, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _write_session_state(username, url, payload):
+    path = _session_state_path(username, url)
+    if not path.parent.is_dir():
+        return
+    descriptor = None
+    temporary = None
+    try:
+        descriptor, temporary = tempfile.mkstemp(
+            prefix='.state-',
+            suffix='.tmp',
+            dir=str(path.parent),
+            text=True,
+        )
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            descriptor = None
+            json.dump(payload, stream, ensure_ascii=False)
+            stream.flush()
+        os.replace(temporary, path)
+        temporary = None
+    except OSError:
+        logging.getLogger(__name__).warning('无法写入教务会话共享状态')
+    finally:
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        if temporary is not None:
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+
+
+def _record_session_verified(username, url, verified_at=None):
+    version = user_cookie_version(username, url)
+    if not version:
+        return
+    timestamp = time.time() if verified_at is None else verified_at
+    _write_session_state(username, url, {
+        'cookie_version': version,
+        'verified_at': timestamp,
+        'invalidated_version': '',
+        'invalidated_at': 0,
+    })
+
+
+def flag_grade_session(username, url, *, failed_version=None):
+    """拒绝跨进程复用异常页面对应的会话缓存，绝不误伤其他进程已写入的新 Cookie。"""
+    key = _status_key(username, url)
+    with _login_locks_guard:
+        _login_cache.pop(key, None)
+    current_version = user_cookie_version(username, url)
+    if not current_version:
+        return
+    # 若另一进程已完成重登并写入新版 Cookie，不能让迟到的旧异常把新版 Cookie 标废。
+    if failed_version and current_version != failed_version:
+        return
+    now = time.time()
+    state = _read_session_state(username, url)
+    if state.get('invalidated_version') == current_version and state.get('invalidated_at', 0) >= now - 1:
+        return
+    _write_session_state(username, url, {
+        'cookie_version': state.get('cookie_version', ''),
+        'verified_at': state.get('verified_at', 0),
+        'invalidated_version': current_version,
+        'invalidated_at': now,
+    })
+
+
 def _has_fresh_login_cache(username, url, now):
-    timestamp = _login_cache.get(_status_key(username, url))
+    if not user_cookie_exists(username, url):
+        return False
     ttl = LOGIN_SHORT_TTL if current_temporary_session(username) or _is_vpn_url(url) else LOGIN_CACHE_TTL
-    return (timestamp is not None and 0 <= now - timestamp < ttl
-            and user_cookie_exists(username, url))
+    disk_version = user_cookie_version(username, url)
+    state = _read_session_state(username, url) if disk_version else {}
+    if disk_version and state:
+        if state.get('invalidated_version') == disk_version:
+            return False
+        shared_ts = state.get('verified_at')
+        if (
+            state.get('cookie_version') == disk_version
+            and isinstance(shared_ts, (int, float))
+            and 0 <= now - shared_ts < ttl
+            and shared_ts >= state.get('invalidated_at', 0)
+        ):
+            _remember_login(_status_key(username, url), shared_ts)
+            return True
+    timestamp = _login_cache.get(_status_key(username, url))
+    if timestamp is None or not 0 <= now - timestamp < ttl:
+        return False
+    if state and state.get('invalidated_at', 0) >= timestamp:
+        return False
+    return True
+
+
+@contextmanager
+def _hold_session_lock(username, url, key):
+    """同账号的慢速探测和自动重登串行，锁内重新读取线路与磁盘 Cookie。"""
+    with _hold_login_lock(key) as acquired:
+        if not acquired or os.name != 'posix' or current_temporary_session(username):
+            yield acquired
+            return
+        import fcntl
+        # 只为持久账号加跨进程目录锁，避免在临时登录清理后重建目录。
+        directory = user_cookie_path(username, url).parent.parent
+        try:
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        except FileNotFoundError:
+            try:
+                if (
+                    username
+                    and not username.startswith('.')
+                    and not any(c in username for c in '/\\:\0')
+                    and directory.parent.is_dir()
+                ):
+                    directory.mkdir(mode=0o700, exist_ok=True)
+                    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+                else:
+                    yield True
+                    return
+            except OSError:
+                yield True
+                return
+        except OSError:
+            yield False
+            return
+        try:
+            try:
+                wait_budget = _request_timeout(8)
+            except requests.Timeout:
+                yield False
+                return
+            until = time.monotonic() + wait_budget
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= until:
+                        yield False
+                        return
+                    time.sleep(0.05)
+            yield True
+        finally:
+            os.close(fd)
 
 
 def _login_failure(key, message, retryable=False, probe_uncertain=False):
@@ -308,11 +471,12 @@ def urp_login(username, password, persist_cookies=True, url=None):
         success, message, cookies = result
         if success:
             try:
+                invalidate_login_cache(username, target_url)
                 if persist_cookies:
                     save_user_cookies(username, target_url, cookies)
                     _remember_login_route(username, lease)
+                    _record_session_verified(username, target_url)
                 set_request_urp_url(target_url)
-                invalidate_login_cache(username, target_url)
             except Exception:
                 logging.getLogger(__name__).warning('无法保存教务登录会话')
                 return False, '登录服务暂时出现异常，请稍后重试或联系管理员。', None
@@ -338,7 +502,7 @@ def urp_login(username, password, persist_cookies=True, url=None):
 
 
 @_with_login_budget
-def check_login_status(username, password, cookies=None, url=None):
+def check_login_status(username, password, cookies=None, url=None, *, failed_route=None, expired_cookie_version=None):
     """
     检查登录状态，如果未登录则重新登录
     返回: (is_logged_in: bool, cookies: dict)
@@ -356,7 +520,7 @@ def check_login_status(username, password, cookies=None, url=None):
     if _has_fresh_login_cache(username, target_url, time.time()):
         return True, _LoginDetails(url=target_url)
 
-    with _hold_login_lock(key) as acquired:
+    with _hold_session_lock(username, target_url, key) as acquired:
         if not acquired:
             return False, {'retryable': True, 'message': '登录检查进行中，请稍后重试。'}
         if len(candidates) > 1:
@@ -370,13 +534,17 @@ def check_login_status(username, password, cookies=None, url=None):
         if failed and 0 <= now - failed[0] < LOGIN_FAILURE_TTL:
             return False, dict(failed[1])
 
+        current_version = user_cookie_version(username, target_url)
+        skip_probe = bool(expired_cookie_version and current_version and current_version == expired_cookie_version)
         urp = URP_login(target_url, username, password, stored_password=True)
-        if urp.is_logined():
-            _remember_login(key, time.time())
+        if not skip_probe and urp.is_logined():
+            verified_at = time.time()
+            _remember_login(key, verified_at)
+            _record_session_verified(username, target_url, verified_at)
             _login_failures.pop(key, None)
             return True, _LoginDetails(urp.x.cookies.get_dict(), url=target_url)
 
-        uncertain = getattr(urp, 'login_check_uncertain', False) is True
+        uncertain = False if skip_probe else (getattr(urp, 'login_check_uncertain', False) is True)
         if uncertain and (temporary or _is_vpn_url(target_url)):
             probe_uncertain = bool(temporary and getattr(urp, 'probe_uncertain', False))
             return _login_failure(
@@ -388,7 +556,10 @@ def check_login_status(username, password, cookies=None, url=None):
         if temporary:
             return False, {}
 
-        login_url, lease = _reserve_login_route(candidates, tracked, 'automatic')
+        alternatives = [line for line in candidates if line != failed_route]
+        login_url, lease = _reserve_login_route(alternatives or candidates, tracked, 'automatic')
+        if not login_url and failed_route and alternatives and failed_route in candidates:
+            login_url, lease = _reserve_login_route([failed_route], tracked, 'automatic')
         if not login_url:
             return _login_failure(key, _NO_LOGIN_ROUTE, retryable=True)
         invalidate_login_cache(username, target_url)
@@ -408,11 +579,18 @@ def check_login_status(username, password, cookies=None, url=None):
             return _login_failure(key, '登录服务暂时出现异常，请稍后重试或联系管理员。', retryable=True)
         _settle_login_route(lease, success, message)
         if not success:
-            return _login_failure(key, message, retryable=uncertain or isinstance(message, UpstreamUnavailableMessage))
+            rejected = message in (
+                _LOGIN_FAILURE_MESSAGES['credentials'],
+                _LOGIN_FAILURE_MESSAGES['locked'],
+            )
+            retryable = (not rejected) and (uncertain or isinstance(message, UpstreamUnavailableMessage))
+            return _login_failure(key, message, retryable=retryable)
 
         _remember_login_route(username, lease)
         set_request_urp_url(login_url)
-        _remember_login(_status_key(username, login_url), time.time())
+        verified_at = time.time()
+        _remember_login(_status_key(username, login_url), verified_at)
+        _record_session_verified(username, login_url, verified_at)
         return True, _LoginDetails(new_cookies or urp.x.cookies.get_dict(), relogged=True, url=login_url)
 
 
@@ -1240,7 +1418,7 @@ def _merge_makeup_results(rows, include_pending=False):
 def get_latest_makeup_grade_summary(username, max_periods=6):
     """返回最新补考场次状态与最近一次已发布的补考成绩。"""
     from urp import URP_query
-    from urp.query import GradeEvaluationRequiredError
+    from urp.query import GradeEvaluationRequiredError, GradePageError
 
     url = get_current_urp_url()
     urp_query = URP_query(url, username)
@@ -1265,6 +1443,8 @@ def get_latest_makeup_grade_summary(username, max_periods=6):
     checked_periods = 0
     errors = []
     queried_sessions = 0
+    succeeded_sessions = 0
+    first_recoverable_error = None
     truncated = False
     evaluation_error = None
     for period in periods[:max(1, int(max_periods or 1))]:
@@ -1285,14 +1465,31 @@ def get_latest_makeup_grade_summary(username, max_periods=6):
                     urp_query.score_resit(exam['jxzxjh'], exam['ksbh'], timeout=min(6, remaining)),
                     name,
                 ))
+                succeeded_sessions += 1
             except URPSessionExpiredError:
                 raise
             except GradeEvaluationRequiredError as error:
                 evaluation_error = error
                 group_errors.append({'session': name, 'code': error.code, 'message': str(error)})
                 break
+            except GradePageError as error:
+                if error.session_expired:
+                    raise
+                if first_recoverable_error is None:
+                    first_recoverable_error = error
+                group_errors.append({'session': name, 'message': '该场次查询失败，请稍后重试'})
+                if succeeded_sessions == 0 and len(group_errors) >= 2:
+                    raise first_recoverable_error
+            except (VPNUnavailableError, requests.RequestException) as error:
+                if first_recoverable_error is None:
+                    first_recoverable_error = error
+                group_errors.append({'session': name, 'message': '该场次查询失败，请稍后重试'})
+                if succeeded_sessions == 0 and len(group_errors) >= 2:
+                    raise first_recoverable_error
             except Exception:
                 group_errors.append({'session': name, 'message': '该场次查询失败，请稍后重试'})
+        if succeeded_sessions == 0 and first_recoverable_error is not None and evaluation_error is None:
+            raise first_recoverable_error
         errors.extend(group_errors)
         published = _merge_makeup_results(rows)
         if latest_session is None:

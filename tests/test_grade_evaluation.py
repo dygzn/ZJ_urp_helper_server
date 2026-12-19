@@ -8,7 +8,7 @@ from flask import Flask
 from routes.data_routes import data_bp
 from routes.wechat_routes import wechat_bp
 from services.urp_service import get_latest_makeup_grade_summary
-from urp.query import GradeEvaluationRequiredError, URP_query
+from urp.query import GradeEvaluationRequiredError, GradePageError, URP_query
 
 
 HAR_EVALUATION_HTML = (
@@ -33,6 +33,38 @@ class GradeEvaluationTests(unittest.TestCase):
         self.enterContext(patch('urp.query.load_user_cookies', return_value=({}, None)))
         self.query = URP_query('https://urp.example/', 'student')
         self.addCleanup(self.query.x.close)
+
+    def test_unrecognized_200_pages_are_not_successful_empty_results(self):
+        for html in ('', '<p>系统繁忙</p>', '<td class="errorTop">系统错误</td>',
+                     '<input type="password"><table class="displayTag"></table>'):
+            for method, args in (
+                ('get_semesters', ()), ('score_by_semester', ('term',)),
+                ('score_current_semester', ()), ('score_failed', ()), ('score_gpa', ()),
+                ('get_exam_sessions', ()), ('score_resit', ('term', 'exam')),
+            ):
+                with self.subTest(html=html, method=method):
+                    query = URP_query('https://urp.example/', 'student')
+                    with query.x, patch.object(query, '_request', return_value=response(html)):
+                        with self.assertRaises(GradePageError):
+                            getattr(query, method)(*args)
+
+    def test_explicit_empty_results_and_empty_controls_remain_valid(self):
+        with patch.object(self.query, '_request', return_value=response('<p>暂无记录</p>')):
+            self.assertEqual(self.query.get_semesters(), [])
+            self.assertEqual(self.query.score_by_semester('term'), [])
+            self.assertEqual(self.query.score_current_semester(), [])
+            self.assertEqual(self.query.score_failed(), {'current': [], 'past': []})
+            self.assertEqual(self.query.score_gpa()['学期绩点明细'], [])
+            self.assertEqual(self.query.score_resit('term', 'exam'), [])
+        with patch.object(self.query, '_request', return_value=response('<select name="jxzxjh"></select>')):
+            self.assertEqual(self.query.get_exam_sessions(), {'semesters': [], 'exams': []})
+
+    def test_zero_gpa_and_empty_gpa_details(self):
+        with patch.object(self.query, '_request', return_value=response('<input style="width:60px" value="0">')):
+            self.assertEqual(self.query.score_gpa()['学分绩点'], '0')
+        header = '<tr><th>学年学期</th><th>学分绩点</th><th>学位绩点</th><th>加权学分学位绩点</th></tr>'
+        with patch.object(self.query, '_request', return_value=response('<table class="displayTag">' + header + '</table>')):
+            self.assertEqual(self.query.score_gpa()['学期绩点明细'], [])
 
     def test_evaluation_notice_is_not_an_empty_grade_result(self):
         notice = '<td class="errorTop"><strong><font>没有完成评估,不能查看成绩信息!</font></strong><br></td>'

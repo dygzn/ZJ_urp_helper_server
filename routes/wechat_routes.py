@@ -15,6 +15,7 @@ from services.member_service import membership_status
 from services.ad_service import EVENT_COLUMNS, record_ad_event
 from services.config_service import get_current_urp_url
 from services.login_rate_limit_service import begin_login_attempt, login_limit_response
+from services.grade_recovery import run_wechat_grade_recovery
 from urp.login import LOGIN_CREDENTIALS_ERROR
 from urp.query import GradeEvaluationRequiredError
 
@@ -199,7 +200,13 @@ def historical_schedule(account):
 @require_wechat_account(login=True)
 def semesters(account):
     try:
-        result = urp.get_semesters(account['username'])
+        result, error_response = run_wechat_grade_recovery(
+            account,
+            lambda: urp.get_semesters(account['username']),
+            check_login=urp.check_login_status,
+        )
+        if error_response is not None:
+            return error_response
     except GradeEvaluationRequiredError as error:
         return jsonify(success=False, code=error.code, message=str(error)), 409
     except Exception:
@@ -212,31 +219,38 @@ def semesters(account):
 @require_wechat_account(login=True, grades=True)
 def grades(account, kind):
     username = account['username']
+    if kind == 'by_semester':
+        semester = request.args.get('semester', '').strip()
+        if not semester:
+            return jsonify(success=False, message='请选择学期'), 400
+        fetch = lambda: {'grades': urp.get_grades_by_semester(username, semester)}
+    elif kind == 'exam_scores':
+        term, exam = request.args.get('jxzxjh', ''), request.args.get('ksbh', '')
+        if not term or not exam:
+            return jsonify(success=False, message='请选择考试'), 400
+        fetch = lambda: {'grades': urp.get_exam_scores(username, term, exam)}
+    elif kind == 'current':
+        fetch = lambda: {'grades': urp.get_current_semester_grades(username)}
+    elif kind == 'latest_summary':
+        fetch = lambda: urp.get_latest_semester_grade_summary(username)
+    elif kind == 'semesters':
+        fetch = lambda: {'semesters': urp.get_semesters(username)}
+    elif kind == 'failed':
+        fetch = lambda: urp.get_failed_grades(username)
+    elif kind == 'gpa':
+        fetch = lambda: {'gpa': urp.get_gpa(username)}
+    elif kind == 'exam_sessions':
+        fetch = lambda: urp.get_exam_sessions(username)
+    else:
+        return jsonify(success=False, message='查询类型不存在'), 404
     try:
-        if kind == 'current':
-            result = {'grades': urp.get_current_semester_grades(username)}
-        elif kind == 'latest_summary':
-            result = urp.get_latest_semester_grade_summary(username)
-        elif kind == 'semesters':
-            result = {'semesters': urp.get_semesters(username)}
-        elif kind == 'by_semester':
-            semester = request.args.get('semester', '').strip()
-            if not semester:
-                return jsonify(success=False, message='请选择学期'), 400
-            result = {'grades': urp.get_grades_by_semester(username, semester)}
-        elif kind == 'failed':
-            result = urp.get_failed_grades(username)
-        elif kind == 'gpa':
-            result = {'gpa': urp.get_gpa(username)}
-        elif kind == 'exam_sessions':
-            result = urp.get_exam_sessions(username)
-        elif kind == 'exam_scores':
-            term, exam = request.args.get('jxzxjh', ''), request.args.get('ksbh', '')
-            if not term or not exam:
-                return jsonify(success=False, message='请选择考试'), 400
-            result = {'grades': urp.get_exam_scores(username, term, exam)}
-        else:
-            return jsonify(success=False, message='查询类型不存在'), 404
+        result, error_response = run_wechat_grade_recovery(
+            account,
+            fetch,
+            check_login=urp.check_login_status,
+        )
+        if error_response is not None:
+            return error_response
     except GradeEvaluationRequiredError as error:
         return jsonify(success=False, code=error.code, message=str(error)), 409
     except Exception:
