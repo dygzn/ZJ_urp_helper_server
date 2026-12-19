@@ -45,6 +45,7 @@
     <link rel="stylesheet" href="{{ static_versioned('css/taste-theme.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/ui-components.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/nova-workspace.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/home-tools.css') }}">
     {% if chat_enabled | default(false) %}
     <link rel="stylesheet" href="{{ static_versioned('css/chat.css') }}">
     {% endif %}
@@ -249,27 +250,30 @@
   <polyline points="12 6 12 12 16 14" /></symbol>
                 </defs></svg>
                 {{ wechat_tip() }}
-                <div class="home-heading"><h2 id="home-page-heading">课务概览</h2><time id="home-today-date"></time></div>
-                <div class="home-columns">
-                    <div class="home-overview-stage">
-                        <section class="urgent-card" aria-labelledby="home-next-title">
-                            <div class="urgent-header"><h2 id="home-next-title">接下来</h2><button class="refresh-btn" type="button" onclick="refreshUrgentEvent()" aria-label="刷新提醒"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+                <div class="home-heading urgent-header">
+                    <h2 id="home-page-heading">课务概览</h2>
+                    <time id="home-today-date"></time>
+                    <button class="refresh-btn" type="button" onclick="refreshUrgentEvent()" aria-label="刷新提醒"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
   <path d="M21 3v5h-5" />
   <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
   <path d="M8 16H3v5" /></svg><span>刷新提醒</span></button></div>
+                <p id="home-refresh-status" class="calendar-cache-notice" role="status" hidden></p>
+                <div class="home-columns">
+                    <div class="home-overview-stage">
+                        <section class="urgent-card" aria-labelledby="home-page-heading">
                             <div id="urgent-content" class="urgent-content"><div class="loading">正在读取课程和考试安排…</div></div>
                         </section>
                         <div class="home-followup" id="home-followup" hidden></div>
-                        <div class="home-source" id="home-source" hidden></div>
                         <section class="home-exams" id="home-exams" aria-labelledby="home-exams-title" hidden>
                             <div class="home-exams-heading"><h2 id="home-exams-title">两周内考试</h2><button class="home-agenda-link" type="button" onclick="openHomeShortcut('exams')">全部考试 <span aria-hidden="true">→</span></button></div>
                             <ol class="home-agenda-list" id="home-exams-list"></ol>
                         </section>
+                        <div class="home-source" id="home-source" hidden></div>
                     </div>
                     <div class="home-tools">
                         <section class="home-tool-group home-pro-group" aria-labelledby="home-pro-title">
                             <div class="home-group-head">
-                                <h2 id="home-pro-title">实用教务工具</h2><span id="tools-unlocked" hidden>已解锁</span>
+                                <h2 id="home-pro-title">实用教务工具</h2>
                                 {% if member_page_enabled | default(true) %}
                                 <button class="home-group-link" type="button" onclick="openHomeShortcut('member')">会员权益 <span aria-hidden="true">→</span></button>
                                 {% endif %}
@@ -278,29 +282,29 @@
                                 <button type="button" class="home-feature-card" onclick="openHomeShortcut('course-selection')">
                                     <span class="home-feature-top"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-course-selection"/></svg></span>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span>
                                     <strong>网上选课</strong>
-                                    <small>在线选课与退课，按余量快速筛选</small>
+                                    <small>选课、退课与余量查询</small>
                                 </button>
                                 <button type="button" class="home-feature-card" onclick="openHomeShortcut('lab')">
                                     <span class="home-feature-top"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-lab"/></svg></span>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span>
                                     <strong>实验提交</strong>
-                                    <small>图片或 PDF，确认后提交</small>
+                                    <small>上传图片或 PDF 报告</small>
                                 </button>
                                 <button type="button" class="home-feature-card" onclick="openHomeShortcut('grades')">
                                     <span class="home-feature-top"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-grades"/></svg></span>{% if member_page_enabled | default(true) and grades_require_member | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span>
                                     <strong>成绩与绩点</strong>
-                                    <small>一键查本学期成绩、补考与各科绩点</small>
+                                    <small>查看成绩、补考与绩点</small>
                                 </button>
                                 <button type="button" class="home-feature-card" onclick="openHomeShortcut('evaluation')">
                                     <span class="home-feature-top"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-evaluation"/></svg></span>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span>
                                     <strong>一键评教</strong>
-                                    <small>自动查询待评课程，一键完成教学评估</small>
+                                    <small>查询并完成待评课程</small>
                                 </button>
                             </div>
                         </section>
                         {% if member_page_enabled | default(true) %}
                         <section id="home-member-banner" class="home-member-banner" aria-labelledby="home-member-title">
                             <div class="home-member-copy">
-                                <strong id="home-member-title">基础会员 3 元 / 180 天</strong>
+                                <div class="home-member-heading"><strong id="home-member-title">基础会员 3 元 / 180 天</strong><span id="tools-unlocked" hidden>工具已解锁</span></div>
                                 <time id="home-member-expiry" hidden></time>
                                 <span id="home-member-desc">{{ member_summary }}</span>
                             </div>
@@ -314,7 +318,7 @@
                 {% endif %}
                 <button class="btn-secondary" type="button" data-install data-home-install hidden>将教务助手添加到桌面</button>
                 <aside id="miniapp-notice" class="miniapp-notice" aria-labelledby="miniapp-notice-title" hidden>
-                    <div class="miniapp-notice-copy"><strong id="miniapp-notice-title">微信里也能打开教务助手</strong></div>
+                    <div class="miniapp-notice-copy"><strong id="miniapp-notice-title">微信小程序</strong></div>
                     <button id="miniapp-notice-open" class="btn-secondary" type="button" onclick="openMiniAppDialog()" aria-haspopup="dialog" aria-controls="miniapp-dialog">查看小程序码</button>
                     <button id="miniapp-notice-dismiss" class="miniapp-notice-dismiss" type="button" onclick="dismissMiniAppNotice()" aria-label="关闭小程序提示，不再提醒">关闭</button>
                 </aside>

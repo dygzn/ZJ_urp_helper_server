@@ -198,3 +198,112 @@ test('exam across two Monday boundaries uses the exact date', () => {
     assert.match(content.innerHTML, /12月21日 周一 15:00-17:00/);
     assert.doesNotMatch(content.innerHTML, /下周一/);
 });
+
+test('a same-account refresh keeps the agenda, coalesces repeated clicks and reports failure in place', async () => {
+    const { context, content, today } = homeContext({ success: true, event: {
+        current_week: 5, next: { title: '大学英语', time: '2026-10-01 08:00', type: 'class' },
+    } });
+    const status = {};
+    const lookup = context.document.getElementById;
+    context.document.getElementById = id => id === 'home-refresh-status' ? status : lookup(id);
+    await context.loadUrgentEvent();
+    const previous = content.innerHTML;
+    let respond, requests = 0;
+    context.fetch = () => new Promise(resolve => { respond = resolve; requests++; });
+    const refresh = context.loadUrgentEvent();
+    await context.loadUrgentEvent();
+    assert.equal(requests, 1);
+    assert.equal(content.innerHTML, previous);
+    assert.match(today.textContent, /第 5 周/);
+    respond({ json: async () => ({ success: false, message: '网络不可用' }) });
+    await refresh;
+    assert.equal(content.innerHTML, previous);
+    assert.equal(status.hidden, false);
+    assert.match(status.textContent, /上次读取.*网络不可用/);
+});
+
+test('account changes discard the previous snapshot and its pending response', async () => {
+    const data = { success: true, event: { next: { title: '旧课程', time: '2026-10-01 08:00', type: 'class' } } };
+    const { context, content } = homeContext(data);
+    context.currentUsername = 'A';
+    await context.loadUrgentEvent();
+    assert.match(content.innerHTML, /旧课程/);
+    let respond;
+    context.fetch = () => new Promise(resolve => { respond = resolve; });
+    const pending = context.loadUrgentEvent();
+    context.currentUsername = 'B';
+    context.fetch = async () => ({ json: async () => ({ success: false, message: '读取失败' }) });
+    await context.loadUrgentEvent();
+    respond({ json: async () => data });
+    await pending;
+    assert.doesNotMatch(content.innerHTML, /旧课程/);
+    assert.match(content.innerHTML, /读取失败/);
+});
+
+test('a future-only agenda recalibrates on foreground after Beijing midnight', async () => {
+    const { context, today, content } = homeContext({ success: true, event: {
+        next: { title: '大学英语', time: '2026-10-01 08:00', type: 'class' },
+    } });
+    let resume;
+    context.document.addEventListener = (type, callback) => { if (type === 'visibilitychange') resume = callback; };
+    context.document.visibilityState = 'visible';
+    await context.mountHome();
+    assert.match(content.innerHTML, /明天/);
+    context.getCalendarChinaToday = () => '2026-10-01';
+    resume();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(today.dateTime, '2026-10-01');
+    assert.doesNotMatch(content.innerHTML, /明天/);
+    assert.match(content.innerHTML, /大学英语/);
+});
+
+test('a response arriving after Beijing midnight is replaced by a new reading', async () => {
+    const { context, content } = homeContext();
+    let calls = 0;
+    context.fetch = async () => {
+        const title = ++calls === 1 ? '昨天的课程' : '今天的课程';
+        context.getCalendarChinaToday = () => '2026-10-01';
+        return { json: async () => ({ success: true, event: { next: { title, time: '2026-10-01 10:00' } } }) };
+    };
+    await context.loadUrgentEvent();
+    assert.equal(calls, 2);
+    assert.match(content.innerHTML, /今天的课程/);
+    assert.doesNotMatch(content.innerHTML, /昨天的课程/);
+});
+
+test('failed automatic refresh after class ends cannot leave a live course on screen', async () => {
+    const { context, content } = homeContext({ success: true, event: {
+        current: { title: '高数', remaining: 0, time: '08:20-10:00' },
+    } });
+    await context.loadUrgentEvent();
+    context.fetch = async () => ({ json: async () => ({ success: false, message: '读取失败' }) });
+    vm.runInContext('syncHomeClock()', context);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.doesNotMatch(content.innerHTML, /正在上课/);
+    assert.match(content.innerHTML, /读取失败.*重试/s);
+});
+
+test('an empty agenda has one schedule action and labels stale data', () => {
+    const { context, content } = homeContext();
+    const source = {}, followup = {};
+    const lookup = context.document.getElementById;
+    context.document.getElementById = id => ({ 'home-source': source, 'home-followup': followup }[id] || lookup(id));
+    for (const stale of [false, true]) {
+        context.displayUrgentEvent({ schedule_cache_stale: stale });
+        const html = content.innerHTML + source.innerHTML;
+        assert.equal(html.split("openHomeShortcut('schedule')").length, 2);
+        assert.match(html, stale ? /去更新课表/ : /查看课表/);
+    }
+});
+
+test('course progress uses real duration and exam urgency follows Beijing days', () => {
+    const { context, content, examList } = homeContext();
+    context.displayUrgentEvent({
+        current: { title: '高数', remaining: 35, start_at: '2026-09-30T08:20:00+08:00', end_at: '2026-09-30T10:00:00+08:00' },
+        upcoming_exams: ['2026-09-30', '2026-10-01', '2026-10-02'].map(date => ({ title: '高数', time: date + ' 14:00-16:00' })),
+    });
+    assert.match(content.innerHTML, /max="100" value="65"/);
+    assert.equal(examList.innerHTML.match(/exam-today/g).length, 1);
+    assert.equal(examList.innerHTML.match(/exam-tomorrow/g).length, 1);
+    assert.match(examList.innerHTML, /10月1日 周四/);
+});
