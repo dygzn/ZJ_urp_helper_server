@@ -4,6 +4,7 @@ import re
 import time
 from collections import defaultdict
 from functools import wraps
+from html.parser import HTMLParser
 from datetime import date
 
 import requests
@@ -104,11 +105,36 @@ def _require_grade_content(soup, recognized, *, page_type='unrecognized_page'):
         raise GradePageError(page_type=page_type, body_bytes=getattr(soup, '_urp_body_bytes', None))
 
 
-def _check_grade_markup(soup, html):
+class _GradeTableClosures(HTMLParser):
+    """从原文跟踪表格嵌套，只认可实际闭合的成绩表。"""
+
+    def __init__(self):
+        super().__init__()
+        self.stack = []
+        self.closed = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'table':
+            self.stack.append('displayTag' in (dict(attrs).get('class') or '').split())
+
+    def handle_endtag(self, tag):
+        if tag == 'table' and self.stack and self.stack.pop():
+            self.closed += 1
+
+
+def _check_grade_markup(soup, html, *, failed_records=False):
     # BeautifulSoup 会自动补全被截断的标签，须检查原始响应中的必需结束标签。
     markup = re.sub(r'<!--.*?-->|<script\b[^>]*>.*?</script\s*>', '', html, flags=re.I | re.S)
     for tag in ('table', 'select', 'script'):
         if len(re.findall(fr'<{tag}\b', markup, re.I)) > len(re.findall(fr'</{tag}\s*>', markup, re.I)):
+            if tag == 'table' and failed_records:
+                # 学校的不及格记录页缺少外层布局表的结束标签。必须同时拿到
+                # 尚未通过和曾未通过两张完整数据表，随后仍逐表验证表头和课程行。
+                tables = _GradeTableClosures()
+                tables.feed(html)
+                tables.close()
+                if tables.closed >= 2 and not any(tables.stack):
+                    continue
             raise GradePageError(page_type='truncated_grade_page', body_bytes=soup._urp_body_bytes)
 
 
@@ -376,7 +402,7 @@ class URP_query:
         }, verify=False)
         html = _response_text(response)
         soup = _parse_grade_page(html, body_bytes=_response_body_bytes(response, html))
-        _check_grade_markup(soup, html)
+        _check_grade_markup(soup, html, failed_records=True)
 
         def parse_table(table):
             courses = []

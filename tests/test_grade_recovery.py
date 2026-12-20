@@ -558,6 +558,30 @@ os.close(fd)
         self.assertNotIn('stale', failed.get_json())
 
 
+    def test_failed_grade_layout_can_be_unbalanced_but_data_tables_must_close(self):
+        # 教务页面两层布局表未闭合，两个成绩表都完整，后一张有一条历史记录。
+        header = '<tr>' + ''.join(f'<th>{h}</th>' for h in (
+            '课程号', '课序号', '课程名', '英文课程名', '学分', '课程属性', '是否学位课', '成绩', '考试时间', '特殊原因'
+        )) + '</tr>'
+        row = '<tr><td>1</td><td>2</td><td>物理</td><td></td><td>3</td><td></td><td></td><td>55</td><td>20260101</td><td></td></tr>'
+        start = '<table class="displayTag striped">' + header
+        body = '<html><body><table><tr><td><table>' + start + '</table>' + start + row
+        self._seed_valid_login()
+        with patch('requests.sessions.Session.request', side_effect=[
+            make_response(SUMMARY_HTML), make_response(body + '</table></body></html>'),
+        ]) as transport:
+            result = self.client.get('/api/grades/latest_summary', headers=self.headers).get_json()
+        self.assertTrue(result['success'])
+        self.assertNotIn('stale', result)
+        self.assertEqual(len(result['passed']), 1)
+        self.assertEqual(result['failed']['current'], [])
+        self.assertEqual(result['failed']['past'][0]['course'], '物理')
+        self.assertEqual(transport.call_count, 2)
+        query = URP_query(DIRECT[0], self.user['username'])
+        with query.x, patch.object(query, '_request', return_value=make_response(body + '</body></html>')):
+            with self.assertRaises(GradePageError):
+                query.score_failed()
+
     def test_truncated_term_retries_without_replacing_known_grades_with_empty(self):
         self._seed_valid_login()
         path = '/api/grades/latest_summary'
