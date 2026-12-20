@@ -41,31 +41,42 @@ def legacy_cookie_path(account):
     return _account_directory(account) / 'cookie.json'
 
 
-def _read_cookie_file(path, origin=None):
+def _cookie_bytes(path):
+    # 文件由 os.replace 原子替换，版本和内容必须来自同一个打开的文件。
+    with path.open('rb') as stream:
+        content = stream.read()
+        modified = os.fstat(stream.fileno()).st_mtime_ns
+    digest = hashlib.sha256(content).hexdigest()[:16]
+    return content, f'{modified}:{digest}'
+
+
+def _read_cookie_file(path, origin=None, *, with_version=False):
     try:
-        payload = json.loads(path.read_text(encoding='utf-8'))
+        content, version = _cookie_bytes(path)
+        payload = json.loads(content.decode('utf-8'))
     except (OSError, ValueError, TypeError):
-        return {}
+        return ({}, '') if with_version else {}
     if origin is not None and (not isinstance(payload, dict) or payload.get('url_fingerprint') != origin):
-        return {}
+        return ({}, '') if with_version else {}
     if isinstance(payload, dict) and isinstance(payload.get('cookies'), dict):
         payload = payload['cookies']
-    return _filter_user_cookies(payload)
+    cookies = _filter_user_cookies(payload)
+    return (cookies, version) if with_version else cookies
 
 
-def load_user_cookies(account, url, allow_legacy=True, cookie_path=None):
+def load_user_cookies(account, url, allow_legacy=True, cookie_path=None, *, with_version=False):
+    """默认返回来源；发起教务查询时用 with_version 获取实际读取的线路 Cookie 版本。"""
     scoped = Path(cookie_path) if cookie_path is not None else user_cookie_path(account, url)
     if scoped.exists():
+        if with_version:
+            return _read_cookie_file(scoped, with_version=True)
         return _read_cookie_file(scoped), 'scoped'
-    if cookie_path is not None:
-        return {}, 'missing'
     legacy = legacy_cookie_path(account)
-    if allow_legacy and legacy.exists():
+    if cookie_path is None and allow_legacy and legacy.exists():
         from services.temporary_session_service import current_temporary_session
-        # 旧临时 Cookie 没有来源，不能猜测当前 URL 并向其发送；提示用户重新输入密码。
         origin = urp_url_fingerprint(url) if current_temporary_session(account) else None
-        return _read_cookie_file(legacy, origin=origin), 'legacy'
-    return {}, 'missing'
+        return _read_cookie_file(legacy, origin=origin), '' if with_version else 'legacy'
+    return {}, '' if with_version else 'missing'
 
 
 def save_user_cookies(account, url, cookies, cookie_path=None):
@@ -109,8 +120,6 @@ def user_cookie_version(account, url):
     """返回当前磁盘 Cookie 的脱敏版本标识，用于跨进程区分新旧会话。"""
     path = user_cookie_path(account, url)
     try:
-        stat = path.stat()
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
-        return f'{stat.st_mtime_ns}:{digest}'
+        return _cookie_bytes(path)[1]
     except OSError:
         return ''

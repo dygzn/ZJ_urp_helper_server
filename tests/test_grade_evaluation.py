@@ -66,6 +66,45 @@ class GradeEvaluationTests(unittest.TestCase):
         with patch.object(self.query, '_request', return_value=response('<table class="displayTag">' + header + '</table>')):
             self.assertEqual(self.query.score_gpa()['学期绩点明细'], [])
 
+    def test_incomplete_semester_cannot_use_a_later_empty_notice(self):
+        first = '<a name="第一学期"></a>'
+        for html in (first, first + '<a name="第二学期"></a>暂无记录',
+                     first + '<table class="displayTag" id="user"><tr><td>部分内容'):
+            with self.subTest(html=html), patch.object(self.query, '_fetch_score_html', return_value=html):
+                with self.assertRaises(GradePageError):
+                    self.query.get_semesters()
+
+    def test_unrelated_tables_and_truncated_grade_controls_are_rejected(self):
+        unrelated = '<table class="displayTag"><tr><td>其他栏目</td></tr></table>'
+        for method, args, html in (
+            ('score_failed', (), unrelated),
+            ('score_current_semester', (), unrelated),
+            ('score_resit', ('term', 'exam'), unrelated),
+            ('score_gpa', (), '<input style="width:60px" value="3"><table>'),
+            ('get_exam_sessions', (), '<select name="jxzxjh">'),
+            ('get_exam_sessions', (), '<select name="jxzxjh"><option value="x">学期</option></select>'),
+            ('score_current_semester', (), '<table><tr><th>课程名</th><th>学分</th><th>成绩</th></tr>'),
+        ):
+            with self.subTest(method=method, html=html), patch.object(self.query, '_request', return_value=response(html)):
+                with self.assertRaises(GradePageError):
+                    getattr(self.query, method)(*args)
+
+    def test_compact_table_with_scores_is_not_a_successful_empty_result(self):
+        header = '<table><tr><th>课程名</th><th>学分</th><th>成绩</th></tr>'
+        row = '<tr><td>物理</td><td>3</td><td>0</td></tr>'
+        with patch.object(self.query, '_request', return_value=response(header + row + '</table>')):
+            self.assertEqual(self.query.score_current_semester(), [{'课程名': '物理', '学分': '3', '成绩': '0'}])
+        with patch.object(self.query, '_request', return_value=response(header + '<tr><td>物理</td></tr></table>')):
+            with self.assertRaises(GradePageError):
+                self.query.score_current_semester()
+
+    def test_empty_table_with_course_headers_remains_valid(self):
+        html = '<table class="displayTag"><tr><th>课程名</th><th>学分</th><th>考试成绩</th></tr></table>'
+        with patch.object(self.query, '_request', return_value=response(html)):
+            self.assertEqual(self.query.score_failed(), {'current': [], 'past': []})
+            self.assertEqual(self.query.score_current_semester(), [])
+            self.assertEqual(self.query.score_resit('term', 'exam'), [])
+
     def test_evaluation_notice_is_not_an_empty_grade_result(self):
         notice = '<td class="errorTop"><strong><font>没有完成评估,不能查看成绩信息!</font></strong><br></td>'
         app = Flask(__name__)
@@ -157,7 +196,7 @@ class GradeEvaluationTests(unittest.TestCase):
                 self.query.score_current_semester()
 
     def test_empty_grades_and_evaluation_course_titles_are_not_blocked(self):
-        html = '<table class="displayTag"><tr><td>教学评估方法</td></tr></table>'
+        html = '<table class="displayTag"><caption>教学评估方法</caption><tr><th>课程名称</th><th>学分</th><th>成绩</th></tr></table>'
         with patch.object(self.query, '_request', return_value=response(html)):
             self.assertEqual(self.query.score_failed(), {'current': [], 'past': []})
 

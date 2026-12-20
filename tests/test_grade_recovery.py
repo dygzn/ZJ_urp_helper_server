@@ -292,6 +292,48 @@ class GradeRecoveryTests(unittest.TestCase):
             self.assertNotIn('grades', closed)
             transport.assert_called_once()
 
+    def test_healthy_login_probe_does_not_pin_a_failing_grade_route(self):
+        self._seed_valid_login(DIRECT[0], 'old-route')
+        calls = []
+
+        class Login:
+            def __init__(self, url, account, *args, **kwargs):
+                self.url, self.account = url, account
+                self.x = requests.Session()
+
+            def is_logined(self):
+                return self.url == DIRECT[0]
+
+            def login(self):
+                session_store.save_user_cookies(self.account, self.url, {'JSESSIONID': 'alternate'})
+                return True, 'ok', {'JSESSIONID': 'alternate'}
+
+        def transport(session, method, url, **kwargs):
+            calls.append(url)
+            if url.startswith(DIRECT[0]):
+                return make_response('busy', status=503, url=url)
+            self.assertEqual(session.cookies.get('JSESSIONID'), 'alternate')
+            return make_response(GPA_HTML, url=url)
+
+        with patch('urp.URP_login', Login), patch('requests.sessions.Session.request', autospec=True, side_effect=transport):
+            result = self.client.get('/api/grades/gpa', headers=self.headers).get_json()
+        self.assertTrue(result['success'])
+        self.assertNotIn('stale', result)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(calls[1].startswith(DIRECT[0]))
+        self.assertTrue(session_store.user_cookie_exists(self.user['username'], DIRECT[0]))
+
+    def test_late_login_page_from_old_query_does_not_invalidate_new_cookie(self):
+        self._seed_valid_login(cookie='old')
+        username, url = self.user['username'], DIRECT[0]
+        old = URP_query(url, username)
+        self._seed_valid_login(cookie='new')
+        login = make_response('<form name="loginForm" action="loginAction.do"></form>')
+        with old.x, self.assertRaises(URPSessionExpiredError):
+            old._check_login_response(login)
+        urp_service._login_cache.clear()
+        self.assertTrue(urp_service._has_fresh_login_cache(username, url, time.time()))
+
     def test_transport_failure_switches_to_another_direct_route_on_retry(self):
         self._seed_valid_login(DIRECT[0], 'cookie-9001')
         chosen_login_urls = []
@@ -514,6 +556,121 @@ os.close(fd)
         self.assertEqual(failed.status_code, 502)
         self.assertFalse(failed.get_json()['success'])
         self.assertNotIn('stale', failed.get_json())
+
+
+    def test_truncated_term_retries_without_replacing_known_grades_with_empty(self):
+        self._seed_valid_login()
+        path = '/api/grades/latest_summary'
+        truncated = make_response(f'<a name="{SEMESTER}"></a><table class="displayTag" id="user"><tr><td>1')
+        with patch('auth.check_login_status', return_value=(True, {})), patch(
+            'requests.sessions.Session.request',
+            side_effect=[make_response(SUMMARY_HTML), make_response(FAILED_EMPTY_HTML), truncated, truncated],
+        ) as transport:
+            live = self.client.get(path, headers=self.headers).get_json()
+            result = self.client.get(path, headers=self.headers).get_json()
+        self.assertEqual(transport.call_count, 4)
+        self.assertTrue(result['stale'])
+        self.assertEqual(result['passed'], live['passed'])
+        self.assertEqual(len(result['passed']), 1)
+
+    def test_makeup_denial_does_not_become_partial_or_stale(self):
+        self._seed_valid_login()
+        sessions = make_response(
+            '<select name="jxzxjh"><option value="2026-2027-1-1">秋</option></select>'
+            '<script>new Array("2026秋学期补考","ks1","2026-2027-1-1");'
+            'new Array("2026秋学期补考","ks2","2026-2027-1-1");</script>'
+        )
+        for denied in [make_response('<p>禁止访问</p>'), make_response('', status=403)]:
+            with patch('requests.sessions.Session.request', side_effect=[
+                sessions, make_response('<p>暂无成绩</p>'), denied,
+            ]) as transport, patch.object(grade_recovery, 'load_grade_snapshot') as snapshot:
+                result = self.client.get('/api/grades/latest_makeup', headers=self.headers).get_json()
+                self.assertEqual(result['code'], 'GRADE_ACCESS_DENIED')
+                self.assertEqual(transport.call_count, 3)
+                snapshot.assert_not_called()
+
+    def test_access_denial_is_final_for_both_clients_even_with_saved_grades(self):
+        self._seed_valid_login()
+        grade_cache.save_grade_snapshot(
+            self.user['username'], json.dumps(['gpa']),
+            {'success': True, 'gpa': {'学分绩点': '3.50'}},
+        )
+        for path, headers, expected in [
+            ('/api/grades/gpa', self.headers, 200),
+            ('/api/wechat/grades/gpa', {'Authorization': 'Bearer test'}, 403),
+        ]:
+            for html, status in [
+                ('<td class="errorTop">您无成绩查询权限</td>', 200),
+                ('<p>您没有查询成绩的权限</p>', 200),
+                ('<script>alert("您无成绩查询权限");history.back()</script>', 200),
+                ('<td class="errorTop">您没有成绩查询资格</td>', 200),
+                ('<p>禁止访问</p>' + GPA_HTML, 200),
+                ('<p>无权查看成绩</p><p>暂无成绩</p>', 200),
+                ('', 403),
+            ]:
+                with (
+                    self.subTest(path=path, html=html[:20], status=status),
+                    patch('requests.sessions.Session.request', return_value=make_response(html, status=status)) as transport,
+                    patch.object(grade_recovery, 'flag_grade_session') as flag,
+                    patch.object(grade_recovery, 'load_grade_snapshot') as snapshot,
+                ):
+                    response = self.client.get(path, headers=headers)
+                    data = response.get_json()
+                    self.assertEqual(response.status_code, expected)
+                    self.assertFalse(data['success'])
+                    self.assertEqual(data['code'], 'GRADE_ACCESS_DENIED')
+                    self.assertFalse(data['retryable'])
+                    self.assertNotIn('stale', data)
+                    self.assertNotIn('gpa', data)
+                    transport.assert_called_once()
+                    flag.assert_not_called()
+                    snapshot.assert_not_called()
+
+
+    def test_cookie_version_is_captured_by_the_actual_http_query(self):
+        self._seed_valid_login(cookie='sent')
+        username, url = self.user['username'], DIRECT[0]
+        query = URP_query(url, username)
+        self.addCleanup(query.x.close)
+        sent = session_store.user_cookie_version(username, url)
+        self._seed_valid_login(cookie='replacement')
+        for status, exception in [(401, requests.HTTPError), (200, GradePageError)]:
+            with patch('requests.sessions.Session.request', return_value=make_response('', status=status)):
+                with self.assertRaises(exception) as caught:
+                    query.score_gpa()
+            self.assertEqual(caught.exception.cookie_version, sent)
+            urp_service.flag_grade_session(username, url, failed_version=caught.exception.cookie_version)
+            self.assertTrue(urp_service._has_fresh_login_cache(username, url, time.time()))
+
+    def test_vpn_403_is_not_a_reconnect_or_snapshot_trigger(self):
+        self._seed_valid_login()
+        query = URP_query(DIRECT[0], self.user['username'])
+        self.addCleanup(query.x.close)
+        query._vpn_origin = ('https', 'test.invalid', 443)
+        response = make_response('<script>var errmsg="禁止访问"</script>', status=403)
+        with patch('urp.query._request_with_origin_guard', return_value=response), \
+             patch('urp.query.recover_vpn_session') as reconnect:
+            with self.assertRaises(requests.HTTPError):
+                query.score_gpa()
+            reconnect.assert_not_called()
+
+    def test_session_failure_marks_the_cookie_version_used_by_the_request(self):
+        self._seed_valid_login()
+        for path, headers in [
+            ('/api/grades/gpa', self.headers),
+            ('/api/wechat/grades/gpa', {'Authorization': 'Bearer test'}),
+        ]:
+            for version in ('', 'earlier-request-version'):
+                error = GradePageError()
+                error.cookie_version = version
+                with (
+                    self.subTest(path=path, version=version),
+                    patch.object(URP_query, 'score_gpa', side_effect=[error, {'学分绩点': '3.5'}]),
+                    patch.object(grade_recovery, 'flag_grade_session') as flag,
+                ):
+                    response = self.client.get(path, headers=headers)
+                    self.assertTrue(response.get_json()['success'])
+                    flag.assert_called_once_with(self.user['username'], DIRECT[0], failed_version=version)
 
 
 if __name__ == '__main__':

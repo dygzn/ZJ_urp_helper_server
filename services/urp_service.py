@@ -99,7 +99,9 @@ def _hold_login_lock(key):
             lock.release()
 
 
-def invalidate_login_cache(username, url=None):
+def invalidate_login_cache(username, url=None, *, failed_version=None):
+    if failed_version is not None and user_cookie_version(username, url) != failed_version:
+        return
     fingerprint = urp_url_fingerprint(url) if url is not None else None
     with _login_locks_guard:
         for cache in (_login_cache, _login_failures):
@@ -107,7 +109,7 @@ def invalidate_login_cache(username, url=None):
                 if key[0] == username and (fingerprint is None or key[1] == fingerprint):
                     cache.pop(key, None)
     if url is not None:
-        flag_grade_session(username, url)
+        flag_grade_session(username, url, failed_version=failed_version)
 
 
 def mark_login_verified(username, url=None):
@@ -196,14 +198,14 @@ def _record_session_verified(username, url, verified_at=None):
 def flag_grade_session(username, url, *, failed_version=None):
     """拒绝跨进程复用异常页面对应的会话缓存，绝不误伤其他进程已写入的新 Cookie。"""
     key = _status_key(username, url)
-    with _login_locks_guard:
-        _login_cache.pop(key, None)
     current_version = user_cookie_version(username, url)
     if not current_version:
         return
     # 若另一进程已完成重登并写入新版 Cookie，不能让迟到的旧异常把新版 Cookie 标废。
-    if failed_version and current_version != failed_version:
+    if failed_version is not None and current_version != failed_version:
         return
+    with _login_locks_guard:
+        _login_cache.pop(key, None)
     now = time.time()
     state = _read_session_state(username, url)
     if state.get('invalidated_version') == current_version and state.get('invalidated_at', 0) >= now - 1:
@@ -516,8 +518,12 @@ def check_login_status(username, password, cookies=None, url=None, *, failed_rou
     temporary = current_temporary_session(username)
     target_url = _session_urp_url(username, temporary, candidates, preferred)
     set_request_urp_url(target_url)
+    # 登录探测页可用不代表成绩接口可用。仅持久直连会话能换到其他受管线路。
+    alternatives = [line for line in candidates if line != failed_route]
+    switch = bool(failed_route == target_url and alternatives and not temporary
+                  and password and not _is_vpn_url(target_url))
     key = _status_key(username, target_url)
-    if _has_fresh_login_cache(username, target_url, time.time()):
+    if not switch and _has_fresh_login_cache(username, target_url, time.time()):
         return True, _LoginDetails(url=target_url)
 
     with _hold_session_lock(username, target_url, key) as acquired:
@@ -527,8 +533,9 @@ def check_login_status(username, password, cookies=None, url=None, *, failed_rou
             target_url = _session_urp_url(username, temporary, candidates, preferred)
             set_request_urp_url(target_url)
             key = _status_key(username, target_url)
+        switch = switch and target_url == failed_route
         now = time.time()
-        if _has_fresh_login_cache(username, target_url, now):
+        if not switch and _has_fresh_login_cache(username, target_url, now):
             return True, _LoginDetails(url=target_url)
         failed = _login_failures.get(key)
         if failed and 0 <= now - failed[0] < LOGIN_FAILURE_TTL:
@@ -536,8 +543,9 @@ def check_login_status(username, password, cookies=None, url=None, *, failed_rou
 
         current_version = user_cookie_version(username, target_url)
         skip_probe = bool(expired_cookie_version and current_version and current_version == expired_cookie_version)
-        urp = URP_login(target_url, username, password, stored_password=True)
-        if not skip_probe and urp.is_logined():
+        login_url, lease = _reserve_login_route(alternatives, tracked, 'automatic') if switch else (None, None)
+        urp = None if login_url else URP_login(target_url, username, password, stored_password=True)
+        if not login_url and not skip_probe and urp.is_logined():
             verified_at = time.time()
             _remember_login(key, verified_at)
             _record_session_verified(username, target_url, verified_at)
@@ -556,17 +564,14 @@ def check_login_status(username, password, cookies=None, url=None, *, failed_rou
         if temporary:
             return False, {}
 
-        alternatives = [line for line in candidates if line != failed_route]
-        login_url, lease = _reserve_login_route(alternatives or candidates, tracked, 'automatic')
-        if not login_url and failed_route and alternatives and failed_route in candidates:
-            login_url, lease = _reserve_login_route([failed_route], tracked, 'automatic')
         if not login_url:
-            return _login_failure(key, _NO_LOGIN_ROUTE, retryable=True)
-        invalidate_login_cache(username, target_url)
-        # 普通地址的探测端点可能单独不可用；仍尝试正常登录流程。
-        # 未确认失效时仅清理本次 Session，磁盘 Cookie 留到登录成功后原子替换。
-        if not uncertain:
-            delete_user_cookies(username, target_url)
+            login_url, lease = _reserve_login_route(candidates, tracked, 'automatic')
+            if not login_url:
+                return _login_failure(key, _NO_LOGIN_ROUTE, retryable=True)
+            invalidate_login_cache(username, target_url)
+            # 仅在明确失效时清理 Cookie。切换成绩线路不代表原登录失效。
+            if not uncertain:
+                delete_user_cookies(username, target_url)
         try:
             if login_url == target_url:
                 _clear_non_vpn_session_cookies(urp)
@@ -1418,7 +1423,7 @@ def _merge_makeup_results(rows, include_pending=False):
 def get_latest_makeup_grade_summary(username, max_periods=6):
     """返回最新补考场次状态与最近一次已发布的补考成绩。"""
     from urp import URP_query
-    from urp.query import GradeEvaluationRequiredError, GradePageError
+    from urp.query import GradeAccessDeniedError, GradeEvaluationRequiredError, GradePageError
 
     url = get_current_urp_url()
     urp_query = URP_query(url, username)
@@ -1466,7 +1471,7 @@ def get_latest_makeup_grade_summary(username, max_periods=6):
                     name,
                 ))
                 succeeded_sessions += 1
-            except URPSessionExpiredError:
+            except (URPSessionExpiredError, GradeAccessDeniedError):
                 raise
             except GradeEvaluationRequiredError as error:
                 evaluation_error = error
@@ -1481,6 +1486,8 @@ def get_latest_makeup_grade_summary(username, max_periods=6):
                 if succeeded_sessions == 0 and len(group_errors) >= 2:
                     raise first_recoverable_error
             except (VPNUnavailableError, requests.RequestException) as error:
+                if getattr(getattr(error, 'response', None), 'status_code', None) in (401, 403):
+                    raise
                 if first_recoverable_error is None:
                     first_recoverable_error = error
                 group_errors.append({'session': name, 'message': '该场次查询失败，请稍后重试'})

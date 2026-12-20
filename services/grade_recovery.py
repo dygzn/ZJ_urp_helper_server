@@ -11,7 +11,7 @@ from services.config_service import get_current_urp_url, normalize_urp_url, urp_
 from services.grade_cache import load_grade_snapshot, save_grade_snapshot
 from services.urp_service import check_login_status, flag_grade_session, mark_login_verified
 from urp.login import URPSessionExpiredError, VPNUnavailableError, _is_vpn_url, _limit_login_deadline
-from urp.query import GradePageError
+from urp.query import GradeAccessDeniedError, GradePageError
 from urp.session_store import user_cookie_version
 
 _log = logging.getLogger(__name__)
@@ -70,6 +70,11 @@ def _no_store(response):
     return response
 
 
+def _access_denied():
+    error = GradeAccessDeniedError()
+    return _no_store(jsonify(success=False, code=error.code, message=str(error), retryable=False))
+
+
 def _unavailable(username, key, *, fallback_message=None):
     previous = load_grade_snapshot(username, key)
     if previous:
@@ -117,8 +122,10 @@ def run_grade_query(user, url, action, check_login, expired):
             observed_version = user_cookie_version(username, url)
             try:
                 response = action()
-            except (GradePageError, VPNUnavailableError, requests.RequestException) as error:
+            except (GradeAccessDeniedError, GradePageError, VPNUnavailableError, requests.RequestException) as error:
                 status = getattr(getattr(error, 'response', None), 'status_code', None)
+                if isinstance(error, GradeAccessDeniedError) or status == 403:
+                    return _access_denied()
                 page_type = _classify_error(error, status)
                 body_bytes = _error_body_bytes(error)
                 session_expired = (
@@ -136,7 +143,8 @@ def run_grade_query(user, url, action, check_login, expired):
                 )
                 if not session_expired and not transport:
                     return _no_store(jsonify(success=False, message='教务系统未允许本次查询，请稍后重试。'))
-                flag_grade_session(username, url, failed_version=observed_version or None)
+                observed_version = getattr(error, 'cookie_version', observed_version)
+                flag_grade_session(username, url, failed_version=observed_version)
                 if session_expired:
                     verified = False
                     if user.get('temporary') or attempt:
@@ -195,8 +203,10 @@ def run_wechat_grade_recovery(account, action, *, check_login=None):
                         int((time.monotonic() - start) * 1000),
                     )
                 return result, None
-            except (GradePageError, VPNUnavailableError, requests.RequestException) as error:
+            except (GradeAccessDeniedError, GradePageError, VPNUnavailableError, requests.RequestException) as error:
                 status = getattr(getattr(error, 'response', None), 'status_code', None)
+                if isinstance(error, GradeAccessDeniedError) or status == 403:
+                    return None, (_access_denied(), 403)
                 page_type = _classify_error(error, status)
                 body_bytes = _error_body_bytes(error)
                 session_expired = (
@@ -214,7 +224,8 @@ def run_wechat_grade_recovery(account, action, *, check_login=None):
                 )
                 if not session_expired and not transport:
                     return None, (jsonify(success=False, message='教务查询失败，请稍后重试'), 502)
-                flag_grade_session(username, url, failed_version=observed_version or None)
+                observed_version = getattr(error, 'cookie_version', observed_version)
+                flag_grade_session(username, url, failed_version=observed_version)
                 if attempt or time.monotonic() >= deadline - 1:
                     if session_expired:
                         return None, (

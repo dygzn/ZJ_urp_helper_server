@@ -48,8 +48,9 @@ def _run_with_urp_session(user, urp_url, action):
         if probe_uncertain:
             mark_login_verified(username, urp_url)
         return result
-    except URPSessionExpiredError:
-        invalidate_login_cache(username, urp_url)
+    except URPSessionExpiredError as error:
+        if not hasattr(error, 'cookie_version'):
+            invalidate_login_cache(username, urp_url)
         if user.get('temporary'):
             return _expired_login_response(user)
         is_logged_in, login_details = check_login_status(
@@ -63,8 +64,9 @@ def _run_with_urp_session(user, urp_url, action):
         urp_url = getattr(login_details, 'url', None) or get_current_urp_url()
         try:
             return action()
-        except URPSessionExpiredError:
-            invalidate_login_cache(username, urp_url)
+        except URPSessionExpiredError as error:
+            if not hasattr(error, 'cookie_version'):
+                invalidate_login_cache(username, urp_url)
             return _expired_login_response(user)
 
 def require_admin(f):

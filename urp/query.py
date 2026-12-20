@@ -3,6 +3,7 @@ import os
 import re
 import time
 from collections import defaultdict
+from functools import wraps
 from datetime import date
 
 import requests
@@ -52,6 +53,20 @@ class GradePageError(RuntimeError):
         self.session_expired = session_expired
 
 
+class GradeAccessDeniedError(RuntimeError):
+    code = 'GRADE_ACCESS_DENIED'
+
+    def __init__(self):
+        super().__init__('教务系统拒绝访问，当前账号无权查询该成绩。')
+
+
+_GRADE_ACCESS_DENIED_RE = re.compile(
+    r'(?:没有|未获(?:得)?|无)(?:本次|该|相关)?(?:成绩|绩点)?(?:查询|查看|访问|操作)?(?:成绩|绩点)?的?(?:权限|资格)'
+    r'|(?:无权|不允许|禁止|拒绝)(?:访问|查询|查看)|访问被拒绝'
+    r'|accessdenied|403forbidden', re.I,
+)
+
+
 class GradeEvaluationRequiredError(RuntimeError):
     code = 'EVALUATION_REQUIRED'
 
@@ -89,13 +104,68 @@ def _require_grade_content(soup, recognized, *, page_type='unrecognized_page'):
         raise GradePageError(page_type=page_type, body_bytes=getattr(soup, '_urp_body_bytes', None))
 
 
-def _require_course_table(soup, courses, *, page_type='missing_course_table'):
+def _check_grade_markup(soup, html):
+    # BeautifulSoup 会自动补全被截断的标签，须检查原始响应中的必需结束标签。
+    markup = re.sub(r'<!--.*?-->|<script\b[^>]*>.*?</script\s*>', '', html, flags=re.I | re.S)
+    for tag in ('table', 'select', 'script'):
+        if len(re.findall(fr'<{tag}\b', markup, re.I)) > len(re.findall(fr'</{tag}\s*>', markup, re.I)):
+            raise GradePageError(page_type='truncated_grade_page', body_bytes=soup._urp_body_bytes)
+
+
+def _require_course_table(soup, courses, *, page_type, table=None):
     if courses:
         return
-    headers = soup.get_text(strip=True)
-    _require_grade_content(soup, soup.find('table', class_='displayTag') or (
-        soup.find('table') and '课程名' in headers and '学分' in headers and '成绩' in headers
-    ), page_type=page_type)
+    scope = table if table is not None else soup
+    for row in scope.find_all('tr'):
+        if table is not None and row.find_parent('table') is not table:
+            continue
+        headers = [cell.get_text(strip=True) for cell in row.find_all(['td', 'th'], recursive=False)]
+        course = next((i for i, h in enumerate(headers) if h in ('课程名', '课程名称')), None)
+        score = next((i for i, h in enumerate(headers) if h in ('成绩', '考试成绩', '总成绩')), None)
+        if course is None or score is None or '学分' not in headers:
+            continue
+        # 精简表格缺少旧版的固定列时，按表头取值。残缺的数据行不能当作空表。
+        parent = row.find_parent('table')
+        if parent is None:
+            continue
+        for item in row.find_all_next('tr'):
+            if item.find_parent('table') is not parent:
+                break
+            cells = [cell.get_text(strip=True) for cell in item.find_all('td', recursive=False)]
+            if not cells or not any(cells) or (len(cells) == 1 and _EMPTY_GRADE_RE.search(cells[0])):
+                continue
+            if len(cells) != len(headers) or not cells[course]:
+                raise GradePageError(page_type='incomplete_course_row', body_bytes=soup._urp_body_bytes)
+            value = {'课程名': cells[course], '学分': cells[headers.index('学分')], '成绩': cells[score]}
+            if '考试时间' in headers:
+                value['考试时间'] = cells[headers.index('考试时间')]
+            courses.append(value)
+        return
+    if not _EMPTY_GRADE_RE.search(scope.get_text(strip=True)):
+        raise GradePageError(page_type=page_type, body_bytes=soup._urp_body_bytes)
+
+
+def _semester_tables(soup):
+    """每个学期只接受下一个锚点之前的成绩表或明确空提示。"""
+    anchors = soup.find_all('a', attrs={'name': re.compile('学年|学期')})
+    _require_grade_content(soup, anchors, page_type='missing_semesters')
+    tables = {}
+    for anchor in anchors:
+        name = anchor['name'].strip()
+        empty = False
+        for elem in anchor.next_elements:
+            if elem.name == 'a' and elem.get('name'):
+                break
+            if elem.name == 'table' and elem.get('id') == 'user' and 'displayTag' in elem.get('class', []):
+                tables[name] = elem
+                break
+            if elem.name is None and elem.parent.name not in ('script', 'style') and _EMPTY_GRADE_RE.search(elem):
+                empty = True
+        if name not in tables:
+            if not empty:
+                raise GradePageError(page_type='missing_semester_table', body_bytes=soup._urp_body_bytes)
+            tables[name] = None
+    return tables
 
 
 def _parse_grade_page(html, *, current=False, body_bytes=None):
@@ -109,15 +179,20 @@ def _parse_grade_page(html, *, current=False, body_bytes=None):
     text = soup.get_text(strip=True)
     if ('评估' in html or '评教' in html) and _GRADE_EVALUATION_REQUIRED_RE.search(text):
         raise GradeEvaluationRequiredError()
+    # 部分教务错误页只用 alert 展示拒绝信息，正文为空。
+    alerts = [message for script in soup.find_all('script')
+              for message in re.findall(r'''alert\s*\(\s*["']([^"']+)["']''', script.string or '', re.I)]
+    if any(_GRADE_ACCESS_DENIED_RE.search(re.sub(r'\s+', '', value)) for value in [text, *alerts]):
+        raise GradeAccessDeniedError()
     if soup.find('input', attrs={'type': re.compile(r'^password$', re.I)}) or soup.find(
         'form', attrs={'name': re.compile(r'^loginForm$', re.I)}
     ):
         raise GradePageError(page_type='login_form', body_bytes=body_bytes, session_expired=True)
+    if _SESSION_EXPIRED_TEXT_RE.search(text):
+        raise GradePageError(page_type='session_expired_notice', body_bytes=body_bytes, session_expired=True)
     if not soup.find('table', class_='displayTag'):
         if _LOGIN_REDIRECT_RE.search(html):
             raise GradePageError(page_type='login_redirect', body_bytes=body_bytes, session_expired=True)
-        if _SESSION_EXPIRED_TEXT_RE.search(text):
-            raise GradePageError(page_type='session_expired_notice', body_bytes=body_bytes, session_expired=True)
         if _GENERIC_REDIRECT_RE.search(html) and len(text) < 200:
             raise GradePageError(page_type='redirect_page', body_bytes=body_bytes)
     error = soup.find('td', class_='errorTop')
@@ -130,16 +205,30 @@ def _parse_grade_page(html, *, current=False, body_bytes=None):
     return soup
 
 
+def _grade_read(method):
+    """错误绑定到实际发起请求的会话，避免用上层调用前观察到的旧版本。"""
+    @wraps(method)
+    def read(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except (GradePageError, requests.RequestException, VPNUnavailableError) as error:
+            if hasattr(self, '_cookie_version'):
+                error.cookie_version = self._cookie_version
+            raise
+    return read
+
+
 class URP_query:
     def __init__(self, url, account):
         self.url = normalize_urp_url(url)
         self._vpn_origin = _vpn_origin_for_url(self.url)
         self.account = account
         self.x = requests.session()
-        user_cookies, _ = load_user_cookies(
+        user_cookies, self._cookie_version = load_user_cookies(
             self.account,
             self.url,
             allow_legacy=bool(current_temporary_session(self.account)),
+            with_version=True,
         )
         self.x.cookies.update(user_cookies)
         if self._vpn_origin:
@@ -159,6 +248,11 @@ class URP_query:
         except (requests.Timeout, requests.ConnectionError) as error:
             self._report_upstream_failure(getattr(error.request, 'url', None) or url, started_at)
             raise
+        grade_request = urlsplit(url).path.rsplit('/', 1)[-1] in (
+            'gradeLnAllAction.do', 'bxqcjcxAction.do', 'cjSearchAction.do',
+        )
+        if grade_request and response.status_code == 403:
+            response.raise_for_status()
         if response.status_code in (502, 503, 504):
             self._report_upstream_failure(response.url or url, started_at)
         if not origin or not is_vpn_failure_response(response):
@@ -170,6 +264,8 @@ class URP_query:
         _apply_shared_vpn_cookies(self.x, fresh, origin)
         kwargs['timeout'] = _request_timeout(kwargs['timeout'])
         retry = _request_with_origin_guard(self.x.request, origin, url, method, **kwargs)
+        if grade_request and retry.status_code == 403:
+            retry.raise_for_status()
         if is_vpn_failure_response(retry):
             raise VPNUnavailableError(
                 'VPN \u901a\u9053\u6682\u4e0d\u53ef\u7528\uff0c'
@@ -189,8 +285,13 @@ class URP_query:
     def _check_login_response(self, response):
         if _looks_like_urp_login_page(response):
             from services.urp_service import invalidate_login_cache
-            invalidate_login_cache(self.account, self.url)
-            raise URPSessionExpiredError('教务会话已过期，请重试查询。', response=response)
+            error = URPSessionExpiredError('教务会话已过期，请重试查询。', response=response)
+            if hasattr(self, '_cookie_version'):
+                error.cookie_version = self._cookie_version
+                invalidate_login_cache(self.account, self.url, failed_version=self._cookie_version)
+            else:
+                invalidate_login_cache(self.account, self.url)
+            raise error
 
     # ==================== 成绩查询 ====================
 
@@ -207,14 +308,12 @@ class URP_query:
         if not hasattr(self, '_score_overview_soup'):
             html = self._fetch_score_html()
             soup = _parse_grade_page(html, body_bytes=getattr(self, '_score_html_bytes', None))
-            _require_grade_content(
-                soup,
-                soup.find('a', attrs={'name': re.compile('学年|学期')}),
-                page_type='missing_semesters',
-            )
+            _check_grade_markup(soup, html)
+            self._semester_tables = _semester_tables(soup)
             self._score_overview_soup = soup
         return self._score_overview_soup
 
+    @_grade_read
     def get_semesters(self):
         """获取所有学期列表（解析页面锚点）"""
         soup = self._score_overview()
@@ -226,23 +325,12 @@ class URP_query:
                 semesters.append(name)
         return semesters
 
+    @_grade_read
     def score_by_semester(self, semester):
         """查询指定学期的及格成绩"""
-        soup = self._score_overview()
-
-        anchor = soup.find('a', attrs={'name': semester})
-        if not anchor:
-            return []
-
-        score_table = None
-        # 按文档顺序包含表格本身；遇到下一命名锚点时停止，避免串读学期。
-        for elem in anchor.find_all_next(['a', 'table']):
-            if elem.name == 'a' and elem.get('name'):
-                break
-            if elem.name == 'table' and elem.get('id') == 'user' and 'displayTag' in elem.get('class', []):
-                score_table = elem
-                break
-        if not score_table:
+        self._score_overview()
+        score_table = self._semester_tables.get(semester)
+        if score_table is None:
             return []
 
         courses = []
@@ -256,8 +344,10 @@ class URP_query:
             if not course or course in {'课程名', '课程名称', '课序号'}:
                 continue
             courses.append({'课程名': course, '学分': tds[4].get_text(strip=True), '成绩': tds[7].get_text(strip=True)})
+        _require_course_table(self._score_overview_soup, courses, table=score_table, page_type='missing_semester_table')
         return courses
 
+    @_grade_read
     def score_current_semester(self):
         """查询本学期成绩"""
         response = self._request('GET', f'{self.url}bxqcjcxAction.do', params={
@@ -265,6 +355,7 @@ class URP_query:
         }, verify=False, timeout=10)
         html = _response_text(response)
         soup = _parse_grade_page(html, current=True, body_bytes=_response_body_bytes(response, html))
+        _check_grade_markup(soup, html)
         courses = []
         for row in soup.find_all('tr'):
             cols = row.find_all('td', recursive=False)
@@ -277,6 +368,7 @@ class URP_query:
         _require_course_table(soup, courses, page_type='missing_current_table')
         return courses
 
+    @_grade_read
     def score_failed(self):
         """查询不及格成绩，分为尚不及格和曾不及格"""
         response = self._request('GET', f'{self.url}gradeLnAllAction.do', params={
@@ -284,18 +376,22 @@ class URP_query:
         }, verify=False)
         html = _response_text(response)
         soup = _parse_grade_page(html, body_bytes=_response_body_bytes(response, html))
+        _check_grade_markup(soup, html)
 
         def parse_table(table):
             courses = []
             for row in table.find_all('tr'):
-                cols = row.find_all('td')
-                if len(cols) >= 9:
+                if row.find_parent('table') is not table:
+                    continue
+                cols = row.find_all('td', recursive=False)
+                if len(cols) >= 9 and cols[2].get_text(strip=True) not in {'', '课程名', '课程名称', '课序号'}:
                     courses.append({
                         '课程名': cols[2].get_text(strip=True),
                         '成绩':   cols[7].get_text(strip=True).replace('\xa0', '').strip(),
                         '学分':   cols[4].get_text(strip=True),
                         '考试时间': cols[8].get_text(strip=True),
                     })
+            _require_course_table(soup, courses, table=table, page_type='missing_failed_tables')
             return courses
 
         tables = soup.find_all('table', class_='displayTag')
@@ -328,14 +424,17 @@ class URP_query:
             return details
         return None
 
+    @_grade_read
     def score_gpa(self):
         """查询学分绩点、学位绩点和学期绩点明细"""
         response = self._request('GET', f'{self.url}gradeLnAllAction.do', params={'oper': 'queryXfjd'}, verify=False)
         html = _response_text(response)
         soup = _parse_grade_page(html, body_bytes=_response_body_bytes(response, html))
+        _check_grade_markup(soup, html)
         inputs = soup.find_all('input', style=re.compile(r'(?:^|;)\s*width\s*:\s*60px\s*(?:;|$)', re.I))
         details = self._parse_gpa_detail_tables(soup)
-        _require_grade_content(soup, inputs or details is not None, page_type='missing_gpa_fields')
+        has_value = any(field.get('value', '').strip() for field in inputs)
+        _require_grade_content(soup, has_value or details is not None, page_type='missing_gpa_fields')
         return {
             '学分绩点': inputs[0].get('value') if len(inputs) > 0 else None,
             '学位绩点': inputs[1].get('value') if len(inputs) > 1 else None,
@@ -343,6 +442,7 @@ class URP_query:
             '学期绩点明细': details or [],
         }
 
+    @_grade_read
     def get_exam_sessions(self, timeout=10):
         """获取考试成绩查询页面的所有学期及考试名称列表"""
         response = self._request('GET', f'{self.url}cjSearchAction.do', params={
@@ -351,6 +451,7 @@ class URP_query:
         response.raise_for_status()
         html = _response_text(response)
         soup = _parse_grade_page(html, body_bytes=_response_body_bytes(response, html))
+        _check_grade_markup(soup, html)
         semesters = []
         select = soup.find('select', {'name': 'jxzxjh'})
         _require_grade_content(soup, select, page_type='missing_exam_select')
@@ -362,11 +463,14 @@ class URP_query:
                     semesters.append({'value': val, 'text': text})
         exams = []
         for name, ksbh, jxzxjh in re.findall(
-            r'new Array\("([^"]+)","([^"]+)","([^"]+)"\)', html
+            r'new\s+Array\s*\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)', html
         ):
             exams.append({'name': name, 'ksbh': ksbh, 'jxzxjh': jxzxjh})
+        if semesters and not exams:
+            _require_grade_content(soup, False, page_type='missing_exam_sessions')
         return {'semesters': semesters, 'exams': exams}
 
+    @_grade_read
     def score_resit(self, jxzxjh, ksbh, timeout=10):
         """查询指定考试的成绩"""
         response = self._request('POST', f'{self.url}cjSearchAction.do', params={'oper': 'tjcx'}, data={
@@ -375,6 +479,7 @@ class URP_query:
         response.raise_for_status()
         html = _response_text(response)
         soup = _parse_grade_page(html, body_bytes=_response_body_bytes(response, html))
+        _check_grade_markup(soup, html)
         courses = []
         for row in soup.find_all('tr'):
             cols = row.find_all('td', recursive=False)
