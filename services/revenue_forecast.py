@@ -10,10 +10,14 @@ from services.member_service import beijing_datetime, _money
 
 SPRING_START = datetime(2026, 3, 2, tzinfo=BEIJING_TIME)
 COHORT_CUTOFF = datetime(2026, 7, 20, tzinfo=BEIJING_TIME)
-GROWTH_START = datetime(2026, 12, 18, tzinfo=BEIJING_TIME)
+GROWTH_START = datetime(2026, 12, 21, 16, 14, tzinfo=BEIJING_TIME)
+VACATION = datetime(2027, 1, 16, tzinfo=BEIJING_TIME)
 END = datetime(2027, 2, 1, tzinfo=BEIJING_TIME)  # 不含当天
-GROWTH_PLAN = 750
-RATES = {'renewal': 65, 'old_free': 9, 'new': 30}
+BEFORE_BREAK = 350
+DURING_BREAK = 300
+GROWTH_PLAN = BEFORE_BREAK + DURING_BREAK
+PRICE_DAYS = 7
+RATES = {'renewal': 55, 'old_free': 9, 'new': 28}
 STUDENT = re.compile(r'^(?:23|24|25|26)[0-9]{5}')
 
 
@@ -29,7 +33,7 @@ def revenue_forecast(conn, now):
                   remaining=0, groups={}, people=0, price=None)
     if now >= END:
         return dict(result, status='ended')
-    if now < GROWTH_START - timedelta(days=1):
+    if now < GROWTH_START:
         return dict(result, status='upcoming')
 
     registrations = {}
@@ -40,7 +44,7 @@ def revenue_forecast(conn, now):
             registrations[name] = registered
 
     renewals, paid, earlier = set(), set(), set()
-    recent_start = now.date() - timedelta(days=2)
+    recent_start = now.date() - timedelta(days=PRICE_DAYS - 1)
     amount, count = Decimal(0), 0
     orders = conn.execute(
         "SELECT username, pay_time, create_time, amount FROM orders WHERE status = 'paid'"
@@ -78,12 +82,16 @@ def revenue_forecast(conn, now):
 
     # 新增用户转入已注册组。若增长落后，也不将全部缺口推给最后几天。
     added = sum(registrations[u] >= GROWTH_START for u in new)
-    time_cap = round(GROWTH_PLAN * ((END - now) / (END - GROWTH_START)))
+    if now < VACATION:
+        time_cap = DURING_BREAK + round(BEFORE_BREAK * ((VACATION - now) / (VACATION - GROWTH_START)))
+    else:
+        time_cap = round(DURING_BREAK * ((END - now) / (END - VACATION)))
     future = max(0, min(GROWTH_PLAN - added, time_cap))
     groups['future'] = _group(future, RATES['new'])
     people = sum(group['remaining'] for group in groups.values())
-    price = (amount / count).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) if count else Decimal('3.05')
+    price = (amount / count).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) if count else Decimal('3.03')
     return dict(result, status='active', groups=groups, people=people, price=float(price),
-                price_orders=count, remaining=float(price * people), growth_plan=GROWTH_PLAN,
-                growth_added=added, growth_start=GROWTH_START.date().isoformat(),
+                price_orders=count, price_days=PRICE_DAYS, remaining=float(price * people), growth_plan=GROWTH_PLAN,
+                growth_added=added, growth_start=GROWTH_START.strftime('%Y-%m-%d %H:%M'),
+                vacation=VACATION.date().isoformat(), before_break=BEFORE_BREAK, during_break=DURING_BREAK,
                 assumption='假设 1 月中旬起查成绩需要会员。')

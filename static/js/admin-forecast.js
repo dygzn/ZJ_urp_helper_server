@@ -33,10 +33,10 @@ const AdminForecast = (() => {
         }
         document.getElementById('forecast-groups').replaceChildren(lines);
         document.getElementById('forecast-growth').textContent =
-            `从 ${data.growth_start} 起预计新增 ${data.growth_plan} 人，已新增 ${data.growth_added} 人。未来新增取计划余额与按剩余时间折算人数的较小值，最低为 0。`;
+            `从 ${data.growth_start} 起预计新增 ${data.growth_plan} 人，已新增 ${data.growth_added} 人。以 ${data.vacation} 放假为界，放假前预计新增 ${data.before_break} 人，假期预计新增 ${data.during_break} 人。剩余新增按两个阶段的剩余时间折算，且不超过计划剩余人数。`;
         document.getElementById('forecast-price').textContent = data.price_orders
-            ? `近 3 天（含今天）共 ${data.price_orders} 笔成功订单，均价 ${price.toFixed(2)} 元。每人预计再付 1 次。`
-            : `近 3 天暂无有效订单，暂用历史均价 ${price.toFixed(2)} 元。每人预计再付 1 次。`;
+            ? `近 ${data.price_days} 天（含今天）共 ${data.price_orders} 笔成功订单，均价 ${price.toFixed(2)} 元。每人预计再付 1 次。`
+            : `近 ${data.price_days} 天暂无有效订单，暂用历史均价 ${price.toFixed(2)} 元。每人预计再付 1 次。`;
         document.getElementById('forecast-assumption').textContent = data.assumption;
         document.getElementById('forecast-amount').textContent = remaining.toLocaleString('zh-CN', {
             style: 'currency', currency: 'CNY', maximumFractionDigits: 0, minimumFractionDigits: 0,

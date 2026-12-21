@@ -6,14 +6,15 @@ const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'templates/admin.html'), 'utf8')
     .replace(/{{\s*static_versioned\('([^']+)'\)\s*}}/g, (_, file) => '/static/' + file);
 const snapshot = {
-    as_of: '2026-12-17T21:00:00+08:00', end_date: '2027-02-01', status: 'active',
-    growth_plan: 750, growth_added: 0, growth_start: '2026-12-18', price_orders: 155,
-    remaining: 2754.15, price: 3.05, people: 903, assumption: '假设 1 月中旬起查成绩需要会员。',
+    as_of: '2026-12-21T16:14:00+08:00', end_date: '2027-02-01', status: 'active',
+    growth_plan: 650, growth_added: 0, growth_start: '2026-12-21 16:14', price_orders: 262, price_days: 7,
+    vacation: '2027-01-16', before_break: 350, during_break: 300,
+    remaining: 2063.43, price: 3.03, people: 681, assumption: '假设 1 月中旬起查成绩需要会员。',
     groups: {
-        renewal: { base: 952, paid: 102, rate: 65, eligible: 842, remaining: 517 },
-        old_free: { base: 1812, paid: 57, rate: 9, eligible: 1743, remaining: 106 },
-        new: { base: 495, paid: 94, rate: 30, eligible: 393, remaining: 55 },
-        future: { base: 750, paid: 0, rate: 30, eligible: 750, remaining: 225 },
+        renewal: { base: 952, paid: 147, rate: 55, eligible: 797, remaining: 377 },
+        old_free: { base: 1812, paid: 83, rate: 9, eligible: 1707, remaining: 80 },
+        new: { base: 611, paid: 129, rate: 28, eligible: 474, remaining: 42 },
+        future: { base: 650, paid: 0, rate: 28, eligible: 650, remaining: 182 },
     },
 };
 
@@ -35,7 +36,7 @@ async function check(browser, width, colorScheme) {
             if (calls === 3) return route.fulfill({ status: 503 });
             const status = calls === 4 ? 'empty' : calls === 5 ? 'ended' : 'active';
             const data = { ...snapshot, status };
-            if (calls === 2) Object.assign(data, { price: 3, remaining: 2709 });
+            if (calls === 2) Object.assign(data, { price: 3, remaining: 2043 });
             return route.fulfill({ json: { success: true, data } });
         }
         if (url.pathname === '/api/admin/users') users++;
@@ -44,15 +45,17 @@ async function check(browser, width, colorScheme) {
     await page.addInitScript(() => sessionStorage.setItem('admin_key', 'offline'));
     await page.goto('https://urp.test/admin');
     const panel = page.locator('.revenue-forecast');
-    await panel.getByText(/2,754/).waitFor();
+    await panel.getByText(/2,063/).waitFor();
     await panel.locator('summary').press('Enter');
-    await panel.getByText(/952 人 × 65%.*517 人/).waitFor();
+    await panel.getByText(/952 人 × 55%.*377 人/).waitFor();
+    await panel.getByText(/近 7 天.*262 笔.*3\.03 元/).waitFor();
+    await panel.getByText(/放假前预计新增 350 人.*假期预计新增 300 人/).waitFor();
     assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
     if (process.env.FORECAST_SCREENSHOTS) {
         await panel.screenshot({ path: path.join(process.env.FORECAST_SCREENSHOTS, width + '.png') });
     }
     await page.clock.fastForward(61000);
-    await panel.getByText(/2,709/).waitFor();
+    await panel.getByText(/2,043/).waitFor();
     assert.equal(users, 1);
     assert.ok(await panel.locator('details').evaluate(el => el.open));
     await page.evaluate(() => switchTab('activity'));
