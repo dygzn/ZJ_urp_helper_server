@@ -526,17 +526,23 @@ def get_vpn_port_comparison(settings=None, *, now=None):
         v5_record = records.get(('v5vpn', meta['url']))
         v5_invalidated_at = invalidations.get(('v5vpn', meta['url']))
         # 只读观察到 V5VPN 离线、缺失、过期或端口撤销时，记下失效边界（不删旧记录，以便过期态保留延迟），
-        # 防止后续仅恢复状态文件但未重新验证套接字时复用中断前的旧成功。
+        # 即使空库尚未落库也记录边界，以拦截早于本次离线但晚提交的在途探测；同一次离线状态不重复写库。
         if (meta['enabled'] and meta['campus_port'] is not None
                 and (runtime['state'] != 'online' or meta['campus_port'] not in runtime['ports'])):
             _, raw_v5_checked, invalid_v5_time = _record_checked_at(v5_record, current)
-            if (v5_record is not None and not invalid_v5_time and raw_v5_checked is not None
-                    and not _is_invalidated(raw_v5_checked, v5_invalidated_at, current)):
-                invalidation_ts = current
+            needs_invalidation = (
+                v5_invalidated_at is None
+                or v5_invalidated_at <= 0
+                or v5_invalidated_at > current
+                or (v5_record is not None and not invalid_v5_time and raw_v5_checked is not None
+                    and raw_v5_checked > v5_invalidated_at)
+                or (runtime['checked_at'] is not None and runtime['checked_at'] > v5_invalidated_at)
+            )
+            if needs_invalidation:
                 routing_store.mark_vpn_line_invalidated(
-                    'v5vpn', meta['url'], invalidated_at=invalidation_ts, now=current,
+                    'v5vpn', meta['url'], invalidated_at=current, now=now,
                 )
-                v5_invalidated_at = invalidation_ts
+                v5_invalidated_at = current
 
         zt_cell = _resolve_zerotier_cell(meta, records.get(('zerotier', meta['url'])), current)
         v5_cell = _resolve_v5vpn_cell(
@@ -622,10 +628,10 @@ def refresh_vpn_port_comparison(settings=None, *, timeout=PROBE_TIMEOUT, now=Non
 
         for url in v5_unprobed:
             routing_store.mark_vpn_line_invalidated(
-                'v5vpn', url, invalidated_at=check_now, now=check_now,
+                'v5vpn', url, invalidated_at=check_now, now=now,
             )
             routing_store.clear_vpn_line_health(
-                'v5vpn', url, before_or_at=check_now, now=check_now,
+                'v5vpn', url, before_or_at=check_now, now=now,
             )
 
         if tasks:
@@ -636,7 +642,6 @@ def refresh_vpn_port_comparison(settings=None, *, timeout=PROBE_TIMEOUT, now=Non
                     transport, url, result, checked_at = future.result()
                     if result is None:
                         continue
-                    write_now = time.time() if now is None else float(now)
                     routing_store.record_vpn_line_health(
                         transport,
                         url,
@@ -644,7 +649,7 @@ def refresh_vpn_port_comparison(settings=None, *, timeout=PROBE_TIMEOUT, now=Non
                         checked_at=checked_at,
                         latency_ms=result['latency_ms'],
                         reason=result['reason'],
-                        now=write_now,
+                        now=now,
                     )
 
         final_settings = get_urp_routing(fresh=True) if read_live_config else active_settings

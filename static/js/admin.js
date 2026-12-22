@@ -1109,8 +1109,11 @@ const urpVpnCompareState = {
     request: null,
     data: null,
     staleRefresh: false,
-    configGeneration: 0,
+    nextSeq: 0,
+    lastAppliedConfigSeq: 0,
+    lastConfigChangeSeq: 0,
     lastUpdateToken: 0,
+    pendingConfigSync: false,
     expiryTimer: null,
     clockOffsetMs: 0,
     expectedConfigKey: null,
@@ -1328,8 +1331,12 @@ function stopUrpVpnCompareExpiryTimer() {
     }
 }
 
-function abortUrpVpnCompareRequest() {
-    urpVpnCompareState.configGeneration += 1;
+function abortUrpVpnCompareRequest(seq = null) {
+    if (seq !== null && seq > urpVpnCompareState.lastConfigChangeSeq) {
+        urpVpnCompareState.lastConfigChangeSeq = seq;
+    } else if (seq === null) {
+        urpVpnCompareState.lastConfigChangeSeq = ++urpVpnCompareState.nextSeq;
+    }
     if (urpVpnCompareState.request) {
         urpVpnCompareState.request.abort();
         urpVpnCompareState.request = null;
@@ -1698,7 +1705,7 @@ async function refreshUrpVpnComparison() {
     const button = document.getElementById('urp-vpn-compare-refresh');
     const form = document.getElementById('urp-routing-form');
     const controller = new AbortController();
-    const requestConfigGen = urpVpnCompareState.configGeneration;
+    const requestSeq = ++urpVpnCompareState.nextSeq;
     urpVpnCompareState.request = controller;
     if (button) {
         button.disabled = true;
@@ -1713,7 +1720,7 @@ async function refreshUrpVpnComparison() {
             signal: controller.signal,
         });
         const data = await response.json();
-        if (controller.signal.aborted || requestConfigGen !== urpVpnCompareState.configGeneration) return;
+        if (controller.signal.aborted || requestSeq < urpVpnCompareState.lastConfigChangeSeq) return;
         if (!response.ok || !data.success || !data.vpn_comparison) {
             markUrpVpnComparisonStale(data?.message || '双线路检测失败');
             return;
@@ -1722,6 +1729,12 @@ async function refreshUrpVpnComparison() {
         const remoteConfigChanged = urpVpnCompareState.expectedConfigKey !== null
             && incomingKey !== urpVpnCompareState.expectedConfigKey;
         urpVpnCompareState.expectedConfigKey = incomingKey;
+        if (requestSeq > urpVpnCompareState.lastAppliedConfigSeq) {
+            urpVpnCompareState.lastAppliedConfigSeq = requestSeq;
+        }
+        if (remoteConfigChanged && requestSeq > urpVpnCompareState.lastConfigChangeSeq) {
+            urpVpnCompareState.lastConfigChangeSeq = requestSeq;
+        }
         urpVpnCompareState.lastUpdateToken += 1;
         renderUrpVpnComparison(data.vpn_comparison, { staleRefresh: false });
         if (data.v5vpn && form && urpRoutingState.loaded) {
@@ -1735,11 +1748,15 @@ async function refreshUrpVpnComparison() {
                 setUrpVpnCompareMessage('服务端线路配置已在其他会话更新，对照表已同步最新配置，您未保存的表单编辑已保留。', { warning: true });
             }
             if (!urpRoutingState.request) {
+                urpVpnCompareState.pendingConfigSync = false;
                 requestUrpRouting({ keepComparison: true });
+            } else {
+                // 旧 GET 仍在途时标记待补读，并在其结束时自动发起新只读同步，且旧 GET 晚到会被序判断丢弃。
+                urpVpnCompareState.pendingConfigSync = true;
             }
         }
     } catch {
-        if (!controller.signal.aborted && requestConfigGen === urpVpnCompareState.configGeneration) {
+        if (!controller.signal.aborted && requestSeq >= urpVpnCompareState.lastConfigChangeSeq) {
             markUrpVpnComparisonStale('网络异常，未能刷新双线路状态');
         }
     } finally {
@@ -1874,13 +1891,15 @@ async function requestUrpRouting({ settings, recovery, keepComparison = false } 
     const failure = recovery ? '未能确认验证结果，请刷新线路用量。'
         : saving ? '保存线路配置失败，请重试。' : '线路用量加载失败，请刷新。';
     const controller = new AbortController();
+    const requestSeq = ++urpVpnCompareState.nextSeq;
     const startedUpdateToken = urpVpnCompareState.lastUpdateToken;
     urpRoutingState.request = controller;
     submit.disabled = true;
     refresh.setAttribute('aria-disabled', 'true');
     recoveryButtons.forEach(button => button.setAttribute('aria-disabled', 'true'));
     if (saving) {
-        abortUrpVpnCompareRequest();
+        urpVpnCompareState.pendingConfigSync = false;
+        abortUrpVpnCompareRequest(requestSeq);
         fields.disabled = true;
         submit.textContent = '保存中…';
     } else if (!urpRoutingState.loaded) {
@@ -1910,18 +1929,32 @@ async function requestUrpRouting({ settings, recovery, keepComparison = false } 
         const data = await response.json();
         if (controller.signal.aborted) return;
         if (!response.ok || !data.success) {
-            setUrpRoutingMessage(status, data.message || failure, true);
-            if (!saving && !recovery && !keepComparison && urpVpnCompareState.data) {
-                markUrpVpnComparisonStale(data.message || '线路快照刷新失败');
+            if (saving || requestSeq >= urpVpnCompareState.lastAppliedConfigSeq) {
+                setUrpRoutingMessage(status, data.message || failure, true);
+                if (!saving && !recovery && !keepComparison && urpVpnCompareState.data) {
+                    markUrpVpnComparisonStale(data.message || '线路快照刷新失败');
+                }
             }
             return;
         }
-        renderUrpRoutingStatus(form, data.settings, data.v5vpn);
+        // 统一顺序判断：已被更新响应取代的旧只读 GET 不得回填旧配置或覆盖对照表。
         const savedKey = canonicalConfigKey(data.settings?.direct_urls);
         const configChanged = urpVpnCompareState.expectedConfigKey !== null && savedKey !== urpVpnCompareState.expectedConfigKey;
+        if (!saving && !recovery && requestSeq < urpVpnCompareState.lastAppliedConfigSeq) {
+            if (configChanged) {
+                urpVpnCompareState.pendingConfigSync = true;
+                return;
+            }
+            renderUrpRoutingUsage(data.routes, data.generated_at);
+            return;
+        }
+        renderUrpRoutingStatus(form, data.settings, data.v5vpn);
         urpVpnCompareState.expectedConfigKey = savedKey;
+        if (requestSeq > urpVpnCompareState.lastAppliedConfigSeq) {
+            urpVpnCompareState.lastAppliedConfigSeq = requestSeq;
+        }
         if (saving || configChanged) {
-            abortUrpVpnCompareRequest();
+            abortUrpVpnCompareRequest(requestSeq);
             urpVpnCompareState.lastUpdateToken += 1;
         }
         const shouldApplyComparison = saving || configChanged
@@ -1953,7 +1986,7 @@ async function requestUrpRouting({ settings, recovery, keepComparison = false } 
         }
         if (saving && data.message) setUrpRoutingMessage(usageStatus, data.message, true);
     } catch {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && (saving || requestSeq >= urpVpnCompareState.lastAppliedConfigSeq)) {
             setUrpRoutingMessage(status, failure, true);
             if (!saving && !recovery && !keepComparison && urpVpnCompareState.data) {
                 markUrpVpnComparisonStale('网络异常');
@@ -1971,6 +2004,10 @@ async function requestUrpRouting({ settings, recovery, keepComparison = false } 
                 setUrpRoutingMessage(configStatus, '线路配置加载失败，请刷新线路用量。', true);
             }
             if (restoreSubmitFocus && document.activeElement === document.body) submit.focus();
+            if (urpVpnCompareState.pendingConfigSync && adminSession) {
+                urpVpnCompareState.pendingConfigSync = false;
+                requestUrpRouting({ keepComparison: true });
+            }
         }
     }
 }
@@ -1987,7 +2024,10 @@ function resetUrpRouting() {
     stopUrpVpnCompareExpiryTimer();
     urpVpnCompareState.data = null;
     urpVpnCompareState.staleRefresh = false;
+    urpVpnCompareState.lastAppliedConfigSeq = urpVpnCompareState.nextSeq;
+    urpVpnCompareState.lastConfigChangeSeq = urpVpnCompareState.nextSeq;
     urpVpnCompareState.lastUpdateToken = 0;
+    urpVpnCompareState.pendingConfigSync = false;
     urpVpnCompareState.clockOffsetMs = 0;
     urpVpnCompareState.expectedConfigKey = null;
     form.reset();

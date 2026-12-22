@@ -78,6 +78,39 @@ def _mp_worker_late_write(db_path, url, status, checked_at, write_now):
     )
 
 
+def _mp_worker_real_clock_record_before_lock(db_path, url, ready_file, gate_file):
+    """使用真实系统时间：先取 probe 时间，在进入写锁前暂停等待他进程提交更新失败，再尝试落库。"""
+    os.environ['URP_ROUTING_DB_PATH'] = db_path
+    probe_ts = time.time()
+    Path(ready_file).write_text(str(probe_ts), encoding='utf-8')
+    deadline = time.monotonic() + 5
+    while not Path(gate_file).exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    urp_routing_store.record_vpn_line_health(
+        'zerotier', url, status='ok', checked_at=probe_ts, latency_ms=8, reason='',
+    )
+
+
+def _mp_worker_real_clock_clear_before_lock(db_path, url, ready_file, gate_file):
+    """使用真实系统时间：先取清理截止时间，在进入写锁前暂停等待他进程写入更新记录，再执行清理。"""
+    os.environ['URP_ROUTING_DB_PATH'] = db_path
+    cutoff_ts = time.time()
+    Path(ready_file).write_text(str(cutoff_ts), encoding='utf-8')
+    deadline = time.monotonic() + 5
+    while not Path(gate_file).exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    urp_routing_store.clear_vpn_line_health('v5vpn', url, before_or_at=cutoff_ts)
+
+
+def _mp_worker_real_clock_commit(db_path, transport, url, status):
+    os.environ['URP_ROUTING_DB_PATH'] = db_path
+    urp_routing_store.record_vpn_line_health(
+        transport, url, status=status, checked_at=time.time(),
+        latency_ms=11 if status == 'ok' else None,
+        reason='' if status == 'ok' else '连接超时',
+    )
+
+
 class DualVpnPortHealthTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -537,6 +570,133 @@ class DualVpnPortHealthTests(unittest.TestCase):
         self.assertEqual(snap['rows'][0]['zerotier']['checked_at'], 1410)
         self.assertEqual(snap['rows'][1]['zerotier']['status'], 'ok')
         self.assertEqual(snap['rows'][1]['zerotier']['checked_at'], 1400)
+
+    def test_real_clock_multiprocess_write_and_clear_lock_races(self):
+        db_path = str(self.root / 'routing.db')
+        ctx = multiprocessing.get_context('spawn')
+
+        # 场景 A：进程 A 持较早真实时间在进入写锁前暂停，进程 B 写入更新失败，放行 A 后不得覆盖 B
+        ready_a = str(self.root / 'ready_a')
+        gate_a = str(self.root / 'gate_a')
+        proc_a = ctx.Process(
+            target=_mp_worker_real_clock_record_before_lock,
+            args=(db_path, CAMPUS_URLS[0], ready_a, gate_a),
+        )
+        proc_a.start()
+        try:
+            deadline = time.monotonic() + 5
+            while not Path(ready_a).exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(Path(ready_a).exists())
+            time.sleep(0.02)
+
+            proc_b = ctx.Process(
+                target=_mp_worker_real_clock_commit,
+                args=(db_path, 'zerotier', CAMPUS_URLS[0], 'failed'),
+            )
+            proc_b.start()
+            proc_b.join(5)
+            self.assertEqual(proc_b.exitcode, 0)
+
+            Path(gate_a).write_text('go', encoding='utf-8')
+            proc_a.join(5)
+            self.assertEqual(proc_a.exitcode, 0)
+        finally:
+            if proc_a.is_alive():
+                proc_a.terminate()
+                proc_a.join(2)
+
+        recs = urp_routing_store.load_vpn_line_health([CAMPUS_URLS[0]])
+        self.assertEqual(recs[('zerotier', CAMPUS_URLS[0])]['status'], 'failed')
+
+        # 场景 B：进程 C 取清理截止时间后在写锁前暂停，进程 D 写入更新 V5 记录，放行 C 后不得误删 D
+        ready_c = str(self.root / 'ready_c')
+        gate_c = str(self.root / 'gate_c')
+        proc_c = ctx.Process(
+            target=_mp_worker_real_clock_clear_before_lock,
+            args=(db_path, CAMPUS_URLS[0], ready_c, gate_c),
+        )
+        proc_c.start()
+        try:
+            deadline = time.monotonic() + 5
+            while not Path(ready_c).exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(Path(ready_c).exists())
+            time.sleep(0.02)
+
+            proc_d = ctx.Process(
+                target=_mp_worker_real_clock_commit,
+                args=(db_path, 'v5vpn', CAMPUS_URLS[0], 'ok'),
+            )
+            proc_d.start()
+            proc_d.join(5)
+            self.assertEqual(proc_d.exitcode, 0)
+
+            Path(gate_c).write_text('go', encoding='utf-8')
+            proc_c.join(5)
+            self.assertEqual(proc_c.exitcode, 0)
+        finally:
+            if proc_c.is_alive():
+                proc_c.terminate()
+                proc_c.join(2)
+
+        recs_after = urp_routing_store.load_vpn_line_health([CAMPUS_URLS[0]])
+        self.assertIn(('v5vpn', CAMPUS_URLS[0]), recs_after)
+        self.assertEqual(recs_after[('v5vpn', CAMPUS_URLS[0])]['status'], 'ok')
+
+    def test_empty_db_inflight_v5_probe_invalidated_by_offline_get_without_redundant_writes(self):
+        settings = {'transport': 'v5vpn', 'direct_urls': [{'url': CAMPUS_URLS[0], 'enabled': True}]}
+        config_service.save_config({'urp_routing': settings})
+        self.write_v5_status(online=True, ports=[9001])
+        self.serve_unix_socket(9001, LOGIN_HTML)
+
+        probe_done = threading.Event()
+        release_write = threading.Event()
+        real_probe_v5 = urp_vpn_health.probe_v5vpn_url
+        post_result = {}
+
+        def delayed_v5_probe(url, runtime, **kwargs):
+            res = real_probe_v5(url, runtime, **kwargs)
+            probe_done.set()
+            release_write.wait(5)
+            return res
+
+        def run_post():
+            with patch.object(urp_vpn_health, 'probe_zerotier_url', return_value={'status': 'ok', 'latency_ms': 10, 'reason': ''}), \
+                    patch.object(urp_vpn_health, 'probe_v5vpn_url', side_effect=delayed_v5_probe):
+                post_result['data'] = urp_vpn_health.refresh_vpn_port_comparison(settings)
+
+        worker = threading.Thread(target=run_post, daemon=True)
+        worker.start()
+        self.assertTrue(probe_done.wait(3), 'V5 套接字探测未完成')
+
+        # 移除临时套接字并将服务置离线；此时库仍为空，只读 GET 仍必须写下失效边界且重复 GET 不冗余写库。
+        sock_path = self.root / '9001.sock'
+        if sock_path.exists():
+            sock_path.unlink()
+        time.sleep(0.02)
+        self.write_v5_status(online=False, ports=[])
+
+        with patch.object(urp_routing_store, 'mark_vpn_line_invalidated', wraps=urp_routing_store.mark_vpn_line_invalidated) as mark_spy:
+            offline_get_1 = self.client.get('/api/admin/urp-routing/vpn-health', headers=self.headers)
+            offline_get_2 = self.client.get('/api/admin/urp-routing/vpn-health', headers=self.headers)
+            self.assertEqual(offline_get_1.status_code, 200)
+            self.assertEqual(offline_get_1.json['vpn_comparison']['rows'][0]['v5vpn']['status'], 'failed')
+            self.assertEqual(offline_get_2.status_code, 200)
+            self.assertEqual(mark_spy.call_count, 1, '同一次离线状态连续只读 GET 不应冗余写库')
+
+        # 仅恢复状态文件为在线（无 9001.sock），再放行旧探测提交；旧 POST 与后续 GET 均不得报 ok。
+        time.sleep(0.02)
+        self.write_v5_status(online=True, ports=[9001])
+        release_write.set()
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(post_result['data']['rows'][0]['v5vpn']['status'], 'unknown')
+
+        after_get = self.client.get('/api/admin/urp-routing/vpn-health', headers=self.headers)
+        self.assertEqual(after_get.status_code, 200)
+        self.assertEqual(after_get.json['vpn_comparison']['rows'][0]['v5vpn']['status'], 'unknown')
+        self.assertIn('待复测', after_get.json['vpn_comparison']['rows'][0]['v5vpn']['reason'])
 
     def test_single_port_gbk_redirect_header_error_is_isolated_from_batch(self):
         ok_port, _ = self.serve_tcp_http(LOGIN_HTML)

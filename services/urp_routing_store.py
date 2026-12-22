@@ -472,7 +472,11 @@ _LINE_HEALTH_STATES = frozenset({'ok', 'failed'})
 
 
 def record_vpn_line_health(transport, url, *, status, checked_at, latency_ms=None, reason='', now=None):
-    """按 (transport, url) 独立记录线路探测结果，仅覆盖更旧记录或相对当前可信时钟异常的未来记录。"""
+    """按 (transport, url) 独立记录线路探测结果。
+
+    必须在取得 SQLite 写锁（BEGIN IMMEDIATE）后再读取当前可信时钟，
+    仅允许覆盖更旧记录或相对持锁当前时钟明显异常的未来/非正记录。
+    """
     if transport not in _LINE_HEALTH_TRANSPORTS:
         raise ValueError('仅支持分别记录 zerotier 或 v5vpn 线路状态')
     if status not in _LINE_HEALTH_STATES:
@@ -480,8 +484,9 @@ def record_vpn_line_health(transport, url, *, status, checked_at, latency_ms=Non
     latency = None if latency_ms is None else max(0, int(latency_ms))
     clean_reason = str(reason or '')[:200]
     checked = float(checked_at)
-    current = max(checked, time.time() if now is None else float(now))
     with _transaction(write=True) as connection:
+        locked_now = time.time() if now is None else float(now)
+        trusted_now = max(checked, locked_now)
         cursor = connection.execute('''
             INSERT INTO vpn_line_health (transport, url, status, checked_at, latency_ms, reason)
             VALUES (?, ?, ?, ?, ?, ?)
@@ -493,12 +498,12 @@ def record_vpn_line_health(transport, url, *, status, checked_at, latency_ms=Non
             WHERE vpn_line_health.checked_at <= excluded.checked_at
                OR vpn_line_health.checked_at > ?
                OR vpn_line_health.checked_at <= 0
-        ''', (transport, url, status, checked, latency, clean_reason, current))
+        ''', (transport, url, status, checked, latency, clean_reason, trusted_now))
         return bool(cursor.rowcount)
 
 
 def clear_vpn_line_health(transport, url, *, before_or_at=None, now=None):
-    """清除指定 (transport, url) 的旧探测结果，带时间戳保护避免跨进程误删更新记录。"""
+    """清除指定 (transport, url) 的旧探测结果，持写锁后取时避免跨进程误删更新记录。"""
     if transport not in _LINE_HEALTH_TRANSPORTS:
         raise ValueError('仅支持清除 zerotier 或 v5vpn 线路状态')
     with _transaction(write=True) as connection:
@@ -509,21 +514,23 @@ def clear_vpn_line_health(transport, url, *, before_or_at=None, now=None):
             )
         else:
             cutoff = float(before_or_at)
-            current = max(cutoff, time.time() if now is None else float(now))
+            locked_now = time.time() if now is None else float(now)
+            trusted_now = max(cutoff, locked_now)
             connection.execute(
                 'DELETE FROM vpn_line_health WHERE transport = ? AND url = ? '
                 'AND (checked_at <= ? OR checked_at > ? OR checked_at <= 0)',
-                (transport, url, cutoff, current),
+                (transport, url, cutoff, trusted_now),
             )
 
 
 def mark_vpn_line_invalidated(transport, url, *, invalidated_at, now=None):
-    """记录线路失效时间点，使离线/失效前的旧成功在服务恢复后不再被复用。"""
+    """记录线路失效时间点，使离线/失效前的旧成功（含尚未落库的在途探测）在恢复后不再被复用。"""
     if transport not in _LINE_HEALTH_TRANSPORTS:
         raise ValueError('仅支持标记 zerotier 或 v5vpn 线路失效')
     at_ts = float(invalidated_at)
-    current = max(at_ts, time.time() if now is None else float(now))
     with _transaction(write=True) as connection:
+        locked_now = time.time() if now is None else float(now)
+        trusted_now = max(at_ts, locked_now)
         connection.execute('''
             INSERT INTO vpn_line_invalidations (transport, url, invalidated_at)
             VALUES (?, ?, ?)
@@ -532,7 +539,7 @@ def mark_vpn_line_invalidated(transport, url, *, invalidated_at, now=None):
             WHERE vpn_line_invalidations.invalidated_at < excluded.invalidated_at
                OR vpn_line_invalidations.invalidated_at > ?
                OR vpn_line_invalidations.invalidated_at <= 0
-        ''', (transport, url, at_ts, current))
+        ''', (transport, url, at_ts, trusted_now))
 
 
 def load_vpn_line_invalidations(urls=()):

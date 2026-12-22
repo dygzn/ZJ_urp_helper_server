@@ -767,6 +767,150 @@ async function runCrossClientAndBoundaryScenarios(browser, { width, colorScheme,
             await context.close();
         }
     }
+
+    // 3. P1 交错回归：旧线路用量 GET 晚到，绝不能覆盖新检测 POST 已同步的停用状态、勾选、汇总或草稿（含重载）
+    {
+        const context = await browser.newContext({ viewport: { width, height: 960 }, colorScheme });
+        try {
+            const enabledSettings = {
+                transport: 'zerotier',
+                direct_urls: [
+                    { url: 'http://192.168.16.207:9001/', enabled: true },
+                    { url: 'http://192.168.16.207:9002/', enabled: true },
+                    { url: 'http://192.168.16.207:9003/', enabled: true },
+                    { url: 'http://192.168.16.207:9004/', enabled: true },
+                ],
+            };
+            const disabledSettings = {
+                transport: 'zerotier',
+                direct_urls: enabledSettings.direct_urls.map(row => ({ ...row, enabled: false })),
+            };
+            let serverSettings = enabledSettings;
+            let serverComparison = makeComparisonFourPort();
+            let holdNextGet = false;
+            let releaseOldGet = null;
+            let oldGetStartedResolve = null;
+            const oldGetStarted = new Promise(resolve => { oldGetStartedResolve = resolve; });
+
+            await context.route('**/*', async route => {
+                const request = route.request();
+                const pathname = new URL(request.url()).pathname;
+                if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
+                if (pathname.startsWith('/static/')) return route.fulfill({ path: root + pathname });
+                if (pathname === '/api/admin/auth') return route.fulfill({ json: { success: true } });
+                if (pathname === '/api/admin/config') return route.fulfill({ json: { success: true, config: {} } });
+                if (pathname === '/api/admin/urp-routing') {
+                    const snapshotSettings = serverSettings;
+                    const snapshotComparison = serverComparison;
+                    if (holdNextGet) {
+                        holdNextGet = false;
+                        oldGetStartedResolve?.();
+                        await new Promise(resolve => { releaseOldGet = resolve; });
+                    }
+                    return route.fulfill({
+                        json: {
+                            success: true,
+                            settings: snapshotSettings,
+                            v5vpn: { online: true, ports: [9001, 9002, 9003], latency_ms: 22, checked_at: BASE_TS },
+                            routes: snapshotSettings.direct_urls.map(row => ({
+                                url: row.url, kind: 'direct', status: row.enabled ? 'verified' : 'disabled', in_flight: 0,
+                                attempts_15m: 0, attempts_today: 0, success_15m: 0, timeouts_15m: 0,
+                                failures_15m: 0, rejections_15m: 0, p95_ms: null,
+                            })),
+                            vpn_comparison: snapshotComparison,
+                            generated_at: SNAPSHOT_ISO,
+                        },
+                    });
+                }
+                if (pathname === '/api/admin/urp-routing/vpn-health') {
+                    return route.fulfill({
+                        json: {
+                            success: true,
+                            vpn_comparison: serverComparison,
+                            v5vpn: { online: true, ports: [9001, 9002, 9003], latency_ms: 22, checked_at: BASE_TS },
+                            generated_at: SNAPSHOT_ISO,
+                        },
+                    });
+                }
+                return route.fulfill({ json: { success: false } });
+            });
+
+            const page = await context.newPage();
+            page.setDefaultTimeout(5000);
+            const errs = [];
+            page.on('pageerror', error => errs.push(error.message));
+            await page.clock.install({ time: SNAPSHOT_MS });
+            await openConfigTab(page);
+
+            const section = page.locator('#urp-vpn-compare-section');
+            const table = page.locator('#urp-vpn-compare-table');
+            await table.locator('td[data-vpn-status="ok"]').nth(3).waitFor();
+            assert.equal(await page.locator('#urp-routing-direct-lines input[name="enabled"]:checked').count(), 4);
+
+            // 步骤 1：A 点击“刷新线路用量”，拦截服务端生成的旧 GET（4 启用、4 绿灯）
+            holdNextGet = true;
+            await page.getByRole('button', { name: '刷新线路用量' }).click();
+            await oldGetStarted;
+
+            // 步骤 2：B 在服务端保存停用四条线路；A 点“刷新检测”，POST 立即同步为 8 格停用、0 绿灯
+            serverSettings = disabledSettings;
+            serverComparison = makeComparisonDisabled(disabledSettings.direct_urls);
+            await page.getByRole('button', { name: '刷新检测' }).click();
+            await table.locator('td[data-vpn-status="disabled"]').nth(7).waitFor();
+            assert.equal(await table.locator('td[data-vpn-status="ok"]').count(), 0);
+
+            // 步骤 3：放行旧 GET -> 旧 GET 必须被丢弃并自动补读最新配置：表格仍 8 格停用、0 绿、双列 0/0、0 勾选
+            releaseOldGet?.();
+            await page.waitForFunction(() => document.querySelectorAll('#urp-routing-direct-lines input[name="enabled"]:checked').length === 0);
+            await page.clock.runFor(100);
+            assert.equal(await table.locator('td[data-vpn-status="ok"]').count(), 0);
+            assert.equal(await table.locator('td[data-vpn-status="disabled"]').count(), 8);
+            assert.equal(await section.locator('[data-vpn-line="zerotier"] .urp-vpn-summary-ratio').textContent(), '0 / 0');
+            assert.equal(await section.locator('[data-vpn-line="v5vpn"] .urp-vpn-summary-ratio').textContent(), '0 / 0');
+            assert.equal(await page.locator('#urp-routing-direct-lines input[name="enabled"]:checked').count(), 0);
+            assert.doesNotMatch(await page.locator('#urp-vpn-compare-status').textContent(), /正在按/);
+            assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+
+            if (screenshotDir) {
+                fs.mkdirSync(screenshotDir, { recursive: true });
+                await section.screenshot({ path: path.join(screenshotDir, `vpn-compare-late-get-${tag}.png`) });
+            }
+
+            // 步骤 4：重载后仍保持 8 格停用、0 勾选
+            await page.reload();
+            await page.locator('#admin-panel').waitFor();
+            if (await page.locator('.admin-nav-toggle').isVisible()) await page.locator('.admin-nav-toggle').click();
+            await page.getByRole('tab', { name: '系统配置' }).click();
+            await table.locator('td[data-vpn-status="disabled"]').nth(7).waitFor();
+            assert.equal(await page.locator('#urp-routing-direct-lines input[name="enabled"]:checked').count(), 0);
+            assert.equal(await table.locator('td[data-vpn-status="ok"]').count(), 0);
+
+            // 步骤 5：A 有未保存草稿时再次发生“旧 GET 晚到 + B 改回启用 + A 主动刷新检测”，确认草稿不丢失且表格不退回旧态
+            await page.getByRole('button', { name: '添加直连地址' }).click();
+            const draftInput = page.getByRole('textbox', { name: '直连地址 5' });
+            await draftInput.fill('https://draft-survives-late-get.example.edu/');
+            holdNextGet = true;
+            let releaseOldGet2 = null;
+            const oldGet2Started = new Promise(resolve => { oldGetStartedResolve = resolve; });
+            // 复用原拦截变量：重置 releaseOldGet 引用
+            await page.getByRole('button', { name: '刷新线路用量' }).click();
+            await oldGet2Started;
+            releaseOldGet2 = releaseOldGet;
+
+            serverSettings = enabledSettings;
+            serverComparison = makeComparisonFourPort();
+            await page.getByRole('button', { name: '刷新检测' }).click();
+            await table.locator('td[data-vpn-status="ok"]').nth(3).waitFor();
+
+            releaseOldGet2?.();
+            await page.clock.runFor(100);
+            assert.equal(await table.locator('td[data-vpn-status="ok"]').count(), 4);
+            assert.equal(await draftInput.inputValue(), 'https://draft-survives-late-get.example.edu/');
+            assert.deepEqual(errs, []);
+        } finally {
+            await context.close();
+        }
+    }
 }
 
 (async () => {
