@@ -452,6 +452,9 @@
                             <h2 id="grades-page-title">成绩查询</h2>
                             <button type="button" class="btn-secondary grade-exam-quick" data-grade-query="exam" onclick="gradesShowExamPicker()">按考试场次查询</button>
                         </header>
+                        {% if not (grades_require_member | default(true)) %}
+                        <p id="grades-holiday-notice" class="grades-holiday-notice" role="note" hidden>当前查成绩仍可免费使用。放假查分高峰期为保障会员体验，查成绩将临时仅限会员开放，开学后恢复免费。</p>
+                        {% endif %}
                         <div class="grades-query-toolbar" role="group" aria-label="成绩查询方式">
                             <button id="grades-one-click" data-grade-query="summary" class="btn-secondary" type="button" aria-pressed="true" onclick="gradesLoadLatestSummary()">成绩概览</button>
                             <button id="grades-term-quick" data-grade-query="semester" class="btn-secondary" type="button" aria-pressed="false" onclick="gradesShowSemesterPicker()">按学期</button>

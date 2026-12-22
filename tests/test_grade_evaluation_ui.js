@@ -451,3 +451,110 @@ test('retrying summary does not falsely display makeup loading when makeup alrea
     assert.match(nodes.get('grades-content').innerHTML, /线代.*82/);
     assert.match(nodes.get('grades-content').innerHTML, /英语.*78/);
 });
+
+test('grades holiday notice stays hidden until non-member free state is confirmed and hides for members or locked config', async () => {
+    const { context, nodes } = createGradesHarness();
+    const notice = context.document.getElementById('grades-holiday-notice');
+    notice.hidden = true;
+
+    let resolveMemberStatus;
+    let memberStatusCalls = 0;
+    let memberStatusPayload = {
+        success: true,
+        data: { is_member: false, is_expired: false, grades_require_member: false },
+    };
+    let gradeSummaryPayload = {
+        success: true,
+        semester: '2026-2027学年第一学期',
+        passed: [{ course: '高等数学', credit: '5', score: '89' }],
+        failed: { current: [], past: [] },
+    };
+
+    context.fetch = async url => {
+        if (url.endsWith('/api/member/status')) {
+            memberStatusCalls++;
+            if (resolveMemberStatus) {
+                return new Promise(resolve => {
+                    const done = resolveMemberStatus;
+                    resolveMemberStatus = null;
+                    done(payload => resolve({ json: async () => payload }));
+                });
+            }
+            return { json: async () => memberStatusPayload };
+        }
+        if (url.endsWith('/api/grades/latest_summary')) return { json: async () => gradeSummaryPayload };
+        if (url.endsWith('/api/grades/gpa')) return { json: async () => ({ success: true, gpa: { 学分绩点: '3.7' } }) };
+        if (url.endsWith('/api/grades/latest_makeup')) return { json: async () => ({ success: true, latest_session: null, latest_published: null }) };
+        throw new Error(`unexpected: ${url}`);
+    };
+
+    const remountGrades = () => {
+        context.unmountGrades();
+        vm.runInContext("pageResources('grades').activate();", context);
+        context.mountGrades();
+    };
+
+    // Guest state: never shown.
+    vm.runInContext("isGuestMode = true; currentUsername = null; currentMemberStatus = null;", context);
+    context.syncGradesHolidayNotice();
+    assert.equal(notice.hidden, true);
+
+    // 1) Non-member + free mode: hidden while member status is in flight (no flicker), visible once confirmed.
+    let releasePendingStatus;
+    resolveMemberStatus = responder => { releasePendingStatus = responder; };
+    vm.runInContext("isGuestMode = false; currentUsername = '2415100001'; currentMemberStatus = null;", context);
+    context.mountGrades();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(memberStatusCalls, 1);
+    assert.equal(notice.hidden, true);
+
+    releasePendingStatus(memberStatusPayload);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(notice.hidden, false);
+
+    // 2) Active member: hidden immediately on account switch, during load, and after status resolves.
+    vm.runInContext("rememberBoundUsername('2415100002', { syncStorage: false }); currentUsername = '2415100002'; isGuestMode = false;", context);
+    assert.equal(notice.hidden, true);
+    memberStatusPayload = {
+        success: true,
+        data: { is_member: true, member_type: 'basic', grades_require_member: false },
+    };
+    remountGrades();
+    assert.equal(notice.hidden, true);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(memberStatusCalls, 2);
+    assert.equal(vm.runInContext('currentMemberStatus?.is_member', context), true);
+    assert.equal(notice.hidden, true);
+
+    // 3a) Non-member when backend turns on grades_require_member (reported by /api/member/status): hidden.
+    vm.runInContext("rememberBoundUsername('2415100003', { syncStorage: false }); currentUsername = '2415100003'; isGuestMode = false;", context);
+    memberStatusPayload = {
+        success: true,
+        data: { is_member: false, is_expired: true, grades_require_member: true },
+    };
+    remountGrades();
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(memberStatusCalls, 3);
+    assert.equal(vm.runInContext('currentMemberStatus?.grades_require_member', context), true);
+    assert.equal(notice.hidden, true);
+
+    // 3b) Non-member was viewing free mode, then backend enables grades_require_member mid-session and grade API returns require_member: hides immediately.
+    memberStatusPayload = {
+        success: true,
+        data: { is_member: false, is_expired: false, grades_require_member: false },
+    };
+    vm.runInContext("rememberBoundUsername('2415100004', { syncStorage: false }); currentUsername = '2415100004'; isGuestMode = false;", context);
+    remountGrades();
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(memberStatusCalls, 4);
+    assert.equal(notice.hidden, false);
+
+    gradeSummaryPayload = {
+        success: false,
+        require_member: 'basic',
+        message: '此功能需要基础会员，请前往会员购买页面开通',
+    };
+    await context.gradesLoadDashboard();
+    assert.equal(notice.hidden, true);
+    assert.match(nodes.get('grades-content').innerHTML, /此功能需要基础会员/);
+});

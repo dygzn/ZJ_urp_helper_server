@@ -6,12 +6,86 @@ const resources = pageResources('grades');
 let retryGradeSection = null;
 let lastMainGradeRetry = null;
 let lastPickerGradeRetry = null;
+let holidayNoticeSubscribed = false;
+let gradesRequireMemberDynamic = false;
+
+export function syncGradesHolidayNotice() {
+    const notice = document.getElementById('grades-holiday-notice');
+    if (!notice) return;
+    const member = state.currentMemberStatus;
+    const isConfirmedNonMember = Boolean(
+        !state.isGuestMode
+        && state.currentUsername
+        && member
+        && typeof member === 'object'
+        && member.is_member === false
+    );
+    const isFreeMode = !gradesRequireMemberDynamic && member?.grades_require_member !== true;
+    notice.hidden = !(isConfirmedNonMember && isFreeMode);
+}
+
+function ensureHolidayNoticeSubscription() {
+    if (holidayNoticeSubscribed) return;
+    holidayNoticeSubscribed = true;
+    store.subscribe((_, key) => {
+        if (key === 'academicCacheGeneration') {
+            gradesRequireMemberDynamic = false;
+            syncGradesHolidayNotice();
+            return;
+        }
+        if (key === 'currentMemberStatus') {
+            if (typeof state.currentMemberStatus?.grades_require_member === 'boolean') {
+                gradesRequireMemberDynamic = state.currentMemberStatus.grades_require_member;
+            }
+            syncGradesHolidayNotice();
+            return;
+        }
+        if (key === 'currentUsername' || key === 'isGuestMode') {
+            syncGradesHolidayNotice();
+        }
+    });
+}
+
+async function refreshGradesMemberStatus() {
+    const notice = document.getElementById('grades-holiday-notice');
+    if (!notice || state.isGuestMode || !state.currentUsername) {
+        syncGradesHolidayNotice();
+        return;
+    }
+    const username = state.currentUsername;
+    const generation = state.academicCacheGeneration;
+    const request = resources.api.beginRequest('grades-member-status');
+    try {
+        const response = await resources.api.request('/api/member/status', {
+            signal: request.signal,
+            timeout: 10000,
+        });
+        const payload = await response.json();
+        if (!request.isCurrent() || generation !== state.academicCacheGeneration
+            || state.isGuestMode || username !== state.currentUsername) {
+            return;
+        }
+        if (payload?.success && payload.data) {
+            state.currentMemberStatus = payload.data;
+        }
+    } catch (error) {
+        if (error?.name !== 'AbortError') {
+            syncGradesHolidayNotice();
+        }
+    }
+}
+
+ensureHolidayNoticeSubscription();
 
 export function mountGrades() {
+    ensureHolidayNoticeSubscription();
+    syncGradesHolidayNotice();
+    void refreshGradesMemberStatus();
     resources.addCleanup(store.subscribe((_, key) => {
         if (key !== 'academicCacheGeneration') return;
         resources.api.cancelRequest('grades');
         resources.api.cancelRequest('grades-picker');
+        resources.api.cancelRequest('grades-member-status');
         state._examSessions = null;
         retryGradeSection = lastMainGradeRetry = lastPickerGradeRetry = null;
         for (const id of ['grades-content', 'semester-picker-list', 'exam-picker-body']) {
@@ -47,6 +121,7 @@ export function unmountGrades() {
     resources.dispose();
     resources.api.cancelRequest('grades');
     resources.api.cancelRequest('grades-picker');
+    resources.api.cancelRequest('grades-member-status');
     for (const id of ['semester-picker-modal', 'exam-picker-modal']) {
         closeUiModal(document.getElementById(id), { restoreFocus: false });
     }
@@ -205,6 +280,7 @@ export function gradesBuildEvaluationNotice({ blocked = [], retryScope = 'main',
 export function gradesGoToEvaluation() {
     resources.api.cancelRequest('grades');
     resources.api.cancelRequest('grades-picker');
+    resources.api.cancelRequest('grades-member-status');
     for (const id of ['semester-picker-modal', 'exam-picker-modal']) {
         closeUiModal(document.getElementById(id), { restoreFocus: false });
     }
@@ -260,6 +336,10 @@ async function fetchGradeData(url, signal, timeout = 35000) {
     try {
         const response = await resources.api.request(url, { signal, timeout });
         const data = await response.json();
+        if (data?.require_member) {
+            gradesRequireMemberDynamic = true;
+            syncGradesHolidayNotice();
+        }
         if (requiresEvaluation(data) || (data?.stale && hasEvaluationBlock(data))) {
             return { success: false, code: 'EVALUATION_REQUIRED' };
         }

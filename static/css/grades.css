@@ -1,5 +1,18 @@
 @layer components.workspace {
 .grades-dashboard-main { min-width: 0; }
+.grades-holiday-notice {
+    margin: 0 0 14px;
+    padding: 9px 14px;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-surface-soft);
+    background: color-mix(in srgb, var(--ui-accent-soft) 50%, var(--ui-surface));
+    color: var(--ui-muted);
+    font-size: var(--ui-text-sm);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+.grades-holiday-notice[hidden] { display: none; }
 .grade-query-status {
     grid-column: 1 / -1;
     display: flex;
@@ -116,6 +129,7 @@
 .grade-exam-status { font-size: 14px; }
 .grade-exam-status button { flex-shrink: 0; }
 @media (max-width: 768px) {
+    .grades-holiday-notice { margin-bottom: 12px; padding: 9px 12px; }
     .grades-dashboard-main .grades-query-toolbar { grid-template-columns: 1.2fr 1fr 1.2fr 1fr; gap: 4px; margin-bottom: 16px; }
     .grades-query-toolbar > .btn-secondary, .grades-more-queries > summary { padding-inline: 2px; font-size: 14px; gap: 4px; }
     .grades-query-toolbar .grades-more-queries { position: static; }

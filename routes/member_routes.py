@@ -9,6 +9,7 @@ from datetime import datetime
 from flask import Blueprint, request, jsonify
 from database import get_db
 from auth import require_binding
+from services import config_service
 from services.member_service import (
     extend_membership, member_now, membership_status, projected_expiry, _parse_datetime,
     _generate_md5,
@@ -69,6 +70,7 @@ def member_status(user):
         ).fetchone()
     status = membership_status(row)
     status['duration_days'] = MEMBER_DURATION_DAYS
+    status['grades_require_member'] = config_service.get_config().get('grades_require_member', True) is not False
     if not status['invalid_expiry']:
         try:
             status['projected_expiry'] = projected_expiry(row, member_now(), MEMBER_DURATION_DAYS).isoformat()

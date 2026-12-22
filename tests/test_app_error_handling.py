@@ -185,6 +185,59 @@ class AppErrorHandlingTests(unittest.TestCase):
                 self.assertEqual(soup.select_one('.member-support-note').get_text(strip=True),
                                  '你什么也不会额外得到，但是会让管理员很开心')
 
+    def test_grades_holiday_notice_rendering_and_member_status_flags(self):
+        from bs4 import BeautifulSoup
+        from flask import render_template
+
+        expected_copy = '当前查成绩仍可免费使用。放假查分高峰期为保障会员体验，查成绩将临时仅限会员开放，开学后恢复免费。'
+
+        with self.app.test_request_context('/'):
+            free_html = render_template('index.html', ad={}, grades_require_member=False)
+            free_soup = BeautifulSoup(free_html, 'html.parser')
+            notice = free_soup.select_one('#page-grades #grades-holiday-notice')
+            self.assertIsNotNone(notice)
+            self.assertTrue(notice.has_attr('hidden'))
+            self.assertEqual(notice.get_text(strip=True), expected_copy)
+
+            locked_html = render_template('index.html', ad={}, grades_require_member=True)
+            locked_soup = BeautifulSoup(locked_html, 'html.parser')
+            self.assertIsNone(locked_soup.select_one('#grades-holiday-notice'))
+
+            default_html = render_template('index.html', ad={})
+            default_soup = BeautifulSoup(default_html, 'html.parser')
+            self.assertIsNone(default_soup.select_one('#grades-holiday-notice'))
+
+        with tempfile.TemporaryDirectory() as directory:
+            sqlite_path = os.path.join(directory, 'member_notice.db')
+            base_cfg = {
+                'urp_urls': ['http://url1.test/urp/'],
+                'current_url_index': 0,
+                'database': {'type': 'sqlite', 'sqlite_path': sqlite_path},
+            }
+            database.init_db(base_cfg, admin_username='admin')
+            with database.get_db(base_cfg) as conn:
+                conn.execute(
+                    "INSERT INTO memberships (username, member_type, expire_time, create_time) VALUES (?, ?, ?, ?)",
+                    ('vip_user', 'basic', '2099-01-01T00:00:00', '2026-01-01T00:00:00'),
+                )
+
+            cases = [
+                ('free_user', False, False, False),
+                ('vip_user', False, True, False),
+                ('free_user', True, False, True),
+            ]
+            for username, require_member, expected_is_member, expected_require_flag in cases:
+                cfg = {**base_cfg, 'grades_require_member': require_member}
+                with self.subTest(username=username, require_member=require_member), \
+                     patch.object(config_service, 'get_config', return_value=cfg), \
+                     patch('database.get_config', return_value=cfg), \
+                     patch('auth.get_user_by_device', return_value={'username': username, 'device_id': 'dev-1'}):
+                    resp = self.client.get('/api/member/status', headers={'X-Device-ID': 'dev-1'})
+                    payload = resp.get_json()
+                    self.assertTrue(payload['success'])
+                    self.assertEqual(payload['data']['is_member'], expected_is_member)
+                    self.assertEqual(payload['data']['grades_require_member'], expected_require_flag)
+
     def test_request_url_is_snapshotted_before_view_dispatch(self):
         current = {'url': 'http://url1.test/'}
 
