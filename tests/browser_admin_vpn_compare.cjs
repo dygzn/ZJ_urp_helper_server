@@ -911,6 +911,168 @@ async function runCrossClientAndBoundaryScenarios(browser, { width, colorScheme,
             await context.close();
         }
     }
+
+    // 4. 首屏 P2 回归：首次配置 GET 晚于检测 POST 时正确初始化表单（含同配置、异配置补读及真正失败不掩盖）
+    {
+        // 4a. 首次 GET 延迟，期间点击“刷新检测”成功返回 2/4，再放行首次 GET -> 表单自动初始化且可编辑，无需手动刷新
+        const context = await browser.newContext({ viewport: { width, height: 960 }, colorScheme });
+        try {
+            const initialSettings = {
+                transport: 'auto',
+                direct_urls: [
+                    { url: 'http://192.168.16.207:9001/', enabled: true },
+                    { url: 'http://192.168.16.207:9002/', enabled: true },
+                    { url: 'http://192.168.16.207:9003/', enabled: true },
+                    { url: 'http://192.168.16.207:9004/', enabled: true },
+                ],
+            };
+            const initialFresh = makeComparisonFourPort();
+            const initialEmpty = makeComparison(
+                initialSettings.direct_urls.map(row => ({
+                    service: 'URP 教务系统', host: '192.168.16.207', port: Number(new URL(row.url).port),
+                    url: row.url, enabled: true,
+                    zerotier: { status: 'unknown', latency_ms: null, checked_at: null, reason: '尚未检测' },
+                    v5vpn: { status: 'unknown', latency_ms: null, checked_at: null, runtime_checked_at: BASE_TS, reason: '端口已授权，尚未验证本地套接字' },
+                })),
+                { checkedAt: null },
+            );
+            let releaseFirstGet = null;
+            let firstGetStartedResolve = null;
+            const firstGetStarted = new Promise(resolve => { firstGetStartedResolve = resolve; });
+            let getCalls = 0;
+
+            await context.route('**/*', async route => {
+                const pathname = new URL(route.request().url()).pathname;
+                if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
+                if (pathname.startsWith('/static/')) return route.fulfill({ path: root + pathname });
+                if (pathname === '/api/admin/auth') return route.fulfill({ json: { success: true } });
+                if (pathname === '/api/admin/config') return route.fulfill({ json: { success: true, config: {} } });
+                if (pathname === '/api/admin/urp-routing') {
+                    getCalls += 1;
+                    if (getCalls === 1) {
+                        firstGetStartedResolve?.();
+                        await new Promise(resolve => { releaseFirstGet = resolve; });
+                    }
+                    return route.fulfill({
+                        json: {
+                            success: true,
+                            settings: initialSettings,
+                            v5vpn: { online: true, ports: [9001, 9002, 9003], latency_ms: 22, checked_at: BASE_TS },
+                            routes: initialSettings.direct_urls.map(row => ({
+                                url: row.url, kind: 'direct', status: 'verified', in_flight: 0,
+                                attempts_15m: 1, attempts_today: 4, success_15m: 1, timeouts_15m: 0,
+                                failures_15m: 0, rejections_15m: 0, p95_ms: 120,
+                            })),
+                            vpn_comparison: initialEmpty,
+                            generated_at: SNAPSHOT_ISO,
+                        },
+                    });
+                }
+                if (pathname === '/api/admin/urp-routing/vpn-health') {
+                    return route.fulfill({
+                        json: {
+                            success: true,
+                            vpn_comparison: initialFresh,
+                            v5vpn: { online: true, ports: [9001, 9002, 9003], latency_ms: 22, checked_at: BASE_TS },
+                            generated_at: SNAPSHOT_ISO,
+                        },
+                    });
+                }
+                return route.fulfill({ json: { success: false } });
+            });
+
+            const page = await context.newPage();
+            page.setDefaultTimeout(5000);
+            const errs = [];
+            page.on('pageerror', error => errs.push(error.message));
+            await page.clock.install({ time: SNAPSHOT_MS });
+            await openConfigTab(page);
+
+            await firstGetStarted;
+            const section = page.locator('#urp-vpn-compare-section');
+            const table = page.locator('#urp-vpn-compare-table');
+            // 首次 GET 尚未返回时直接点击“刷新检测”
+            await page.getByRole('button', { name: '刷新检测' }).click();
+            await table.locator('td[data-vpn-status="ok"]').nth(3).waitFor();
+            assert.equal(await section.locator('[data-vpn-line="zerotier"] .urp-vpn-summary-ratio').textContent(), '2 / 4');
+            assert.equal(await section.locator('[data-vpn-line="v5vpn"] .urp-vpn-summary-ratio').textContent(), '2 / 4');
+
+            // 放行首次配置 GET -> 表单应立即初始化出 4 个启用勾选且可编辑，保留 2/4 最新检测结果，无失败提示
+            releaseFirstGet?.();
+            await page.waitForFunction(() => document.querySelectorAll('#urp-routing-direct-lines input[name="enabled"]:checked').length === 4);
+            assert.equal(await page.locator('#urp-routing-form fieldset').evaluate(el => el.disabled), false);
+            assert.equal(await page.locator('#urp-routing-mode').isDisabled(), false);
+            assert.equal(await page.locator('#urp-routing-config-status').textContent(), '');
+            assert.equal(await table.locator('td[data-vpn-status="ok"]').count(), 4);
+            assert.equal(await section.locator('[data-vpn-line="zerotier"] .urp-vpn-summary-ratio').textContent(), '2 / 4');
+            assert.equal(await section.locator('[data-vpn-line="v5vpn"] .urp-vpn-summary-ratio').textContent(), '2 / 4');
+            assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+
+            if (screenshotDir) {
+                fs.mkdirSync(screenshotDir, { recursive: true });
+                await page.evaluate(() => document.activeElement?.blur?.());
+                await page.clock.runFor(200);
+                await section.screenshot({ path: path.join(screenshotDir, `vpn-compare-asymmetric-${tag}.png`) });
+            }
+            assert.deepEqual(errs, []);
+        } finally {
+            await context.close();
+        }
+
+        // 4b. 首次 GET 真正返回 503 失败且晚于检测 POST：不得掩盖加载失败，表单应保持禁用并提示错误，同时保留检测结果
+        const failCtx = await browser.newContext({ viewport: { width, height: 960 }, colorScheme });
+        try {
+            const initialFresh = makeComparisonFourPort();
+            let releaseFailGet = null;
+            let failGetStartedResolve = null;
+            const failGetStarted = new Promise(resolve => { failGetStartedResolve = resolve; });
+
+            await failCtx.route('**/*', async route => {
+                const pathname = new URL(route.request().url()).pathname;
+                if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
+                if (pathname.startsWith('/static/')) return route.fulfill({ path: root + pathname });
+                if (pathname === '/api/admin/auth') return route.fulfill({ json: { success: true } });
+                if (pathname === '/api/admin/config') return route.fulfill({ json: { success: true, config: {} } });
+                if (pathname === '/api/admin/urp-routing') {
+                    failGetStartedResolve?.();
+                    await new Promise(resolve => { releaseFailGet = resolve; });
+                    return route.fulfill({ status: 503, json: { success: false, message: '教务线路统计暂不可用' } });
+                }
+                if (pathname === '/api/admin/urp-routing/vpn-health') {
+                    return route.fulfill({
+                        json: {
+                            success: true,
+                            vpn_comparison: initialFresh,
+                            v5vpn: { online: true, ports: [9001, 9002, 9003], latency_ms: 22, checked_at: BASE_TS },
+                            generated_at: SNAPSHOT_ISO,
+                        },
+                    });
+                }
+                return route.fulfill({ json: { success: false } });
+            });
+
+            const page = await failCtx.newPage();
+            page.setDefaultTimeout(5000);
+            const errs = [];
+            page.on('pageerror', error => errs.push(error.message));
+            await page.clock.install({ time: SNAPSHOT_MS });
+            await openConfigTab(page);
+
+            await failGetStarted;
+            const table = page.locator('#urp-vpn-compare-table');
+            await page.getByRole('button', { name: '刷新检测' }).click();
+            await table.locator('td[data-vpn-status="ok"]').nth(3).waitFor();
+
+            releaseFailGet?.();
+            await page.locator('#urp-routing-config-status').getByText(/加载失败/).waitFor();
+            assert.equal(await page.locator('#urp-routing-form fieldset').evaluate(el => el.disabled), true);
+            assert.equal(await page.locator('#urp-routing-mode').isDisabled(), true);
+            assert.equal(await table.locator('td[data-vpn-status="ok"]').count(), 4);
+            assert.deepEqual(errs, []);
+        } finally {
+            await failCtx.close();
+        }
+    }
 }
 
 (async () => {

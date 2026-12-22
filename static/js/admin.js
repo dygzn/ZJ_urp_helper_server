@@ -1945,6 +1945,11 @@ async function requestUrpRouting({ settings, recovery, keepComparison = false } 
                 urpVpnCompareState.pendingConfigSync = true;
                 return;
             }
+            if (!urpRoutingState.loaded) {
+                renderUrpRoutingStatus(form, data.settings, data.v5vpn);
+                fillUrpRoutingForm(form, data.settings);
+                setUrpRoutingMessage(configStatus, '');
+            }
             renderUrpRoutingUsage(data.routes, data.generated_at);
             return;
         }
@@ -2000,7 +2005,7 @@ async function requestUrpRouting({ settings, recovery, keepComparison = false } 
             submit.disabled = false;
             submit.textContent = '保存线路配置';
             fields.disabled = !urpRoutingState.loaded;
-            if (!urpRoutingState.loaded) {
+            if (!urpRoutingState.loaded && !urpVpnCompareState.pendingConfigSync) {
                 setUrpRoutingMessage(configStatus, '线路配置加载失败，请刷新线路用量。', true);
             }
             if (restoreSubmitFocus && document.activeElement === document.body) submit.focus();
