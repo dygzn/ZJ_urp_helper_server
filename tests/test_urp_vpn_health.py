@@ -1,0 +1,362 @@
+"""双 VPN（ZeroTier 与 V5VPN）独立端口可用性检测与接口测试。"""
+import json
+import os
+import socket
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import requests
+from flask import Flask
+from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
+
+from routes.admin_routes import admin_bp
+from services import config_service, urp_routing_store, urp_transport, urp_vpn_health
+
+
+PORTS = (9001, 9002, 9003, 9004)
+CAMPUS_URLS = [f'http://192.168.16.207:{port}/' for port in PORTS]
+def _http_response(status_line, body=b'', extra_headers=b''):
+    return (
+        status_line + b'\r\n'
+        b'Content-Type: text/html; charset=utf-8\r\n'
+        b'Connection: close\r\n'
+        + extra_headers
+        + f'Content-Length: {len(body)}\r\n\r\n'.encode('ascii')
+        + body
+    )
+
+
+LOGIN_HTML = _http_response(b'HTTP/1.1 200 OK', b'<form name="loginForm" action="loginAction.do"></form>')
+NON_LOGIN_HTML = _http_response(b'HTTP/1.1 200 OK', b'<html><body>ok</body></html>')
+REDIRECT_RESPONSE = _http_response(
+    b'HTTP/1.1 302 Found',
+    b'',
+    b'Location: http://192.168.16.207:9001/other\r\n',
+)
+
+
+def _make_response(status_code, body=b'', headers=None):
+    resp = requests.Response()
+    resp.status_code = status_code
+    resp._content = body
+    resp._content_consumed = True
+    resp.headers.update(headers or {})
+    return resp
+
+
+class DualVpnPortHealthTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(urp_transport, '_RUNTIME', self.root))
+        self.enterContext(patch.object(config_service, 'CONFIG_FILE', str(self.root / 'config.json')))
+        self.enterContext(patch.dict(os.environ, {
+            'ADMIN_KEY': 'test-admin-secret',
+            'URP_ROUTING_DB_PATH': str(self.root / 'routing.db'),
+        }))
+        self.settings = {
+            'transport': 'auto',
+            'direct_urls': [{'url': url, 'enabled': True} for url in CAMPUS_URLS],
+        }
+        config_service.save_config({'urp_routing': self.settings})
+        self.app = Flask(__name__)
+        self.app.register_blueprint(admin_bp)
+        self.client = self.app.test_client()
+        self.headers = {'X-Admin-Key': 'test-admin-secret'}
+
+    def write_v5_status(self, *, online=True, ports=(9001, 9002, 9003, 9004), latency_ms=15, checked_at=None):
+        payload = {
+            'online': online,
+            'ports': list(ports),
+            'latency_ms': latency_ms,
+            'checked_at': int(time.time()) if checked_at is None else checked_at,
+        }
+        (self.root / 'status.json').write_text(json.dumps(payload), encoding='utf-8')
+        return payload
+
+    def serve_unix_socket(self, port, response_bytes, *, count=1):
+        sock_path = self.root / f'{port}.sock'
+        if sock_path.exists():
+            sock_path.unlink()
+        listener = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        listener.bind(str(sock_path))
+        listener.listen(4)
+        listener.settimeout(3)
+        received = []
+
+        def handle():
+            for _ in range(count):
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    break
+                with conn:
+                    conn.settimeout(2)
+                    data = b''
+                    while b'\r\n\r\n' not in data:
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            break
+                        data += chunk
+                    received.append(data)
+                    conn.sendall(response_bytes)
+
+        worker = threading.Thread(target=handle, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 3)
+        return received
+
+    def serve_tcp_http(self, response_bytes, *, count=1):
+        listener = self.enterContext(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(('127.0.0.1', 0))
+        port = listener.getsockname()[1]
+        listener.listen(4)
+        listener.settimeout(3)
+        received = []
+
+        def handle():
+            for _ in range(count):
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    break
+                with conn:
+                    conn.settimeout(2)
+                    data = b''
+                    while b'\r\n\r\n' not in data:
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            break
+                        data += chunk
+                    received.append(data)
+                    conn.sendall(response_bytes)
+
+        worker = threading.Thread(target=handle, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 3)
+        return port, received
+
+    def test_both_lines_ok_and_credentials_not_sent(self):
+        settings = {'transport': 'zerotier', 'direct_urls': [{'url': CAMPUS_URLS[0], 'enabled': True}]}
+        config_service.save_config({'urp_routing': settings})
+        self.write_v5_status(ports=[9001])
+        v5_received = self.serve_unix_socket(9001, LOGIN_HTML)
+
+        def fake_direct(url, **kwargs):
+            return {'status': 'ok', 'latency_ms': 11, 'reason': ''}
+
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', side_effect=fake_direct):
+            data = urp_vpn_health.refresh_vpn_port_comparison(settings)
+
+        self.assertEqual(data['lines']['zerotier']['available'], 1)
+        self.assertEqual(data['lines']['zerotier']['total'], 1)
+        self.assertEqual(data['lines']['v5vpn']['available'], 1)
+        self.assertEqual(data['lines']['v5vpn']['total'], 1)
+        row = data['rows'][0]
+        self.assertEqual(row['zerotier']['status'], 'ok')
+        self.assertEqual(row['v5vpn']['status'], 'ok')
+        self.assertIsNotNone(row['v5vpn']['latency_ms'])
+        self.assertEqual(len(v5_received), 1)
+        self.assertNotIn(b'Cookie:', v5_received[0])
+        self.assertNotIn(b'Authorization:', v5_received[0])
+
+    def test_opposite_results_on_same_port_and_auto_mode_never_falls_back(self):
+        # transport='auto' 下，9001 ZeroTier 失败但 V5VPN 成功，9002 ZeroTier 成功但 V5VPN 本地套接字失败。
+        settings = {
+            'transport': 'auto',
+            'direct_urls': [
+                {'url': CAMPUS_URLS[0], 'enabled': True},
+                {'url': CAMPUS_URLS[1], 'enabled': True},
+            ],
+        }
+        config_service.save_config({'urp_routing': settings})
+        self.write_v5_status(ports=[9001, 9002])
+        self.serve_unix_socket(9001, LOGIN_HTML)
+        # 故意不创建 9002.sock，即使 status.json 宣称 9002 在线，本地套接字检测必须报失败。
+
+        def direct_send(adapter_self, request, **kwargs):
+            if request.url == CAMPUS_URLS[0]:
+                raise requests.exceptions.ConnectTimeout('direct timeout')
+            return _make_response(200, b'<form name="loginForm" action="loginAction.do"></form>')
+
+        with patch.object(urp_vpn_health._DirectProbeAdapter, 'send', autospec=True, side_effect=direct_send):
+            data = urp_vpn_health.refresh_vpn_port_comparison(settings)
+
+        row_9001, row_9002 = data['rows']
+        self.assertEqual(row_9001['zerotier']['status'], 'failed')
+        self.assertEqual(row_9001['zerotier']['reason'], '连接超时')
+        self.assertEqual(row_9001['v5vpn']['status'], 'ok')
+
+        self.assertEqual(row_9002['zerotier']['status'], 'ok')
+        self.assertEqual(row_9002['v5vpn']['status'], 'failed')
+        self.assertIn('本地套接字', row_9002['v5vpn']['reason'])
+
+        self.assertEqual(data['lines']['zerotier']['available'], 1)
+        self.assertEqual(data['lines']['zerotier']['failed'], 1)
+        self.assertEqual(data['lines']['v5vpn']['available'], 1)
+        self.assertEqual(data['lines']['v5vpn']['failed'], 1)
+
+    def test_partial_failure_both_failed_and_unauthorized_port_never_dialed(self):
+        self.write_v5_status(ports=[9001, 9002])
+        self.serve_unix_socket(9001, LOGIN_HTML)
+        self.serve_unix_socket(9002, LOGIN_HTML)
+        # 即使 9003.sock 存在，9003 不在 status.json 授权交集中，绝不允许拨号。
+        v5_9003 = self.serve_unix_socket(9003, LOGIN_HTML)
+
+        def fake_direct(url, **kwargs):
+            if url in (CAMPUS_URLS[0], CAMPUS_URLS[2]):
+                return {'status': 'ok', 'latency_ms': 14, 'reason': ''}
+            return {'status': 'failed', 'latency_ms': None, 'reason': '无法建立直连连接'}
+
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', side_effect=fake_direct):
+            data = urp_vpn_health.refresh_vpn_port_comparison(self.settings)
+
+        self.assertEqual(v5_9003, [])
+        statuses = [(row['port'], row['zerotier']['status'], row['v5vpn']['status']) for row in data['rows']]
+        self.assertEqual(statuses, [
+            (9001, 'ok', 'ok'),
+            (9002, 'failed', 'ok'),
+            (9003, 'ok', 'failed'),
+            (9004, 'failed', 'failed'),
+        ])
+        self.assertEqual(data['lines']['zerotier']['available'], 2)
+        self.assertEqual(data['lines']['zerotier']['total'], 4)
+        self.assertEqual(data['lines']['v5vpn']['available'], 2)
+        self.assertEqual(data['lines']['v5vpn']['total'], 4)
+
+    def test_never_infers_from_old_route_history_or_v5_summary_and_preserves_production_state(self):
+        settings = {'transport': 'auto', 'direct_urls': [{'url': CAMPUS_URLS[0], 'enabled': True}]}
+        config_service.save_config({'urp_routing': settings})
+        # 预先写入历史成功与已验证记录，同时写在线 status.json，但未执行按线路独立检测。
+        probe = urp_routing_store.claim_route_probe(CAMPUS_URLS[0], now=1000)
+        urp_routing_store.finish_route_probe(probe, success=True)
+        lease = urp_routing_store.reserve_login([CAMPUS_URLS[0]], source='web', now=1005)
+        urp_routing_store.settle_login(lease, 'success', now=1006)
+        self.write_v5_status(ports=[9001], checked_at=1010)
+
+        snapshot = urp_vpn_health.get_vpn_port_comparison(settings, now=1015)
+        self.assertEqual(snapshot['rows'][0]['zerotier']['status'], 'unknown')
+        self.assertEqual(snapshot['rows'][0]['v5vpn']['status'], 'unknown')
+        self.assertEqual(snapshot['lines']['zerotier']['available'], 0)
+        self.assertEqual(snapshot['lines']['v5vpn']['available'], 0)
+
+        # 将生产路由置为 quarantined，再执行双线路独立检测（均成功），生产路由必须保持 quarantined 且不增加 login_attempts。
+        urp_routing_store.mark_route_unavailable(CAMPUS_URLS[0], 1020)
+        before_metrics = urp_routing_store.get_login_metrics(settings, now=1025)
+        self.assertEqual(before_metrics[0]['status'], 'quarantined')
+        self.assertEqual(before_metrics[0]['attempts_15m'], 1)
+
+        self.write_v5_status(ports=[9001], checked_at=1025)
+        self.serve_unix_socket(9001, LOGIN_HTML)
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', return_value={'status': 'ok', 'latency_ms': 9, 'reason': ''}):
+            refreshed = urp_vpn_health.refresh_vpn_port_comparison(settings, now=1026)
+
+        self.assertEqual(refreshed['rows'][0]['zerotier']['status'], 'ok')
+        self.assertEqual(refreshed['rows'][0]['v5vpn']['status'], 'ok')
+        after_metrics = urp_routing_store.get_login_metrics(settings, now=1026)
+        self.assertEqual(after_metrics[0]['status'], 'quarantined')
+        self.assertEqual(after_metrics[0]['attempts_15m'], 1)
+
+    def test_missing_stale_unsupported_and_disabled_states(self):
+        settings = {
+            'transport': 'zerotier',
+            'direct_urls': [
+                {'url': CAMPUS_URLS[0], 'enabled': True},
+                {'url': CAMPUS_URLS[1], 'enabled': False},
+                {'url': 'https://urp-custom.example.edu/', 'enabled': True},
+            ],
+        }
+        # 1. 缺失 status.json 且无探测记录
+        snap_missing = urp_vpn_health.get_vpn_port_comparison(settings, now=2000)
+        self.assertEqual(snap_missing['rows'][0]['zerotier']['status'], 'unknown')
+        self.assertEqual(snap_missing['rows'][0]['v5vpn']['status'], 'unknown')
+        self.assertIn('状态文件', snap_missing['rows'][0]['v5vpn']['reason'])
+        self.assertEqual(snap_missing['rows'][1]['zerotier']['status'], 'disabled')
+        self.assertEqual(snap_missing['rows'][1]['v5vpn']['status'], 'disabled')
+        self.assertEqual(snap_missing['rows'][2]['zerotier']['status'], 'unknown')
+        self.assertEqual(snap_missing['rows'][2]['v5vpn']['status'], 'unsupported')
+        self.assertEqual(snap_missing['lines']['zerotier']['total'], 2)
+        self.assertEqual(snap_missing['lines']['zerotier']['disabled'], 1)
+        self.assertEqual(snap_missing['lines']['v5vpn']['total'], 1)
+        self.assertEqual(snap_missing['lines']['v5vpn']['unsupported'], 1)
+        self.assertEqual(snap_missing['lines']['v5vpn']['disabled'], 1)
+
+        # 2. 过期：status.json 超过 150s，且已写入的 ZeroTier 记录超过 150s
+        self.write_v5_status(ports=[9001], checked_at=2000)
+        urp_routing_store.record_vpn_line_health(
+            'zerotier', CAMPUS_URLS[0], status='failed', checked_at=2000, latency_ms=None, reason='连接超时',
+        )
+        urp_routing_store.record_vpn_line_health(
+            'v5vpn', CAMPUS_URLS[0], status='ok', checked_at=2000, latency_ms=17, reason='',
+        )
+        snap_stale = urp_vpn_health.get_vpn_port_comparison(settings, now=2152)
+        self.assertEqual(snap_stale['rows'][0]['zerotier']['status'], 'stale')
+        self.assertEqual(snap_stale['rows'][0]['zerotier']['checked_at'], 2000)
+        self.assertIn('连接超时', snap_stale['rows'][0]['zerotier']['reason'])
+        self.assertEqual(snap_stale['rows'][0]['v5vpn']['status'], 'stale')
+        self.assertEqual(snap_stale['rows'][0]['v5vpn']['checked_at'], 2000)
+        self.assertEqual(snap_stale['rows'][0]['v5vpn']['latency_ms'], 17)
+
+        # 过期时刷新不得拨号 V5VPN 套接字，也不得探测停用线路
+        v5_9001 = self.serve_unix_socket(9001, LOGIN_HTML)
+        probed_urls = []
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', side_effect=lambda u, **kw: (probed_urls.append(u), {'status': 'ok', 'latency_ms': 5, 'reason': ''})[1]):
+            refreshed_stale = urp_vpn_health.refresh_vpn_port_comparison(settings, now=2160)
+        self.assertEqual(v5_9001, [])
+        self.assertNotIn(CAMPUS_URLS[1], probed_urls)
+        self.assertEqual(refreshed_stale['rows'][0]['v5vpn']['status'], 'stale')
+
+    def test_no_redirect_no_env_proxy_and_non_login_page_rejected(self):
+        port_login, _ = self.serve_tcp_http(LOGIN_HTML)
+        port_redir, _ = self.serve_tcp_http(REDIRECT_RESPONSE)
+        port_plain, _ = self.serve_tcp_http(NON_LOGIN_HTML)
+        # 故意注入不可达环境代理，确保 probe_zerotier_url 完全忽略环境代理。
+        with patch.dict(os.environ, {'HTTP_PROXY': 'http://127.0.0.1:1', 'HTTPS_PROXY': 'http://127.0.0.1:1'}):
+            ok_res = urp_vpn_health.probe_zerotier_url(f'http://127.0.0.1:{port_login}/')
+            redir_res = urp_vpn_health.probe_zerotier_url(f'http://127.0.0.1:{port_redir}/')
+            plain_res = urp_vpn_health.probe_zerotier_url(f'http://127.0.0.1:{port_plain}/')
+
+        self.assertEqual(ok_res['status'], 'ok')
+        self.assertEqual(redir_res['status'], 'failed')
+        self.assertIn('重定向', redir_res['reason'])
+        self.assertEqual(plain_res['status'], 'failed')
+        self.assertIn('不是教务登录页', plain_res['reason'])
+
+    def test_api_requires_admin_auth_and_rejects_arbitrary_targets(self):
+        # 无权限 403
+        self.assertEqual(self.client.get('/api/admin/urp-routing/vpn-health').status_code, 403)
+        self.assertEqual(self.client.post('/api/admin/urp-routing/vpn-health').status_code, 403)
+        self.assertEqual(
+            self.client.post('/api/admin/urp-routing/vpn-health', headers={'X-Admin-Key': 'wrong'}).status_code,
+            403,
+        )
+
+        # 拒绝任意目标参数（JSON 与 Query）
+        for resp in (
+            self.client.post('/api/admin/urp-routing/vpn-health', headers=self.headers, json={'url': 'http://127.0.0.1:22/'}),
+            self.client.post('/api/admin/urp-routing/vpn-health?url=http://127.0.0.1:22/', headers=self.headers),
+            self.client.get('/api/admin/urp-routing/vpn-health?host=127.0.0.1', headers=self.headers),
+        ):
+            self.assertEqual(resp.status_code, 400)
+            self.assertFalse(resp.json['success'])
+
+        # 合法鉴权读写
+        get_resp = self.client.get('/api/admin/urp-routing/vpn-health', headers=self.headers)
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertTrue(get_resp.json['success'])
+        self.assertEqual(len(get_resp.json['vpn_comparison']['rows']), 4)
+
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', return_value={'status': 'ok', 'latency_ms': 10, 'reason': ''}):
+            post_resp = self.client.post('/api/admin/urp-routing/vpn-health', headers=self.headers)
+        self.assertEqual(post_resp.status_code, 200)
+        self.assertTrue(post_resp.json['success'])
+        self.assertEqual(post_resp.json['vpn_comparison']['lines']['zerotier']['available'], 4)
+        self.assertEqual(post_resp.headers.get('Cache-Control'), 'no-store')
+
+
+if __name__ == '__main__':
+    unittest.main()

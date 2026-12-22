@@ -315,6 +315,32 @@
                                 </div>
                             </template>
                         </section>
+                        <section class="config-section urp-vpn-compare" id="urp-vpn-compare-section" aria-labelledby="urp-vpn-compare-title">
+                            <div class="urp-vpn-compare-heading">
+                                <div>
+                                    <h3 id="urp-vpn-compare-title">双 VPN 端口可用性对照</h3>
+                                    <p class="config-desc urp-vpn-compare-note">ZeroTier 直连经服务器系统路由检测，未确认具体网卡；V5VPN 仅检测校园 9001 至 9004 中已授权端口的本地套接字。无凭据登录页校验，不影响当前路由状态。</p>
+                                    <p id="urp-vpn-compare-snapshot" class="config-desc urp-vpn-compare-snapshot" hidden>最近检测（北京时间） <time></time></p>
+                                </div>
+                                <button class="btn-secondary urp-vpn-compare-refresh" id="urp-vpn-compare-refresh" type="button">刷新检测</button>
+                            </div>
+                            <p id="urp-vpn-compare-status" class="hint-message urp-routing-message urp-vpn-compare-status" role="status"></p>
+                            <div id="urp-vpn-compare-body" class="urp-vpn-compare-body">
+                                <div id="urp-vpn-compare-summary" class="urp-vpn-compare-summary" hidden></div>
+                                <div class="urp-vpn-compare-table-wrap">
+                                    <table id="urp-vpn-compare-table" class="urp-vpn-compare-table" role="table" aria-labelledby="urp-vpn-compare-title" hidden>
+                                        <thead role="rowgroup">
+                                            <tr role="row">
+                                                <th scope="col" role="columnheader">服务与端口</th>
+                                                <th scope="col" role="columnheader">ZeroTier</th>
+                                                <th scope="col" role="columnheader">V5VPN</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody role="rowgroup"></tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </section>
                         <section class="config-section" aria-labelledby="urp-routing-usage-title">
                             <div class="urp-routing-usage-heading">
                                 <div>

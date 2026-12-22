@@ -17,30 +17,77 @@ from services.config_service import (
 
 
 _RUNTIME = Path('/run/urp-v5vpn')
+V5VPN_STATUS_TTL = 150
+
+
+def inspect_v5vpn_runtime(now=None):
+    """Inspect local V5VPN daemon status.json without falling back or mutating state."""
+    current = time.time() if now is None else now
+    base = {
+        'state': 'missing',
+        'online': False,
+        'ports': [],
+        'latency_ms': None,
+        'checked_at': None,
+        'reason': '未检测到 V5VPN 状态文件',
+    }
+    try:
+        raw = (_RUNTIME / 'status.json').read_bytes()
+    except FileNotFoundError:
+        return base
+    except OSError:
+        return {**base, 'reason': '无法读取 V5VPN 状态文件'}
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {**base, 'state': 'unknown', 'reason': 'V5VPN 状态文件无效'}
+    if not isinstance(data, dict):
+        return {**base, 'state': 'unknown', 'reason': 'V5VPN 状态文件无效'}
+    checked = data.get('checked_at')
+    if type(checked) not in (int, float) or not 0 < checked <= current:
+        return {**base, 'state': 'unknown', 'reason': 'V5VPN 状态时间无效'}
+    checked_at = int(checked)
+    if current - checked > V5VPN_STATUS_TTL:
+        return {
+            **base,
+            'state': 'stale',
+            'checked_at': checked_at,
+            'reason': f'V5VPN 状态已过期（超过 {V5VPN_STATUS_TTL} 秒未更新）',
+        }
+    if data.get('online') is not True or not isinstance(data.get('ports'), list):
+        return {
+            **base,
+            'state': 'offline',
+            'checked_at': checked_at,
+            'reason': 'V5VPN 服务离线',
+        }
+    ports = sorted({p for p in data['ports'] if type(p) is int and p in _CAMPUS_PORTS})
+    if not ports:
+        return {
+            **base,
+            'state': 'offline',
+            'checked_at': checked_at,
+            'reason': 'V5VPN 未授权可用教务端口',
+        }
+    latency = data.get('latency_ms')
+    return {
+        'state': 'online',
+        'online': True,
+        'ports': ports,
+        'latency_ms': latency if type(latency) is int and latency >= 0 else None,
+        'checked_at': checked_at,
+        'reason': '',
+    }
 
 
 def get_v5vpn_status():
-    status = {'online': False, 'ports': [], 'latency_ms': None, 'checked_at': None}
-    try:
-        data = json.loads((_RUNTIME / 'status.json').read_bytes())
-    except (OSError, ValueError, RecursionError):
-        return status
-    if not isinstance(data, dict):
-        return status
-    checked = data.get('checked_at')
-    now = time.time()
-    if type(checked) not in (int, float) or not 0 < checked <= now:
-        return status
-    status['checked_at'] = int(checked)
-    if now - checked > 150 or data.get('online') is not True or not isinstance(data.get('ports'), list):
-        return status
-    ports = sorted({p for p in data['ports'] if type(p) is int and p in _CAMPUS_PORTS})
-    if ports:
-        status.update(online=True, ports=ports)
-        latency = data.get('latency_ms')
-        if type(latency) is int and latency >= 0:
-            status['latency_ms'] = latency
-    return status
+    runtime = inspect_v5vpn_runtime()
+    return {
+        'online': runtime['online'],
+        'ports': runtime['ports'],
+        'latency_ms': runtime['latency_ms'],
+        'checked_at': runtime['checked_at'],
+    }
 
 
 def validate_v5vpn_availability(settings, status):

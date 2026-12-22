@@ -92,6 +92,21 @@ def _transaction(*, write=False):
                 PRAGMA user_version = 4;
                 COMMIT;
             ''')
+        if version < 5:
+            connection.executescript('''
+                BEGIN IMMEDIATE;
+                CREATE TABLE IF NOT EXISTS vpn_line_health (
+                    transport TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    checked_at REAL NOT NULL,
+                    latency_ms INTEGER,
+                    reason TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (transport, url)
+                );
+                PRAGMA user_version = 5;
+                COMMIT;
+            ''')
         connection.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         yield connection
 
@@ -438,3 +453,50 @@ def get_login_metrics(settings, *, now=None, require_verified=None):
                 status = _status(_health(connection, url, now), now)
             rows.append({'url': url, 'kind': kind, 'status': status, **_route_metrics(connection, url, now, today)})
     return rows
+
+
+_LINE_HEALTH_TRANSPORTS = frozenset({'zerotier', 'v5vpn'})
+_LINE_HEALTH_STATES = frozenset({'ok', 'failed'})
+
+
+def record_vpn_line_health(transport, url, *, status, checked_at, latency_ms=None, reason=''):
+    """按 (transport, url) 独立记录线路探测结果，不改动生产路由健康状态。"""
+    if transport not in _LINE_HEALTH_TRANSPORTS:
+        raise ValueError('仅支持分别记录 zerotier 或 v5vpn 线路状态')
+    if status not in _LINE_HEALTH_STATES:
+        raise ValueError('无效的线路检测状态')
+    latency = None if latency_ms is None else max(0, int(latency_ms))
+    clean_reason = str(reason or '')[:200]
+    with _transaction(write=True) as connection:
+        connection.execute('''
+            INSERT INTO vpn_line_health (transport, url, status, checked_at, latency_ms, reason)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(transport, url) DO UPDATE SET
+                status = excluded.status,
+                checked_at = excluded.checked_at,
+                latency_ms = excluded.latency_ms,
+                reason = excluded.reason
+            WHERE vpn_line_health.checked_at <= excluded.checked_at
+        ''', (transport, url, status, float(checked_at), latency, clean_reason))
+
+
+def load_vpn_line_health(urls=()):
+    """按 (transport, url) 读取已记录的双线路探测结果。"""
+    urls = tuple(dict.fromkeys(urls))
+    with _transaction() as connection:
+        if urls:
+            placeholders = ','.join('?' for _ in urls)
+            rows = connection.execute(
+                f'SELECT transport, url, status, checked_at, latency_ms, reason '
+                f'FROM vpn_line_health WHERE url IN ({placeholders})',
+                urls,
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                'SELECT transport, url, status, checked_at, latency_ms, reason FROM vpn_line_health'
+            ).fetchall()
+    return {
+        (row['transport'], row['url']): dict(row)
+        for row in rows
+        if row['transport'] in _LINE_HEALTH_TRANSPORTS
+    }

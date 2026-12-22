@@ -579,6 +579,7 @@ def admin_switch_url():
 def admin_urp_routing():
     from services.urp_routing_store import can_probe_url, get_login_metrics
     from services.urp_transport import get_v5vpn_status, validate_v5vpn_availability
+    from services.urp_vpn_health import get_vpn_port_comparison
 
     v5vpn = get_v5vpn_status()
 
@@ -599,15 +600,54 @@ def admin_urp_routing():
     generated_at = datetime.now(BEIJING_TIME)
     try:
         routes = get_login_metrics(settings, now=generated_at.timestamp())
+        vpn_comparison = get_vpn_port_comparison(settings, now=generated_at.timestamp())
     except (OSError, sqlite3.Error):
         if not saved:
             return jsonify(success=False, message='教务线路统计暂不可用，请稍后刷新。'), 503
-        return jsonify(success=True, settings=settings, routes=[], v5vpn=v5vpn, generated_at=generated_at.isoformat(),
-                       message='线路配置已保存，统计暂不可用。')
+        return jsonify(success=True, settings=settings, routes=[], v5vpn=v5vpn, vpn_comparison=None,
+                       generated_at=generated_at.isoformat(), message='线路配置已保存，统计暂不可用。')
     for route in routes:
         if route['kind'] == 'direct' and route['status'] == 'quarantined':
             route['recovery'] = 'server' if can_probe_url(route['url']) else 'manual'
-    return jsonify(success=True, settings=settings, routes=routes, v5vpn=v5vpn, generated_at=generated_at.isoformat())
+    return jsonify(success=True, settings=settings, routes=routes, v5vpn=v5vpn,
+                   vpn_comparison=vpn_comparison, generated_at=generated_at.isoformat())
+
+
+@admin_bp.route('/api/admin/urp-routing/vpn-health', methods=['GET', 'POST'])
+@require_admin
+def admin_urp_vpn_health():
+    from services.urp_transport import get_v5vpn_status
+    from services.urp_vpn_health import get_vpn_port_comparison, refresh_vpn_port_comparison
+
+    if request.args:
+        return jsonify(success=False, message='仅支持检测后台已配置的服务，不接受自定义检测目标。'), 400
+    if request.method == 'POST':
+        raw = request.get_data(as_text=True).strip()
+        if raw:
+            payload = request.get_json(silent=True)
+            if not isinstance(payload, dict) or bool(payload):
+                return jsonify(success=False, message='仅支持检测后台已配置的服务，不接受自定义检测目标。'), 400
+
+    settings = get_urp_routing()
+    try:
+        if request.method == 'POST':
+            vpn_comparison = refresh_vpn_port_comparison(settings)
+        else:
+            vpn_comparison = get_vpn_port_comparison(settings)
+    except (OSError, sqlite3.Error):
+        return jsonify(success=False, message='双线路检测状态暂不可用，请稍后刷新。'), 503
+
+    generated_at = datetime.now(BEIJING_TIME)
+    return (
+        jsonify(
+            success=True,
+            vpn_comparison=vpn_comparison,
+            v5vpn=get_v5vpn_status(),
+            generated_at=generated_at.isoformat(),
+        ),
+        200,
+        {'Cache-Control': 'no-store'},
+    )
 
 
 @admin_bp.post('/api/admin/urp-routing/recover')
