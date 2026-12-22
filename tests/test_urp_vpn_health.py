@@ -1,5 +1,6 @@
 """双 VPN（ZeroTier 与 V5VPN）独立端口可用性检测与接口测试。"""
 import json
+import multiprocessing
 import os
 import socket
 import sqlite3
@@ -47,6 +48,34 @@ def _make_response(status_code, body=b'', headers=None):
     resp._content_consumed = True
     resp.headers.update(headers or {})
     return resp
+
+
+def _mp_worker_refresh(db_path, runtime_dir, config_file, gate_file, done_file, now_val, slow_port):
+    """独立子进程复现：9001 迅速成功、9002 阻塞等待 gate_file，验证不覆盖他进程更新的 9001 失败记录。"""
+    os.environ['URP_ROUTING_DB_PATH'] = db_path
+    with patch.object(urp_transport, '_RUNTIME', Path(runtime_dir)), \
+            patch.object(config_service, 'CONFIG_FILE', config_file):
+        def fake_probe(url, **kwargs):
+            if url.endswith(f':{slow_port}/'):
+                Path(done_file).write_text('9001-ready', encoding='utf-8')
+                deadline = time.monotonic() + 5
+                while not Path(gate_file).exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                return {'status': 'ok', 'latency_ms': 30, 'reason': ''}
+            return {'status': 'ok', 'latency_ms': 10, 'reason': ''}
+
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', side_effect=fake_probe):
+            urp_vpn_health.refresh_vpn_port_comparison(now=now_val)
+
+
+def _mp_worker_late_write(db_path, url, status, checked_at, write_now):
+    os.environ['URP_ROUTING_DB_PATH'] = db_path
+    urp_routing_store.record_vpn_line_health(
+        'zerotier', url, status=status, checked_at=checked_at,
+        latency_ms=10 if status == 'ok' else None,
+        reason='' if status == 'ok' else '连接超时',
+        now=write_now,
+    )
 
 
 class DualVpnPortHealthTests(unittest.TestCase):
@@ -371,6 +400,8 @@ class DualVpnPortHealthTests(unittest.TestCase):
         cases = [
             (b'<html><!-- <form name="loginForm" action="loginAction.do"></form> --></html>', 'failed'),
             (b'<form name="loginformBackup" action="/maintenance"></form><!-- loginAction.do -->', 'failed'),
+            (b'<form name="loginform" action="loginAction.do"></form>', 'failed'),
+            (b'<form name=" loginForm " action="loginAction.do"></form>', 'failed'),
             (b'<form name="loginForm" action="/maintenance.do"></form><!-- loginAction.do -->', 'failed'),
             (b'<template><form name="loginForm" action="loginAction.do"></form></template>', 'failed'),
             (b'<noscript><form name="loginForm" action="loginAction.do"></form></noscript>', 'failed'),
@@ -381,6 +412,131 @@ class DualVpnPortHealthTests(unittest.TestCase):
             port, _ = self.serve_tcp_http(_http_response(b'HTTP/1.1 200 OK', body))
             res = urp_vpn_health.probe_zerotier_url(f'http://127.0.0.1:{port}/')
             self.assertEqual(res['status'], expected, msg=f'body={body!r} got={res!r}')
+
+    def test_unified_ttl_boundary_149_150_151_and_fractional_subsecond(self):
+        settings = {'transport': 'zerotier', 'direct_urls': [{'url': CAMPUS_URLS[0], 'enabled': True}]}
+        urp_routing_store.record_vpn_line_health(
+            'zerotier', CAMPUS_URLS[0], status='ok', checked_at=1797956000.0, latency_ms=10, reason='', now=1797956000.0,
+        )
+        self.write_v5_status(ports=[9001], checked_at=1797956000)
+        urp_routing_store.record_vpn_line_health(
+            'v5vpn', CAMPUS_URLS[0], status='ok', checked_at=1797956000.0, latency_ms=15, reason='', now=1797956000.0,
+        )
+
+        # 149s -> 均有效
+        at_149 = urp_vpn_health.get_vpn_port_comparison(settings, now=1797956149.0)
+        self.assertEqual(at_149['rows'][0]['zerotier']['status'], 'ok')
+        self.assertEqual(at_149['rows'][0]['v5vpn']['status'], 'ok')
+        self.assertAlmostEqual(at_149['rows'][0]['zerotier']['expires_at'], 1797956150.0)
+
+        # 恰好 150s -> 前后端统一过期
+        at_150 = urp_vpn_health.get_vpn_port_comparison(settings, now=1797956150.0)
+        self.assertEqual(at_150['rows'][0]['zerotier']['status'], 'stale')
+        self.assertEqual(at_150['rows'][0]['v5vpn']['status'], 'stale')
+
+        # 151s & 300s -> 持续过期
+        for offset in (151.0, 300.0):
+            snap = urp_vpn_health.get_vpn_port_comparison(settings, now=1797956000.0 + offset)
+            self.assertEqual(snap['rows'][0]['zerotier']['status'], 'stale')
+            self.assertEqual(snap['rows'][0]['v5vpn']['status'], 'stale')
+
+        # 亚秒边界：1797956000.9 于 1797956150.1 读取（真实 149.2 秒），仍 ok 且携带精确 expires_at 与 snapshot_ts
+        urp_routing_store.record_vpn_line_health(
+            'zerotier', CAMPUS_URLS[0], status='ok', checked_at=1797956000.9, latency_ms=10, reason='', now=1797956001.0,
+        )
+        frac = urp_vpn_health.get_vpn_port_comparison(settings, now=1797956150.1)
+        self.assertEqual(frac['rows'][0]['zerotier']['status'], 'ok')
+        self.assertAlmostEqual(frac['rows'][0]['zerotier']['expires_at'], 1797956150.9)
+        self.assertAlmostEqual(frac['snapshot_ts'], 1797956150.1)
+
+    def test_v5_readonly_offline_observation_invalidates_pre_outage_success_after_recovery(self):
+        settings = {'transport': 'v5vpn', 'direct_urls': [{'url': CAMPUS_URLS[0], 'enabled': True}]}
+        self.write_v5_status(online=True, ports=[9001], checked_at=1400)
+        urp_routing_store.record_vpn_line_health(
+            'v5vpn', CAMPUS_URLS[0], status='ok', checked_at=1400.0, latency_ms=21, reason='', now=1400.0,
+        )
+        # 1. 只读 GET 观察到 1500 离线
+        self.write_v5_status(online=False, ports=[], checked_at=1500)
+        offline_snap = urp_vpn_health.get_vpn_port_comparison(settings, now=1500)
+        self.assertEqual(offline_snap['rows'][0]['v5vpn']['status'], 'failed')
+
+        # 2. 状态文件于 1511 切回在线，但未创建 9001.sock；1512 的只读 GET 绝不能复用 1400 的旧成功
+        self.write_v5_status(online=True, ports=[9001], checked_at=1511)
+        recovered_get = urp_vpn_health.get_vpn_port_comparison(settings, now=1512)
+        self.assertEqual(recovered_get['rows'][0]['v5vpn']['status'], 'unknown')
+        self.assertIsNone(recovered_get['rows'][0]['v5vpn']['checked_at'])
+        self.assertEqual(recovered_get['rows'][0]['v5vpn']['runtime_checked_at'], 1511)
+
+        # 3. 真正通过本地套接字复测成功后（1515 > 1500），方恢复为 ok
+        self.serve_unix_socket(9001, LOGIN_HTML)
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', return_value={'status': 'ok', 'latency_ms': 9, 'reason': ''}):
+            reverified = urp_vpn_health.refresh_vpn_port_comparison(settings, now=1515)
+        self.assertEqual(reverified['rows'][0]['v5vpn']['status'], 'ok')
+        self.assertEqual(reverified['rows'][0]['v5vpn']['checked_at'], 1515)
+
+    def test_cross_process_stale_success_never_overwrites_newer_failure(self):
+        settings = {
+            'transport': 'zerotier',
+            'direct_urls': [
+                {'url': CAMPUS_URLS[0], 'enabled': True},
+                {'url': CAMPUS_URLS[1], 'enabled': True},
+            ],
+        }
+        config_file = str(self.root / 'config.json')
+        config_service.save_config({'urp_routing': settings})
+        db_path = str(self.root / 'routing.db')
+        gate_file = str(self.root / 'gate')
+        done_file = str(self.root / 'done')
+
+        ctx = multiprocessing.get_context('spawn')
+        proc_a = ctx.Process(
+            target=_mp_worker_refresh,
+            args=(db_path, str(self.root), config_file, gate_file, done_file, 1400.0, 9002),
+        )
+        proc_a.start()
+        try:
+            deadline = time.monotonic() + 5
+            while not Path(done_file).exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(Path(done_file).exists(), '进程 A 未按预期启动并写入 9001')
+
+            # 等待 9001 在进程 A 侧落库（最多 2 秒），随后由进程 B 写入 1410 的 9001 失败
+            deadline = time.monotonic() + 2
+            while ('zerotier', CAMPUS_URLS[0]) not in urp_routing_store.load_vpn_line_health([CAMPUS_URLS[0]]):
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.02)
+
+            proc_b = ctx.Process(
+                target=_mp_worker_late_write,
+                args=(db_path, CAMPUS_URLS[0], 'failed', 1410.0, 1410.0),
+            )
+            proc_b.start()
+            proc_b.join(5)
+            self.assertEqual(proc_b.exitcode, 0)
+
+            # 放行进程 A 完成剩余 9002，同时再验证独立迟到进程 C 试图以 1400 写库（当前时钟 1415）被拒绝
+            Path(gate_file).write_text('go', encoding='utf-8')
+            proc_a.join(5)
+            self.assertEqual(proc_a.exitcode, 0)
+
+            proc_c = ctx.Process(
+                target=_mp_worker_late_write,
+                args=(db_path, CAMPUS_URLS[0], 'ok', 1400.0, 1415.0),
+            )
+            proc_c.start()
+            proc_c.join(5)
+            self.assertEqual(proc_c.exitcode, 0)
+        finally:
+            if proc_a.is_alive():
+                proc_a.terminate()
+                proc_a.join(2)
+
+        snap = urp_vpn_health.get_vpn_port_comparison(settings, now=1420.0)
+        self.assertEqual(snap['rows'][0]['zerotier']['status'], 'failed')
+        self.assertEqual(snap['rows'][0]['zerotier']['checked_at'], 1410)
+        self.assertEqual(snap['rows'][1]['zerotier']['status'], 'ok')
+        self.assertEqual(snap['rows'][1]['zerotier']['checked_at'], 1400)
 
     def test_single_port_gbk_redirect_header_error_is_isolated_from_batch(self):
         ok_port, _ = self.serve_tcp_http(LOGIN_HTML)

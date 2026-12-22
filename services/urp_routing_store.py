@@ -107,6 +107,18 @@ def _transaction(*, write=False):
                 PRAGMA user_version = 5;
                 COMMIT;
             ''')
+        if version < 6:
+            connection.executescript('''
+                BEGIN IMMEDIATE;
+                CREATE TABLE IF NOT EXISTS vpn_line_invalidations (
+                    transport TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    invalidated_at REAL NOT NULL,
+                    PRIMARY KEY (transport, url)
+                );
+                PRAGMA user_version = 6;
+                COMMIT;
+            ''')
         connection.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         yield connection
 
@@ -459,16 +471,18 @@ _LINE_HEALTH_TRANSPORTS = frozenset({'zerotier', 'v5vpn'})
 _LINE_HEALTH_STATES = frozenset({'ok', 'failed'})
 
 
-def record_vpn_line_health(transport, url, *, status, checked_at, latency_ms=None, reason=''):
-    """按 (transport, url) 独立记录线路探测结果，不改动生产路由健康状态。"""
+def record_vpn_line_health(transport, url, *, status, checked_at, latency_ms=None, reason='', now=None):
+    """按 (transport, url) 独立记录线路探测结果，仅覆盖更旧记录或相对当前可信时钟异常的未来记录。"""
     if transport not in _LINE_HEALTH_TRANSPORTS:
         raise ValueError('仅支持分别记录 zerotier 或 v5vpn 线路状态')
     if status not in _LINE_HEALTH_STATES:
         raise ValueError('无效的线路检测状态')
     latency = None if latency_ms is None else max(0, int(latency_ms))
     clean_reason = str(reason or '')[:200]
+    checked = float(checked_at)
+    current = max(checked, time.time() if now is None else float(now))
     with _transaction(write=True) as connection:
-        connection.execute('''
+        cursor = connection.execute('''
             INSERT INTO vpn_line_health (transport, url, status, checked_at, latency_ms, reason)
             VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(transport, url) DO UPDATE SET
@@ -476,18 +490,71 @@ def record_vpn_line_health(transport, url, *, status, checked_at, latency_ms=Non
                 checked_at = excluded.checked_at,
                 latency_ms = excluded.latency_ms,
                 reason = excluded.reason
-        ''', (transport, url, status, float(checked_at), latency, clean_reason))
+            WHERE vpn_line_health.checked_at <= excluded.checked_at
+               OR vpn_line_health.checked_at > ?
+               OR vpn_line_health.checked_at <= 0
+        ''', (transport, url, status, checked, latency, clean_reason, current))
+        return bool(cursor.rowcount)
 
 
-def clear_vpn_line_health(transport, url):
-    """清除指定 (transport, url) 的旧探测结果，避免失效或未拨号后复用旧成功。"""
+def clear_vpn_line_health(transport, url, *, before_or_at=None, now=None):
+    """清除指定 (transport, url) 的旧探测结果，带时间戳保护避免跨进程误删更新记录。"""
     if transport not in _LINE_HEALTH_TRANSPORTS:
         raise ValueError('仅支持清除 zerotier 或 v5vpn 线路状态')
     with _transaction(write=True) as connection:
-        connection.execute(
-            'DELETE FROM vpn_line_health WHERE transport = ? AND url = ?',
-            (transport, url),
-        )
+        if before_or_at is None:
+            connection.execute(
+                'DELETE FROM vpn_line_health WHERE transport = ? AND url = ?',
+                (transport, url),
+            )
+        else:
+            cutoff = float(before_or_at)
+            current = max(cutoff, time.time() if now is None else float(now))
+            connection.execute(
+                'DELETE FROM vpn_line_health WHERE transport = ? AND url = ? '
+                'AND (checked_at <= ? OR checked_at > ? OR checked_at <= 0)',
+                (transport, url, cutoff, current),
+            )
+
+
+def mark_vpn_line_invalidated(transport, url, *, invalidated_at, now=None):
+    """记录线路失效时间点，使离线/失效前的旧成功在服务恢复后不再被复用。"""
+    if transport not in _LINE_HEALTH_TRANSPORTS:
+        raise ValueError('仅支持标记 zerotier 或 v5vpn 线路失效')
+    at_ts = float(invalidated_at)
+    current = max(at_ts, time.time() if now is None else float(now))
+    with _transaction(write=True) as connection:
+        connection.execute('''
+            INSERT INTO vpn_line_invalidations (transport, url, invalidated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(transport, url) DO UPDATE SET
+                invalidated_at = excluded.invalidated_at
+            WHERE vpn_line_invalidations.invalidated_at < excluded.invalidated_at
+               OR vpn_line_invalidations.invalidated_at > ?
+               OR vpn_line_invalidations.invalidated_at <= 0
+        ''', (transport, url, at_ts, current))
+
+
+def load_vpn_line_invalidations(urls=()):
+    """按 (transport, url) 读取线路失效时间点。"""
+    urls = tuple(dict.fromkeys(urls))
+    with _transaction() as connection:
+        if urls:
+            placeholders = ','.join('?' for _ in urls)
+            rows = connection.execute(
+                f'SELECT transport, url, invalidated_at FROM vpn_line_invalidations '
+                f'WHERE url IN ({placeholders})',
+                urls,
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                'SELECT transport, url, invalidated_at FROM vpn_line_invalidations'
+            ).fetchall()
+    return {
+        (row['transport'], row['url']): float(row['invalidated_at'])
+        for row in rows
+        if row['transport'] in _LINE_HEALTH_TRANSPORTS
+    }
 
 
 def load_vpn_line_health(urls=()):

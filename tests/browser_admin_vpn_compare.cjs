@@ -553,6 +553,222 @@ async function runMissingAndStaleDisplay(browser, { width, colorScheme, tag }) {
     }
 }
 
+async function runCrossClientAndBoundaryScenarios(browser, { width, colorScheme, tag }) {
+    // 1. 跨客户端全部停用后主动刷新：清旧绿、解除加载提示、同步表单（有草稿时保留草稿）
+    {
+        const context = await browser.newContext({ viewport: { width, height: 960 }, colorScheme });
+        try {
+            let serverSettings = {
+                transport: 'zerotier',
+                direct_urls: [
+                    { url: 'http://192.168.16.207:9001/', enabled: true },
+                    { url: 'http://192.168.16.207:9002/', enabled: true },
+                    { url: 'http://192.168.16.207:9003/', enabled: true },
+                    { url: 'http://192.168.16.207:9004/', enabled: true },
+                ],
+            };
+            let serverComparison = makeComparisonFourPort();
+
+            await context.route('**/*', async route => {
+                const request = route.request();
+                const pathname = new URL(request.url()).pathname;
+                if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
+                if (pathname.startsWith('/static/')) return route.fulfill({ path: root + pathname });
+                if (pathname === '/api/admin/auth') return route.fulfill({ json: { success: true } });
+                if (pathname === '/api/admin/config') return route.fulfill({ json: { success: true, config: {} } });
+                if (pathname === '/api/admin/urp-routing') {
+                    return route.fulfill({
+                        json: {
+                            success: true,
+                            settings: serverSettings,
+                            v5vpn: { online: true, ports: [9001, 9002, 9003], latency_ms: 22, checked_at: BASE_TS },
+                            routes: serverSettings.direct_urls.map(row => ({
+                                url: row.url, kind: 'direct', status: row.enabled ? 'verified' : 'disabled', in_flight: 0,
+                                attempts_15m: 0, attempts_today: 0, success_15m: 0, timeouts_15m: 0,
+                                failures_15m: 0, rejections_15m: 0, p95_ms: null,
+                            })),
+                            vpn_comparison: serverComparison,
+                            generated_at: SNAPSHOT_ISO,
+                        },
+                    });
+                }
+                if (pathname === '/api/admin/urp-routing/vpn-health') {
+                    return route.fulfill({
+                        json: {
+                            success: true,
+                            vpn_comparison: serverComparison,
+                            v5vpn: { online: true, ports: [9001, 9002, 9003], latency_ms: 22, checked_at: BASE_TS },
+                            generated_at: SNAPSHOT_ISO,
+                        },
+                    });
+                }
+                return route.fulfill({ json: { success: false } });
+            });
+
+            const page = await context.newPage();
+            page.setDefaultTimeout(5000);
+            const errs = [];
+            page.on('pageerror', error => errs.push(error.message));
+            await page.clock.install({ time: SNAPSHOT_MS });
+            await openConfigTab(page);
+
+            const section = page.locator('#urp-vpn-compare-section');
+            const table = page.locator('#urp-vpn-compare-table');
+            await table.locator('tbody tr').first().waitFor();
+            assert.equal(await table.locator('td[data-vpn-status="ok"]').count(), 4);
+
+            // 客户端 B 在服务端把 4 个地址全部停用并保存
+            serverSettings = {
+                transport: 'zerotier',
+                direct_urls: serverSettings.direct_urls.map(row => ({ ...row, enabled: false })),
+            };
+            serverComparison = makeComparisonDisabled(serverSettings.direct_urls);
+
+            // 客户端 A 此时无草稿，主动点击“刷新检测” -> 必须清掉旧绿灯、解除“正在检测…”并同步 0 勾选
+            await page.getByRole('button', { name: '刷新检测' }).click();
+            await table.locator('td[data-vpn-status="disabled"]').nth(7).waitFor();
+            await page.waitForFunction(() => document.querySelectorAll('#urp-routing-direct-lines input[name="enabled"]:checked').length === 0);
+            assert.equal(await table.locator('td[data-vpn-status="ok"]').count(), 0);
+            assert.equal(await table.locator('td[data-vpn-status="disabled"]').count(), 8);
+            assert.doesNotMatch(await page.locator('#urp-vpn-compare-status').textContent(), /正在按/);
+            assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+
+            if (screenshotDir) {
+                fs.mkdirSync(screenshotDir, { recursive: true });
+                await section.screenshot({ path: path.join(screenshotDir, `vpn-compare-cross-client-${tag}.png`) });
+            }
+
+            // 客户端 A 有未保存草稿时，客户端 B 改回全部启用 -> 主动刷新应更新对照表、解除加载提示并保留草稿
+            await page.getByRole('button', { name: '添加直连地址' }).click();
+            const draftInput = page.getByRole('textbox', { name: '直连地址 5' });
+            await draftInput.fill('https://keep-my-draft.example.edu/');
+            serverSettings = {
+                transport: 'zerotier',
+                direct_urls: serverSettings.direct_urls.map(row => ({ ...row, enabled: true })),
+            };
+            serverComparison = makeComparisonFourPort();
+
+            await page.getByRole('button', { name: '刷新检测' }).click();
+            await table.locator('td[data-vpn-status="ok"]').nth(3).waitFor();
+            assert.equal(await draftInput.inputValue(), 'https://keep-my-draft.example.edu/');
+            assert.match(await page.locator('#urp-vpn-compare-status').textContent(), /其他会话更新.*保留/);
+            assert.doesNotMatch(await page.locator('#urp-vpn-compare-status').textContent(), /正在按/);
+            assert.deepEqual(errs, []);
+        } finally {
+            await context.close();
+        }
+    }
+
+    // 2. 边界 149 / 150 / 151 / 300 秒（含 149.2 秒取整恰好差 150 秒单一定时器边界）+ 同配置 GET 不丢弃在途 POST
+    {
+        const context = await browser.newContext({ viewport: { width, height: 960 }, colorScheme });
+        try {
+            const singleSettings = {
+                transport: 'zerotier',
+                direct_urls: [{ url: 'http://192.168.16.207:9001/', enabled: true }],
+            };
+            const emptySingle = makeComparison(
+                [{
+                    service: 'URP 教务系统', host: '192.168.16.207', port: 9001,
+                    url: 'http://192.168.16.207:9001/', enabled: true,
+                    zerotier: { status: 'unknown', latency_ms: null, checked_at: null, expires_at: null, reason: '尚未检测' },
+                    v5vpn: { status: 'unknown', latency_ms: null, checked_at: null, expires_at: null, runtime_checked_at: null, reason: '未检测到 V5VPN 状态文件' },
+                }],
+                { checkedAt: null, snapshotAt: '2026-12-23T00:15:50.100+08:00', v5Extra: { runtime_state: 'missing', runtime_checked_at: null } },
+            );
+            emptySingle.snapshot_ts = 1797956150.1;
+
+            // 模拟真实后端 1797956000.9 在 1797956150.1 时的响应（差值 149.2 秒，但整秒取整后恰好差 150 秒）
+            const boundarySingle = makeComparison(
+                [{
+                    service: 'URP 教务系统', host: '192.168.16.207', port: 9001,
+                    url: 'http://192.168.16.207:9001/', enabled: true,
+                    zerotier: { status: 'ok', latency_ms: 14, checked_at: 1797956000, expires_at: 1797956150.9, reason: '' },
+                    v5vpn: { status: 'unknown', latency_ms: null, checked_at: null, expires_at: null, runtime_checked_at: null, reason: '未检测到 V5VPN 状态文件' },
+                }],
+                { checkedAt: '2026-12-23T00:13:20+08:00', snapshotAt: '2026-12-23T00:15:50.100+08:00', v5Extra: { runtime_state: 'missing', runtime_checked_at: null } },
+            );
+            boundarySingle.snapshot_ts = 1797956150.1;
+
+            let holdPostResolve = null;
+            let postStartedResolve = null;
+            const postStarted = new Promise(resolve => { postStartedResolve = resolve; });
+
+            await context.route('**/*', async route => {
+                const request = route.request();
+                const pathname = new URL(request.url()).pathname;
+                if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
+                if (pathname.startsWith('/static/')) return route.fulfill({ path: root + pathname });
+                if (pathname === '/api/admin/auth') return route.fulfill({ json: { success: true } });
+                if (pathname === '/api/admin/config') return route.fulfill({ json: { success: true, config: {} } });
+                if (pathname === '/api/admin/urp-routing') {
+                    return route.fulfill({
+                        json: {
+                            success: true,
+                            settings: singleSettings,
+                            v5vpn: { online: false, ports: [], latency_ms: null, checked_at: null },
+                            routes: [],
+                            vpn_comparison: emptySingle,
+                            generated_at: '2026-12-23T00:15:50+08:00',
+                        },
+                    });
+                }
+                if (pathname === '/api/admin/urp-routing/vpn-health') {
+                    postStartedResolve?.();
+                    await new Promise(resolve => { holdPostResolve = resolve; });
+                    return route.fulfill({
+                        json: {
+                            success: true,
+                            vpn_comparison: boundarySingle,
+                            v5vpn: { online: false, ports: [], latency_ms: null, checked_at: null },
+                            generated_at: '2026-12-23T00:15:50+08:00',
+                        },
+                    });
+                }
+                return route.fulfill({ json: { success: false } });
+            });
+
+            const page = await context.newPage();
+            page.setDefaultTimeout(5000);
+            const errs = [];
+            page.on('pageerror', error => errs.push(error.message));
+            await page.clock.install({ time: 1797956150100 });
+            await openConfigTab(page);
+
+            const section = page.locator('#urp-vpn-compare-section');
+            const table = page.locator('#urp-vpn-compare-table');
+            await table.locator('tbody tr').first().waitFor();
+
+            // 同配置并发：先点“刷新检测”并暂缓 POST，再点“刷新线路用量”等待 GET 返回，然后放行 POST
+            await page.getByRole('button', { name: '刷新检测' }).click();
+            await postStarted;
+            await page.getByRole('button', { name: '刷新线路用量' }).click();
+            await page.getByText('暂无线路用量', { exact: true }).waitFor();
+
+            holdPostResolve?.();
+            await table.locator('td[data-vpn-status="ok"]').first().waitFor();
+            // 149.2 秒时仍有效（1/1）
+            assert.equal(await section.locator('[data-vpn-line="zerotier"] .urp-vpn-summary-ratio').textContent(), '1 / 1');
+            assert.equal(await table.locator('td[data-vpn-status="stale"]').count(), 0);
+
+            // 前进 900 ms（跨过 150.0 秒边界）-> 立即过期
+            await page.clock.fastForward(900);
+            assert.equal(await table.locator('td[data-vpn-status="ok"]').count(), 0);
+            assert.equal(await table.locator('td[data-vpn-status="stale"]').count(), 1);
+            assert.equal(await section.locator('[data-vpn-line="zerotier"] .urp-vpn-summary-ratio').textContent(), '0 / 1');
+
+            // 再前进 300 秒 -> 持续过期，不回弹
+            await page.clock.fastForward(300_000);
+            assert.equal(await table.locator('td[data-vpn-status="ok"]').count(), 0);
+            assert.equal(await table.locator('td[data-vpn-status="stale"]').count(), 1);
+            assert.equal(await section.locator('[data-vpn-line="zerotier"] .urp-vpn-summary-ratio').textContent(), '0 / 1');
+            assert.deepEqual(errs, []);
+        } finally {
+            await context.close();
+        }
+    }
+}
+
 (async () => {
     const browser = await chromium.launch({ channel: 'chrome', headless: true });
     try {
@@ -565,8 +781,9 @@ async function runMissingAndStaleDisplay(browser, { width, colorScheme, tag }) {
             await runCoreScenarios(browser, cfg);
             await runExpiryAndRaceScenarios(browser, cfg);
             await runMissingAndStaleDisplay(browser, cfg);
+            await runCrossClientAndBoundaryScenarios(browser, cfg);
         }
-        console.log('双 VPN 端口可用性对照浏览器检查通过（含自动过期与竞态回归）');
+        console.log('双 VPN 端口可用性对照浏览器检查通过（含自动过期、跨客户端、边界及竞态回归）');
     } finally {
         await browser.close();
     }

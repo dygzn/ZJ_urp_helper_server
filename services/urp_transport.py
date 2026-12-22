@@ -47,7 +47,7 @@ def inspect_v5vpn_runtime(now=None):
     if type(checked) not in (int, float) or not 0 < checked <= current:
         return {**base, 'state': 'unknown', 'reason': 'V5VPN 状态时间无效'}
     checked_at = int(checked)
-    if current - checked > V5VPN_STATUS_TTL:
+    if current - checked >= V5VPN_STATUS_TTL:
         return {
             **base,
             'state': 'stale',
