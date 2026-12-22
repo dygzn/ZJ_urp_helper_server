@@ -2,6 +2,7 @@
 import json
 import os
 import socket
+import sqlite3
 import tempfile
 import threading
 import time
@@ -299,6 +300,7 @@ class DualVpnPortHealthTests(unittest.TestCase):
         self.assertIn('连接超时', snap_stale['rows'][0]['zerotier']['reason'])
         self.assertEqual(snap_stale['rows'][0]['v5vpn']['status'], 'stale')
         self.assertEqual(snap_stale['rows'][0]['v5vpn']['checked_at'], 2000)
+        self.assertEqual(snap_stale['rows'][0]['v5vpn']['runtime_checked_at'], 2000)
         self.assertEqual(snap_stale['rows'][0]['v5vpn']['latency_ms'], 17)
 
         # 过期时刷新不得拨号 V5VPN 套接字，也不得探测停用线路
@@ -309,6 +311,138 @@ class DualVpnPortHealthTests(unittest.TestCase):
         self.assertEqual(v5_9001, [])
         self.assertNotIn(CAMPUS_URLS[1], probed_urls)
         self.assertEqual(refreshed_stale['rows'][0]['v5vpn']['status'], 'stale')
+
+    def test_v5_runtime_timestamp_separation_recovery_invalidation_and_clock_rollback(self):
+        # (3a) 空库仅 9004 不在就绪列表：首次 GET 不应把 runtime 时间冒充为独立检测时间。
+        self.write_v5_status(ports=[9001, 9002, 9003], checked_at=1500)
+        first = urp_vpn_health.get_vpn_port_comparison(self.settings, now=1510)
+        self.assertIsNone(first['checked_at'])
+        row_9004 = first['rows'][3]
+        self.assertEqual(row_9004['v5vpn']['status'], 'failed')
+        self.assertIsNone(row_9004['v5vpn']['checked_at'])
+        self.assertEqual(row_9004['v5vpn']['runtime_checked_at'], 1500)
+
+        # (3b) 端口记录 1400 / 21 ms，状态文件 1500，读时 1700：21 ms 必须仍配对 1400，不得错配到 1500。
+        urp_routing_store.record_vpn_line_health(
+            'v5vpn', CAMPUS_URLS[0], status='ok', checked_at=1400, latency_ms=21, reason='',
+        )
+        stale_mismatch = urp_vpn_health.get_vpn_port_comparison(self.settings, now=1700)
+        cell_9001 = stale_mismatch['rows'][0]['v5vpn']
+        self.assertEqual(cell_9001['status'], 'stale')
+        self.assertEqual(cell_9001['latency_ms'], 21)
+        self.assertEqual(cell_9001['checked_at'], 1400)
+        self.assertEqual(cell_9001['runtime_checked_at'], 1500)
+
+        # (3c) 检测开始时 V5 离线，完成前切回在线但无 9001.sock：不得复用 1400 的旧成功。
+        self.write_v5_status(online=False, ports=[], checked_at=1510)
+
+        def direct_and_flip_v5_online(url, **kwargs):
+            self.write_v5_status(online=True, ports=[9001], checked_at=1511)
+            return {'status': 'ok', 'latency_ms': 10, 'reason': ''}
+
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', side_effect=direct_and_flip_v5_online):
+            recovered = urp_vpn_health.refresh_vpn_port_comparison(self.settings, now=1512)
+        self.assertEqual(recovered['rows'][0]['v5vpn']['status'], 'unknown')
+        self.assertIsNone(recovered['rows'][0]['v5vpn']['checked_at'])
+
+        # (3d) 时钟回退导致库中存在未来时间戳（2000 > 当前 1900）：必须拒绝当成有效 ok，且新探测能覆盖修复。
+        self.write_v5_status(online=True, ports=[9001], checked_at=1890)
+        urp_routing_store.record_vpn_line_health(
+            'zerotier', CAMPUS_URLS[0], status='ok', checked_at=2000, latency_ms=8, reason='',
+        )
+        urp_routing_store.record_vpn_line_health(
+            'v5vpn', CAMPUS_URLS[0], status='ok', checked_at=2000, latency_ms=9, reason='',
+        )
+        rolled = urp_vpn_health.get_vpn_port_comparison(self.settings, now=1900)
+        self.assertEqual(rolled['rows'][0]['zerotier']['status'], 'unknown')
+        self.assertIsNone(rolled['rows'][0]['zerotier']['checked_at'])
+        self.assertEqual(rolled['rows'][0]['v5vpn']['status'], 'unknown')
+        self.assertIsNone(rolled['rows'][0]['v5vpn']['checked_at'])
+
+        self.serve_unix_socket(9001, LOGIN_HTML)
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', return_value={'status': 'ok', 'latency_ms': 12, 'reason': ''}):
+            repaired = urp_vpn_health.refresh_vpn_port_comparison(self.settings, now=1905)
+        self.assertEqual(repaired['rows'][0]['zerotier']['status'], 'ok')
+        self.assertEqual(repaired['rows'][0]['zerotier']['checked_at'], 1905)
+        self.assertEqual(repaired['rows'][0]['v5vpn']['status'], 'ok')
+        self.assertEqual(repaired['rows'][0]['v5vpn']['checked_at'], 1905)
+
+    def test_strict_login_form_matching_rejects_commented_and_false_forms(self):
+        cases = [
+            (b'<html><!-- <form name="loginForm" action="loginAction.do"></form> --></html>', 'failed'),
+            (b'<form name="loginformBackup" action="/maintenance"></form><!-- loginAction.do -->', 'failed'),
+            (b'<form name="loginForm" action="/maintenance.do"></form><!-- loginAction.do -->', 'failed'),
+            (b'<template><form name="loginForm" action="loginAction.do"></form></template>', 'failed'),
+            (b'<noscript><form name="loginForm" action="loginAction.do"></form></noscript>', 'failed'),
+            (b'<form name="loginForm" action="https://other.invalid/loginAction.do"></form>', 'failed'),
+            (b'<form name="loginForm" action="/urp/loginAction.do?from=1"></form>', 'ok'),
+        ]
+        for body, expected in cases:
+            port, _ = self.serve_tcp_http(_http_response(b'HTTP/1.1 200 OK', body))
+            res = urp_vpn_health.probe_zerotier_url(f'http://127.0.0.1:{port}/')
+            self.assertEqual(res['status'], expected, msg=f'body={body!r} got={res!r}')
+
+    def test_single_port_gbk_redirect_header_error_is_isolated_from_batch(self):
+        ok_port, _ = self.serve_tcp_http(LOGIN_HTML)
+        bad_location = b'Location: http://127.0.0.1/' + '维护跳转'.encode('gbk') + b'\r\n'
+        gbk_302 = _http_response(b'HTTP/1.1 302 Found', b'', bad_location)
+        bad_port, _ = self.serve_tcp_http(gbk_302)
+
+        settings = {
+            'transport': 'zerotier',
+            'direct_urls': [
+                {'url': f'http://127.0.0.1:{ok_port}/', 'enabled': True},
+                {'url': f'http://127.0.0.1:{bad_port}/', 'enabled': True},
+            ],
+        }
+        config_service.save_config({'urp_routing': settings})
+        resp = self.client.post('/api/admin/urp-routing/vpn-health', headers=self.headers)
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json['success'])
+        rows = resp.json['vpn_comparison']['rows']
+        self.assertEqual(rows[0]['zerotier']['status'], 'ok')
+        self.assertEqual(rows[1]['zerotier']['status'], 'failed')
+        self.assertTrue(rows[1]['zerotier']['reason'])
+        self.assertEqual(resp.json['vpn_comparison']['lines']['zerotier']['available'], 1)
+        self.assertEqual(resp.json['vpn_comparison']['lines']['zerotier']['failed'], 1)
+
+    def test_comparison_db_failure_does_not_break_routing_get_or_drop_routes_on_save(self):
+        with patch.object(urp_vpn_health, 'get_vpn_port_comparison', side_effect=sqlite3.OperationalError('locked')):
+            get_resp = self.client.get('/api/admin/urp-routing', headers=self.headers)
+            self.assertEqual(get_resp.status_code, 200)
+            self.assertTrue(get_resp.json['success'])
+            self.assertEqual(len(get_resp.json['routes']), 4)
+            self.assertIsNone(get_resp.json['vpn_comparison'])
+            self.assertIn('暂不可用', get_resp.json['vpn_comparison_error'])
+
+            save_payload = {
+                'transport': 'zerotier',
+                'direct_urls': [{'url': url, 'enabled': False} for url in CAMPUS_URLS],
+            }
+            post_resp = self.client.post('/api/admin/urp-routing', headers=self.headers, json=save_payload)
+            self.assertEqual(post_resp.status_code, 200)
+            self.assertTrue(post_resp.json['success'])
+            self.assertEqual(len(post_resp.json['routes']), 4)
+            self.assertTrue(all(r['status'] == 'disabled' for r in post_resp.json['routes']))
+            self.assertIsNone(post_resp.json['vpn_comparison'])
+            self.assertIn('暂不可用', post_resp.json['vpn_comparison_error'])
+
+    def test_refresh_rereads_latest_saved_config_when_disabled_mid_probe(self):
+        disabled_settings = {
+            'transport': 'zerotier',
+            'direct_urls': [{'url': url, 'enabled': False} for url in CAMPUS_URLS],
+        }
+
+        def disable_mid_probe(url, **kwargs):
+            config_service.save_config({'urp_routing': disabled_settings})
+            return {'status': 'ok', 'latency_ms': 11, 'reason': ''}
+
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', side_effect=disable_mid_probe):
+            resp = self.client.post('/api/admin/urp-routing/vpn-health', headers=self.headers)
+        self.assertEqual(resp.status_code, 200)
+        rows = resp.json['vpn_comparison']['rows']
+        self.assertTrue(all(not r['enabled'] for r in rows))
+        self.assertTrue(all(r['zerotier']['status'] == 'disabled' and r['v5vpn']['status'] == 'disabled' for r in rows))
 
     def test_no_redirect_no_env_proxy_and_non_login_page_rejected(self):
         port_login, _ = self.serve_tcp_http(LOGIN_HTML)

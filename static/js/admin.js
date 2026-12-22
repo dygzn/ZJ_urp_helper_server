@@ -558,6 +558,16 @@ document.addEventListener('visibilitychange', () => {
     }
 });
 
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') return;
+    if (adminSession && urpVpnCompareState.data && document.getElementById('tab-config')?.classList.contains('active')) {
+        renderUrpVpnComparison(urpVpnCompareState.data, {
+            staleRefresh: urpVpnCompareState.staleRefresh,
+            fromTimer: true,
+        });
+    }
+});
+
 function loadUsers() {
     if (typeof AdminForecast !== 'undefined') AdminForecast.refresh();
     if (usersPending) return usersPending;
@@ -1095,7 +1105,15 @@ async function handleUpdateMemberPageEnabled() {
 }
 
 const urpRoutingState = { request: null, loaded: false, dirty: false };
-const urpVpnCompareState = { request: null, data: null, staleRefresh: false };
+const urpVpnCompareState = {
+    request: null,
+    data: null,
+    staleRefresh: false,
+    generation: 0,
+    expiryTimer: null,
+    clockOffsetMs: 0,
+    expectedConfigKey: null,
+};
 const urpVpnStatusLabels = new Map([
     ['ok', '可用'],
     ['failed', '失败'],
@@ -1292,6 +1310,189 @@ function buildVpnSummaryCard(lineKey, summary) {
     return card;
 }
 
+function normalizeCompareUrl(url) {
+    const value = String(url || '').trim();
+    return value ? `${value.replace(/\/+$/, '')}/` : '';
+}
+
+function canonicalConfigKey(directUrls) {
+    if (!Array.isArray(directUrls)) return null;
+    return JSON.stringify(directUrls.map(item => [normalizeCompareUrl(item?.url), Boolean(item?.enabled)]));
+}
+
+function stopUrpVpnCompareExpiryTimer() {
+    if (urpVpnCompareState.expiryTimer !== null) {
+        clearTimeout(urpVpnCompareState.expiryTimer);
+        urpVpnCompareState.expiryTimer = null;
+    }
+}
+
+function abortUrpVpnCompareRequest() {
+    urpVpnCompareState.generation += 1;
+    if (urpVpnCompareState.request) {
+        urpVpnCompareState.request.abort();
+        urpVpnCompareState.request = null;
+    }
+    const button = document.getElementById('urp-vpn-compare-refresh');
+    if (button) {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+        button.textContent = '刷新检测';
+    }
+}
+
+function evaluateVpnCellAt(cell, { nowSec, ttl, isV5, v5RuntimeExpired, v5RuntimeChecked }) {
+    const status = urpVpnStatusLabels.has(cell?.status) ? cell.status : 'unknown';
+    const next = {
+        status,
+        latency_ms: typeof cell?.latency_ms === 'number' && Number.isFinite(cell.latency_ms) ? cell.latency_ms : null,
+        checked_at: typeof cell?.checked_at === 'number' && Number.isFinite(cell.checked_at) ? cell.checked_at : null,
+        runtime_checked_at: typeof cell?.runtime_checked_at === 'number' && Number.isFinite(cell.runtime_checked_at)
+            ? cell.runtime_checked_at : null,
+        reason: cell?.reason || '',
+    };
+    if (status === 'disabled' || status === 'unsupported') return next;
+
+    const hasValidChecked = next.checked_at !== null && next.checked_at > 0 && next.checked_at <= nowSec;
+    const hasFutureChecked = next.checked_at !== null && next.checked_at > nowSec;
+
+    if (isV5 && v5RuntimeExpired) {
+        return {
+            status: 'stale',
+            latency_ms: hasValidChecked ? next.latency_ms : null,
+            checked_at: hasValidChecked ? next.checked_at : null,
+            runtime_checked_at: Number.isFinite(v5RuntimeChecked) ? v5RuntimeChecked : next.runtime_checked_at,
+            reason: `V5VPN 状态已过期（超过 ${ttl} 秒未更新）`,
+        };
+    }
+
+    if (hasFutureChecked) {
+        return {
+            status: 'unknown',
+            latency_ms: null,
+            checked_at: null,
+            runtime_checked_at: next.runtime_checked_at,
+            reason: '检测时间异常，请重新检测',
+        };
+    }
+
+    if ((status === 'ok' || status === 'failed') && hasValidChecked && nowSec - next.checked_at > ttl) {
+        const defaultReason = isV5
+            ? `本地套接字检测结果已过期（超过 ${ttl} 秒）`
+            : `检测结果已过期（超过 ${ttl} 秒）`;
+        return {
+            status: 'stale',
+            latency_ms: next.latency_ms,
+            checked_at: next.checked_at,
+            runtime_checked_at: next.runtime_checked_at,
+            reason: status === 'failed' && next.reason
+                ? `上次失败（${next.reason}），结果已过期`
+                : defaultReason,
+        };
+    }
+    return next;
+}
+
+function summarizeEffectiveVpnLine(rows, key, baseSummary) {
+    const counts = { available: 0, total: 0, failed: 0, unknown: 0, stale: 0, unsupported: 0, disabled: 0 };
+    rows.forEach(row => {
+        const status = row[key]?.status || 'unknown';
+        if (status === 'disabled') {
+            counts.disabled += 1;
+            return;
+        }
+        if (status === 'unsupported') {
+            counts.unsupported += 1;
+            return;
+        }
+        counts.total += 1;
+        if (status === 'ok') counts.available += 1;
+        else if (status === 'failed') counts.failed += 1;
+        else if (status === 'stale') counts.stale += 1;
+        else counts.unknown += 1;
+    });
+    return {
+        ...(baseSummary || {}),
+        label: baseSummary?.label || (key === 'zerotier' ? 'ZeroTier' : 'V5VPN'),
+        ...counts,
+    };
+}
+
+function evaluateVpnComparisonAt(raw, nowSec) {
+    const ttl = Number(raw?.ttl_seconds) > 0 ? Number(raw.ttl_seconds) : 150;
+    const v5Base = raw?.lines?.v5vpn || {};
+    const v5RuntimeState = v5Base.runtime_state;
+    const v5RuntimeChecked = typeof v5Base.runtime_checked_at === 'number' && Number.isFinite(v5Base.runtime_checked_at)
+        ? v5Base.runtime_checked_at : null;
+    const v5RuntimeExpired = (v5RuntimeState === 'online' || v5RuntimeState === 'offline')
+        && v5RuntimeChecked !== null
+        && (nowSec - v5RuntimeChecked > ttl || v5RuntimeChecked > nowSec);
+
+    const nextExpiryCandidates = [];
+    let hasActiveV5Row = false;
+    let latestCheckedSec = null;
+
+    const rows = (raw.rows || []).map(item => {
+        const zerotier = evaluateVpnCellAt(item.zerotier, {
+            nowSec, ttl, isV5: false, v5RuntimeExpired: false, v5RuntimeChecked: null,
+        });
+        const v5vpn = evaluateVpnCellAt(item.v5vpn, {
+            nowSec, ttl, isV5: true, v5RuntimeExpired, v5RuntimeChecked,
+        });
+        if (v5vpn.status !== 'disabled' && v5vpn.status !== 'unsupported') {
+            hasActiveV5Row = true;
+        }
+        [zerotier, v5vpn].forEach(cell => {
+            if (cell.checked_at !== null) {
+                latestCheckedSec = latestCheckedSec === null ? cell.checked_at : Math.max(latestCheckedSec, cell.checked_at);
+            }
+            if ((cell.status === 'ok' || cell.status === 'failed') && cell.checked_at !== null && cell.checked_at <= nowSec) {
+                const deadline = cell.checked_at + ttl;
+                if (deadline > nowSec) nextExpiryCandidates.push(deadline);
+            }
+        });
+        return { ...item, zerotier, v5vpn };
+    });
+
+    if (hasActiveV5Row && !v5RuntimeExpired
+            && (v5RuntimeState === 'online' || v5RuntimeState === 'offline')
+            && v5RuntimeChecked !== null && v5RuntimeChecked <= nowSec) {
+        const runtimeDeadline = v5RuntimeChecked + ttl;
+        if (runtimeDeadline > nowSec) nextExpiryCandidates.push(runtimeDeadline);
+    }
+
+    const nextExpirySec = nextExpiryCandidates.length ? Math.min(...nextExpiryCandidates) : null;
+    const checkedIso = latestCheckedSec !== null
+        ? new Date(latestCheckedSec * 1000).toISOString()
+        : null;
+
+    return {
+        ttl_seconds: ttl,
+        checked_at: checkedIso,
+        snapshot_at: raw.snapshot_at || null,
+        lines: {
+            zerotier: summarizeEffectiveVpnLine(rows, 'zerotier', raw.lines?.zerotier),
+            v5vpn: summarizeEffectiveVpnLine(rows, 'v5vpn', v5Base),
+        },
+        rows,
+        nextExpirySec,
+    };
+}
+
+function scheduleUrpVpnCompareExpiry(nextExpirySec, nowSec) {
+    stopUrpVpnCompareExpiryTimer();
+    if (!Number.isFinite(nextExpirySec)) return;
+    const delayMs = Math.min(2147483000, Math.max(50, Math.ceil((nextExpirySec - nowSec) * 1000) + 50));
+    urpVpnCompareState.expiryTimer = setTimeout(() => {
+        urpVpnCompareState.expiryTimer = null;
+        if (!urpVpnCompareState.data) return;
+        renderUrpVpnComparison(urpVpnCompareState.data, {
+            staleRefresh: urpVpnCompareState.staleRefresh,
+            fromTimer: true,
+        });
+    }, delayMs);
+}
+
 function buildVpnCell(lineLabel, cellData) {
     const td = document.createElement('td');
     td.setAttribute('role', 'cell');
@@ -1332,6 +1533,20 @@ function buildVpnCell(lineLabel, cellData) {
         td.append(meta);
     }
 
+    if (lineLabel === 'V5VPN'
+            && typeof cellData?.runtime_checked_at === 'number'
+            && Number.isFinite(cellData.runtime_checked_at)
+            && (cellData.checked_at === null || cellData.checked_at === undefined || status === 'stale')) {
+        const runtimeMeta = document.createElement('div');
+        runtimeMeta.className = 'urp-vpn-checked-at urp-vpn-runtime-at';
+        const runtimeTime = document.createElement('time');
+        runtimeTime.dateTime = new Date(cellData.runtime_checked_at * 1000).toISOString();
+        runtimeTime.title = `${formatBeijingTimestamp(cellData.runtime_checked_at)}（北京时间）`;
+        runtimeTime.textContent = `服务状态 ${formatBeijingTimestamp(cellData.runtime_checked_at, { compact: true })}`;
+        runtimeMeta.append(runtimeTime);
+        td.append(runtimeMeta);
+    }
+
     if (cellData?.reason) {
         const reason = document.createElement('div');
         reason.className = 'urp-vpn-reason';
@@ -1343,7 +1558,7 @@ function buildVpnCell(lineLabel, cellData) {
     return td;
 }
 
-function renderUrpVpnComparison(comparison, { staleRefresh = false } = {}) {
+function renderUrpVpnComparison(comparison, { staleRefresh = false, fromTimer = false } = {}) {
     const summaryEl = document.getElementById('urp-vpn-compare-summary');
     const table = document.getElementById('urp-vpn-compare-table');
     const snapshotEl = document.getElementById('urp-vpn-compare-snapshot');
@@ -1354,6 +1569,8 @@ function renderUrpVpnComparison(comparison, { staleRefresh = false } = {}) {
     bodyEl.dataset.staleRefresh = staleRefresh ? 'true' : 'false';
 
     if (!comparison || !Array.isArray(comparison.rows)) {
+        stopUrpVpnCompareExpiryTimer();
+        urpVpnCompareState.data = null;
         summaryEl.replaceChildren();
         summaryEl.hidden = true;
         table.tBodies[0].replaceChildren();
@@ -1362,16 +1579,23 @@ function renderUrpVpnComparison(comparison, { staleRefresh = false } = {}) {
         return;
     }
 
-    urpVpnCompareState.data = comparison;
+    if (!fromTimer) {
+        urpVpnCompareState.data = comparison;
+        const snapshotMs = comparison.snapshot_at ? Date.parse(comparison.snapshot_at) : NaN;
+        urpVpnCompareState.clockOffsetMs = Number.isFinite(snapshotMs) ? snapshotMs - Date.now() : 0;
+    }
 
-    const lines = comparison.lines || {};
+    const nowSec = (Date.now() + urpVpnCompareState.clockOffsetMs) / 1000;
+    const effective = evaluateVpnComparisonAt(urpVpnCompareState.data, nowSec);
+
+    const lines = effective.lines || {};
     summaryEl.replaceChildren(
         buildVpnSummaryCard('zerotier', lines.zerotier),
         buildVpnSummaryCard('v5vpn', lines.v5vpn),
     );
     summaryEl.hidden = false;
 
-    const rows = comparison.rows.map(item => {
+    const rows = effective.rows.map(item => {
         const tr = document.createElement('tr');
         tr.setAttribute('role', 'row');
         const ztStatus = item.zerotier?.status || 'unknown';
@@ -1421,11 +1645,11 @@ function renderUrpVpnComparison(comparison, { staleRefresh = false } = {}) {
     table.hidden = rows.length === 0;
 
     const timeEl = snapshotEl.querySelector('time');
-    const displayTs = comparison.checked_at || comparison.snapshot_at;
+    const displayTs = effective.checked_at || effective.snapshot_at;
     const formatted = displayTs ? formatBeijingTimestamp(displayTs) : '';
     if (formatted) {
         snapshotEl.hidden = false;
-        snapshotEl.firstChild.textContent = comparison.checked_at
+        snapshotEl.firstChild.textContent = effective.checked_at
             ? '最近检测（北京时间） '
             : '快照时间（北京时间） ';
         timeEl.dateTime = displayTs;
@@ -1437,12 +1661,16 @@ function renderUrpVpnComparison(comparison, { staleRefresh = false } = {}) {
     if (!staleRefresh) {
         if (!rows.length) {
             setUrpVpnCompareMessage('尚未配置教务线路。');
-        } else if (!comparison.checked_at) {
+        } else if (effective.rows.every(item => !item.enabled)) {
+            setUrpVpnCompareMessage('所有已配置线路均已停用。');
+        } else if (!effective.checked_at) {
             setUrpVpnCompareMessage('尚未执行按线路独立检测，点击「刷新检测」开始核验。');
         } else {
             setUrpVpnCompareMessage('');
         }
     }
+
+    scheduleUrpVpnCompareExpiry(effective.nextExpirySec, nowSec);
 }
 
 function markUrpVpnComparisonStale(reasonText) {
@@ -1450,7 +1678,7 @@ function markUrpVpnComparisonStale(reasonText) {
         setUrpVpnCompareMessage(reasonText || '双线路检测失败，请重试。', { error: true });
         return;
     }
-    renderUrpVpnComparison(urpVpnCompareState.data, { staleRefresh: true });
+    renderUrpVpnComparison(urpVpnCompareState.data, { staleRefresh: true, fromTimer: true });
     setUrpVpnCompareMessage(
         `${reasonText || '刷新失败'}，当前显示为旧快照，请重试。`,
         { error: true },
@@ -1462,6 +1690,7 @@ async function refreshUrpVpnComparison() {
     const button = document.getElementById('urp-vpn-compare-refresh');
     const form = document.getElementById('urp-routing-form');
     const controller = new AbortController();
+    const requestGeneration = ++urpVpnCompareState.generation;
     urpVpnCompareState.request = controller;
     if (button) {
         button.disabled = true;
@@ -1476,9 +1705,13 @@ async function refreshUrpVpnComparison() {
             signal: controller.signal,
         });
         const data = await response.json();
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || requestGeneration !== urpVpnCompareState.generation) return;
         if (!response.ok || !data.success || !data.vpn_comparison) {
             markUrpVpnComparisonStale(data?.message || '双线路检测失败');
+            return;
+        }
+        const incomingKey = canonicalConfigKey(data.vpn_comparison.rows);
+        if (urpVpnCompareState.expectedConfigKey && incomingKey !== urpVpnCompareState.expectedConfigKey) {
             return;
         }
         renderUrpVpnComparison(data.vpn_comparison, { staleRefresh: false });
@@ -1489,7 +1722,7 @@ async function refreshUrpVpnComparison() {
             renderUrpRoutingStatus(form, currentSettings, data.v5vpn);
         }
     } catch {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && requestGeneration === urpVpnCompareState.generation) {
             markUrpVpnComparisonStale('网络异常，未能刷新双线路状态');
         }
     } finally {
@@ -1629,6 +1862,7 @@ async function requestUrpRouting({ settings, recovery } = {}) {
     refresh.setAttribute('aria-disabled', 'true');
     recoveryButtons.forEach(button => button.setAttribute('aria-disabled', 'true'));
     if (saving) {
+        abortUrpVpnCompareRequest();
         fields.disabled = true;
         submit.textContent = '保存中…';
     } else if (!urpRoutingState.loaded) {
@@ -1665,8 +1899,24 @@ async function requestUrpRouting({ settings, recovery } = {}) {
             return;
         }
         renderUrpRoutingStatus(form, data.settings, data.v5vpn);
+        const savedKey = canonicalConfigKey(data.settings?.direct_urls);
+        const configChanged = urpVpnCompareState.expectedConfigKey !== null && savedKey !== urpVpnCompareState.expectedConfigKey;
+        urpVpnCompareState.expectedConfigKey = savedKey;
+        if (saving || configChanged) {
+            abortUrpVpnCompareRequest();
+        } else {
+            urpVpnCompareState.generation += 1;
+        }
         if (data.vpn_comparison) {
             renderUrpVpnComparison(data.vpn_comparison, { staleRefresh: false });
+        } else if ('vpn_comparison' in data || data.vpn_comparison_error) {
+            const errMsg = data.vpn_comparison_error || (saving ? '线路配置已保存，双线路状态暂不可用' : '双线路对照状态暂不可用');
+            if (saving || configChanged || !urpVpnCompareState.data) {
+                renderUrpVpnComparison(null);
+                setUrpVpnCompareMessage(`${errMsg}，请稍后刷新。`, { error: true });
+            } else {
+                markUrpVpnComparisonStale(errMsg);
+            }
         }
         if (saving && data.settings.transport !== settings.transport) {
             setUrpRoutingMessage(configStatus, '服务器返回的生效模式与所选模式不一致，请刷新并检查服务器配置。', true);
@@ -1712,10 +1962,12 @@ function resetUrpRouting() {
     urpRoutingState.request = null;
     urpRoutingState.loaded = false;
     urpRoutingState.dirty = false;
-    urpVpnCompareState.request?.abort();
-    urpVpnCompareState.request = null;
+    abortUrpVpnCompareRequest();
+    stopUrpVpnCompareExpiryTimer();
     urpVpnCompareState.data = null;
     urpVpnCompareState.staleRefresh = false;
+    urpVpnCompareState.clockOffsetMs = 0;
+    urpVpnCompareState.expectedConfigKey = null;
     form.reset();
     form.querySelector('fieldset').disabled = true;
     const submit = form.querySelector('[type="submit"]');

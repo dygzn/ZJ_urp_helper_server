@@ -476,8 +476,18 @@ def record_vpn_line_health(transport, url, *, status, checked_at, latency_ms=Non
                 checked_at = excluded.checked_at,
                 latency_ms = excluded.latency_ms,
                 reason = excluded.reason
-            WHERE vpn_line_health.checked_at <= excluded.checked_at
         ''', (transport, url, status, float(checked_at), latency, clean_reason))
+
+
+def clear_vpn_line_health(transport, url):
+    """清除指定 (transport, url) 的旧探测结果，避免失效或未拨号后复用旧成功。"""
+    if transport not in _LINE_HEALTH_TRANSPORTS:
+        raise ValueError('仅支持清除 zerotier 或 v5vpn 线路状态')
+    with _transaction(write=True) as connection:
+        connection.execute(
+            'DELETE FROM vpn_line_health WHERE transport = ? AND url = ?',
+            (transport, url),
+        )
 
 
 def load_vpn_line_health(urls=()):

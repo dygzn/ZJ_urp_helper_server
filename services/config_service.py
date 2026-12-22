@@ -113,9 +113,12 @@ def _is_campus_line(url):
     return parsed.hostname == _CAMPUS_HOST and parsed.port in _CAMPUS_PORTS
 
 
-def get_urp_routing(config=None):
+def get_urp_routing(config=None, *, fresh=False):
     """兼容旧 URL 列表，仅选取教务地址。"""
-    config = get_config() if config is None else config
+    if config is None:
+        if fresh and has_request_context():
+            request.environ.pop('urp.config_snapshot', None)
+        config = get_config()
     if 'urp_routing' in config:
         try:
             return validate_urp_routing(config['urp_routing'])

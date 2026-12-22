@@ -5,13 +5,14 @@ Design invariants:
 - Stores results strictly keyed by (transport, url) where transport is 'zerotier' or 'v5vpn'.
 - Never infers availability from 'auto' mode, historical URL login metrics, or V5VPN aggregate status.
 - Never falls back between transports, never follows redirects, never uses environment proxies.
-- Uses an isolated credential-free session verifying the URP login page; never touches production routing state.
+- Uses an isolated credential-free session verifying an active URP login form; never touches production routing state.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import hashlib
+from html.parser import HTMLParser
 import json
-import re
 import socket
 import threading
 import time
@@ -32,7 +33,6 @@ _SHANGHAI_TIME = timezone(timedelta(hours=8), 'Asia/Shanghai')
 LINE_HEALTH_TTL = urp_transport.V5VPN_STATUS_TTL
 PROBE_TIMEOUT = (2.0, 3.0)
 MAX_BODY_BYTES = 512 * 1024
-_LOGIN_FORM_RE = re.compile(rb'<form\b[^>]*\b(?:name|id)\s*=\s*["\']?loginform["\']?', re.I)
 _REFRESH_LOCK = threading.Lock()
 
 _ZEROTIER_NOTE = '经服务器系统路由检测，未确认具体网卡'
@@ -142,6 +142,63 @@ class _V5ProbeAdapter(requests.adapters.HTTPAdapter):
         return super().send(request, **safe_kwargs)
 
 
+def _normalized_origin(url):
+    parsed = urlsplit(url)
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+        return None
+    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    return parsed.scheme.lower(), parsed.hostname.lower(), port
+
+
+def _is_valid_login_action(action, target_origin):
+    if not action or not isinstance(action, str):
+        return False
+    cleaned = action.strip()
+    if not cleaned:
+        return False
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        return False
+    if parsed.scheme or parsed.netloc:
+        if parsed.scheme.lower() not in ('http', 'https'):
+            return False
+        if target_origin is None or _normalized_origin(cleaned) != target_origin:
+            return False
+    path = (parsed.path or '').strip().lower()
+    if not path:
+        return False
+    return path == 'loginaction.do' or path.endswith('/loginaction.do')
+
+
+class _URPLoginPageParser(HTMLParser):
+    """Verify an active (non-commented, non-template/noscript) loginForm with loginAction.do."""
+
+    def __init__(self, target_origin):
+        super().__init__(convert_charrefs=True)
+        self.target_origin = target_origin
+        self.inert_depth = 0
+        self.valid_login_form = False
+
+    def handle_starttag(self, tag, attrs):
+        tag_lower = tag.lower()
+        if tag_lower in ('template', 'noscript'):
+            self.inert_depth += 1
+            return
+        if self.inert_depth > 0 or self.valid_login_form or tag_lower != 'form':
+            return
+        attr_map = {k.lower(): (v or '') for k, v in attrs if k}
+        name = attr_map.get('name', '').strip()
+        if name.lower() != 'loginform':
+            return
+        if _is_valid_login_action(attr_map.get('action', ''), self.target_origin):
+            self.valid_login_form = True
+
+    def handle_endtag(self, tag):
+        if tag.lower() in ('template', 'noscript') and self.inert_depth > 0:
+            self.inert_depth -= 1
+
+
 def _read_bounded_body(response):
     chunks = []
     remaining = MAX_BODY_BYTES
@@ -158,15 +215,29 @@ def _read_bounded_body(response):
     return b''.join(chunks)
 
 
-def _verify_login_page(response):
+def _decode_html(body, encoding):
+    for candidate in (encoding, 'utf-8', 'gb18030'):
+        if not candidate:
+            continue
+        try:
+            return body.decode(candidate)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return body.decode('utf-8', errors='replace')
+
+
+def _verify_login_page(response, target_url):
     code = response.status_code
     if 300 <= code < 400:
         return False, f'返回重定向（HTTP {code}），未跟随'
     if code != 200:
         return False, f'上游返回 HTTP {code}'
     body = _read_bounded_body(response)
-    lower = body.lower()
-    if _LOGIN_FORM_RE.search(body) and b'loginaction.do' in lower:
+    text = _decode_html(body, getattr(response, 'encoding', None))
+    parser = _URPLoginPageParser(_normalized_origin(target_url))
+    parser.feed(text)
+    parser.close()
+    if parser.valid_login_form:
         return True, ''
     return False, '响应内容不是教务登录页'
 
@@ -187,7 +258,7 @@ def _run_http_probe(url, adapter, *, timeout=PROBE_TIMEOUT, transport='zerotier'
             stream=True,
             headers={'Connection': 'close'},
         ) as response:
-            ok, reason = _verify_login_page(response)
+            ok, reason = _verify_login_page(response, url)
             latency_ms = max(0, round((time.monotonic() - started) * 1000))
             return {
                 'status': 'ok' if ok else 'failed',
@@ -206,6 +277,10 @@ def _run_http_probe(url, adapter, *, timeout=PROBE_TIMEOUT, transport='zerotier'
         return {'status': 'failed', 'latency_ms': None, 'reason': _extract_probe_reason(exc, default)}
     except requests.RequestException:
         return {'status': 'failed', 'latency_ms': None, 'reason': '检测请求异常'}
+    except (UnicodeError, ValueError):
+        return {'status': 'failed', 'latency_ms': None, 'reason': '响应头或响应内容编码异常'}
+    except Exception:
+        return {'status': 'failed', 'latency_ms': None, 'reason': '检测响应解析异常'}
     finally:
         session.close()
 
@@ -244,10 +319,31 @@ def _service_meta(row):
     }
 
 
+def _config_fingerprint(direct_urls):
+    canonical = [
+        {'url': normalize_urp_url(item.get('url')), 'enabled': bool(item.get('enabled'))}
+        for item in (direct_urls or [])
+    ]
+    raw = json.dumps(canonical, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()[:24]
+
+
 def _stale_reason(record, default_message):
     if record and record.get('status') == 'failed' and record.get('reason'):
         return f"上次失败（{record['reason']}），结果已过期"
     return default_message
+
+
+def _record_checked_at(record, now):
+    """Validate stored probe timestamp; reject non-positive or future timestamps on clock rollback."""
+    if not record:
+        return None, False
+    raw = record.get('checked_at')
+    if type(raw) not in (int, float):
+        return None, True
+    if raw <= 0 or raw > now:
+        return None, True
+    return int(raw), False
 
 
 def _resolve_zerotier_cell(meta, record, now):
@@ -255,7 +351,9 @@ def _resolve_zerotier_cell(meta, record, now):
         return {'status': 'disabled', 'latency_ms': None, 'checked_at': None, 'reason': '该线路已在配置中停用'}
     if record is None:
         return {'status': 'unknown', 'latency_ms': None, 'checked_at': None, 'reason': '尚未检测'}
-    checked_at = int(record['checked_at'])
+    checked_at, invalid_time = _record_checked_at(record, now)
+    if invalid_time:
+        return {'status': 'unknown', 'latency_ms': None, 'checked_at': None, 'reason': '检测时间异常，请重新检测'}
     if now - record['checked_at'] > LINE_HEALTH_TTL:
         return {
             'status': 'stale',
@@ -277,31 +375,51 @@ def _resolve_v5vpn_cell(meta, record, runtime, now):
             'status': 'unsupported',
             'latency_ms': None,
             'checked_at': None,
+            'runtime_checked_at': None,
             'reason': 'V5VPN 仅支持校园 9001 至 9004 端口',
         }
     if not meta['enabled']:
-        return {'status': 'disabled', 'latency_ms': None, 'checked_at': None, 'reason': '该线路已在配置中停用'}
+        return {
+            'status': 'disabled',
+            'latency_ms': None,
+            'checked_at': None,
+            'runtime_checked_at': None,
+            'reason': '该线路已在配置中停用',
+        }
+    rec_checked_at, rec_invalid_time = _record_checked_at(record, now)
+    valid_rec = record if (record is not None and not rec_invalid_time) else None
+
     if runtime['state'] in ('missing', 'unknown'):
-        return {'status': 'unknown', 'latency_ms': None, 'checked_at': None, 'reason': runtime['reason']}
+        return {
+            'status': 'unknown',
+            'latency_ms': None,
+            'checked_at': None,
+            'runtime_checked_at': None,
+            'reason': runtime['reason'],
+        }
     if runtime['state'] == 'stale':
+        # 保留端口自身独立检测时间与延迟配对，服务状态时间单独放在 runtime_checked_at。
         return {
             'status': 'stale',
-            'latency_ms': record['latency_ms'] if record else None,
-            'checked_at': runtime['checked_at'],
+            'latency_ms': valid_rec['latency_ms'] if valid_rec else None,
+            'checked_at': rec_checked_at if valid_rec else None,
+            'runtime_checked_at': runtime['checked_at'],
             'reason': runtime['reason'],
         }
     if runtime['state'] == 'offline':
         return {
             'status': 'failed',
             'latency_ms': None,
-            'checked_at': runtime['checked_at'],
+            'checked_at': None,
+            'runtime_checked_at': runtime['checked_at'],
             'reason': runtime['reason'],
         }
     if meta['campus_port'] not in runtime['ports']:
         return {
             'status': 'failed',
             'latency_ms': None,
-            'checked_at': runtime['checked_at'],
+            'checked_at': None,
+            'runtime_checked_at': runtime['checked_at'],
             'reason': 'V5VPN 未授权或该端口未就绪',
         }
     if record is None:
@@ -309,20 +427,30 @@ def _resolve_v5vpn_cell(meta, record, runtime, now):
             'status': 'unknown',
             'latency_ms': None,
             'checked_at': None,
+            'runtime_checked_at': runtime['checked_at'],
             'reason': '端口已授权，尚未验证本地套接字',
         }
-    checked_at = int(record['checked_at'])
+    if rec_invalid_time:
+        return {
+            'status': 'unknown',
+            'latency_ms': None,
+            'checked_at': None,
+            'runtime_checked_at': runtime['checked_at'],
+            'reason': '检测时间异常，请重新检测',
+        }
     if now - record['checked_at'] > LINE_HEALTH_TTL:
         return {
             'status': 'stale',
             'latency_ms': record['latency_ms'],
-            'checked_at': checked_at,
+            'checked_at': rec_checked_at,
+            'runtime_checked_at': runtime['checked_at'],
             'reason': _stale_reason(record, f'本地套接字检测结果已过期（超过 {LINE_HEALTH_TTL} 秒）'),
         }
     return {
         'status': record['status'],
         'latency_ms': record['latency_ms'],
-        'checked_at': checked_at,
+        'checked_at': rec_checked_at,
+        'runtime_checked_at': runtime['checked_at'],
         'reason': record.get('reason') or '',
     }
 
@@ -387,6 +515,7 @@ def get_vpn_port_comparison(settings=None, *, now=None):
     )
     return {
         'ttl_seconds': LINE_HEALTH_TTL,
+        'config_fingerprint': _config_fingerprint(direct_urls),
         'checked_at': checked_iso,
         'snapshot_at': snapshot_dt.isoformat(timespec='seconds'),
         'lines': {
@@ -410,28 +539,41 @@ def get_vpn_port_comparison(settings=None, *, now=None):
 def refresh_vpn_port_comparison(settings=None, *, timeout=PROBE_TIMEOUT, now=None):
     """Run independent ZeroTier and V5VPN checks for all configured enabled URP services."""
     with _REFRESH_LOCK:
-        settings = get_urp_routing() if settings is None else settings
-        direct_urls = settings.get('direct_urls') or []
+        read_live_config = settings is None
+        active_settings = get_urp_routing() if read_live_config else settings
+        direct_urls = active_settings.get('direct_urls') or []
         check_now = time.time() if now is None else float(now)
         runtime = urp_transport.inspect_v5vpn_runtime(now=check_now)
 
         tasks = []
+        v5_unprobed = []
         for item in direct_urls:
             if not item.get('enabled'):
                 continue
             url = normalize_urp_url(item['url'])
             tasks.append(('zerotier', url))
-            if campus_transport_port(url) is not None:
-                tasks.append(('v5vpn', url))
+            port = campus_transport_port(url)
+            if port is not None:
+                if runtime['state'] == 'online' and port in runtime['ports']:
+                    tasks.append(('v5vpn', url))
+                else:
+                    # 经历离线、过期或未授权且本次未拨号，必须清除旧成功，防止中途上线后复用失效前记录。
+                    v5_unprobed.append(url)
 
         def run_one(task):
             transport, url = task
-            if transport == 'zerotier':
-                result = probe_zerotier_url(url, timeout=timeout)
-            else:
-                result = probe_v5vpn_url(url, runtime, timeout=timeout)
+            try:
+                if transport == 'zerotier':
+                    result = probe_zerotier_url(url, timeout=timeout)
+                else:
+                    result = probe_v5vpn_url(url, runtime, timeout=timeout)
+            except Exception:
+                result = {'status': 'failed', 'latency_ms': None, 'reason': '单端口检测异常'}
             checked_at = time.time() if now is None else float(now)
             return transport, url, result, checked_at
+
+        for url in v5_unprobed:
+            routing_store.clear_vpn_line_health('v5vpn', url)
 
         if tasks:
             workers = min(8, len(tasks))
@@ -449,8 +591,9 @@ def refresh_vpn_port_comparison(settings=None, *, timeout=PROBE_TIMEOUT, now=Non
                     reason=result['reason'],
                 )
 
+        final_settings = get_urp_routing(fresh=True) if read_live_config else active_settings
         finished_now = time.time() if now is None else float(now)
-        return get_vpn_port_comparison(settings, now=finished_now)
+        return get_vpn_port_comparison(final_settings, now=finished_now)
 
 
 def main():
