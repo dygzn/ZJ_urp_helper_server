@@ -332,7 +332,7 @@ def _reserve_login_route(candidates, tracked, source):
     return None, None
 
 
-def _settle_login_route(lease, success, message, *, release=True):
+def _settle_login_route(lease, success, message, *, release=True, transport=None):
     if lease is None:
         return
     if success:
@@ -344,7 +344,7 @@ def _settle_login_route(lease, success, message, *, release=True):
     else:
         outcome = 'internal'
     try:
-        urp_routing_store.settle_login(lease, outcome, release=release)
+        urp_routing_store.settle_login(lease, outcome, release=release, transport=transport)
     except (OSError, sqlite3.Error):
         logging.getLogger(__name__).warning('无法结算教务线路统计')
 
@@ -357,9 +357,9 @@ def _release_login_route(lease):
             logging.getLogger(__name__).warning('无法释放教务线路占用，等待自动过期')
 
 
-def mark_urp_query_route_unavailable(url, started_at):
+def mark_urp_query_route_unavailable(url, started_at, *, transport=None):
     try:
-        urp_routing_store.mark_route_unavailable(normalize_urp_url(url), started_at)
+        urp_routing_store.mark_route_unavailable(normalize_urp_url(url), started_at, transport=transport)
     except (OSError, sqlite3.Error):
         logging.getLogger(__name__).warning('无法记录教务数据查询的线路故障')
 
@@ -412,7 +412,10 @@ def _try_interactive_login(username, password, candidates, tracked, source, dead
             if time.monotonic() >= deadline:
                 result = (False, _LOGIN_TIMEOUT_MESSAGE, None)
             else:
-                with _limit_login_deadline(deadline), use_config_snapshot(config):
+                from services.urp_transport import use_forced_transport
+                mode = (config.get('urp_routing') or {}).get('transport', 'zerotier')
+                forced = lease.transport if (mode == 'auto' and lease is not None and lease.transport == 'v5vpn') else None
+                with _limit_login_deadline(deadline), use_config_snapshot(config), use_forced_transport(forced):
                     helper = URP_login(target_url, username, password, persist_cookies=False)
                     try:
                         result = helper.login()
@@ -450,7 +453,9 @@ def _try_interactive_login(username, password, candidates, tracked, source, dead
     except Exception:
         logging.getLogger(__name__).warning('教务登录服务异常')
         result = generic_error
-    _settle_login_route(lease, result[0], result[1])
+    from services.urp_transport import get_session_transport
+    actual_transport = get_session_transport(helper.x, default=getattr(lease, 'transport', 'zerotier')) if helper is not None else None
+    _settle_login_route(lease, result[0], result[1], transport=actual_transport)
     return result, target_url, lease
 
 

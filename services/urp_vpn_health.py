@@ -3,9 +3,12 @@
 Design invariants:
 - Probes ONLY trusted configured services from config_service.get_urp_routing()['direct_urls'].
 - Stores results strictly keyed by (transport, url) where transport is 'zerotier' or 'v5vpn'.
-- Never infers availability from 'auto' mode, historical URL login metrics, or V5VPN aggregate status.
+- Never infers availability from 'auto' mode, historical URL login metrics, or V5VPN aggregate status alone.
+- Reuses fresh per-port daemon status.json details (<= 150s) when available, smoothly falling back to local socket probes for legacy status.json.
 - Never falls back between transports, never follows redirects, never uses environment proxies.
-- Uses an isolated credential-free session verifying an active URP login form; never touches production routing state.
+- Pure read-only GET: get_vpn_port_comparison() never writes to SQLite.
+- Uses cross-process SQLite atomic lease lock + 30s cooldown to prevent multi-worker probe storms.
+- Uses an isolated credential-free session verifying an active URP login form; never touches production route_verification state.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -13,10 +16,15 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 from html.parser import HTMLParser
 import json
+import logging
+import os
+from pathlib import Path
 import socket
+import sqlite3
 import threading
 import time
 from urllib.parse import urlsplit
+import uuid
 
 import requests
 from urllib3.connection import HTTPConnection
@@ -29,14 +37,25 @@ from services.config_service import (
     _CAMPUS_PORTS, campus_transport_port, get_urp_routing, normalize_urp_url,
 )
 
+_logger = logging.getLogger(__name__)
 _SHANGHAI_TIME = timezone(timedelta(hours=8), 'Asia/Shanghai')
 LINE_HEALTH_TTL = urp_transport.V5VPN_STATUS_TTL
 PROBE_TIMEOUT = (2.0, 3.0)
 MAX_BODY_BYTES = 512 * 1024
-_REFRESH_LOCK = threading.Lock()
 
 _ZEROTIER_NOTE = '经服务器系统路由检测，未确认具体网卡'
-_V5VPN_NOTE = '仅限校园 9001 至 9004 授权交集，经本地 Unix 套接字检测'
+_V5VPN_NOTE = '仅限校园 9001 至 9004 授权交集，优先复用守护进程缓存，旧版回退本地套接字实测'
+
+_RUNTIME_STATUS_LABELS = {
+    'ready': '可分流',
+    'unverified': '待验证登录',
+    'verified': '登录已验证',
+    'quarantined': '已隔离',
+    'cooldown': '冷却中',
+    'probing': '探测中',
+    'disabled': '已停用',
+    'standby': '待用',
+}
 
 
 class _V5SocketError(NewConnectionError):
@@ -309,8 +328,10 @@ def _service_meta(row):
     port = parsed.port or (443 if parsed.scheme == 'https' else 80)
     campus_port = campus_transport_port(url)
     service = 'URP 教务系统' if campus_port is not None else '教务直连服务'
+    label = f'教务 {port} 端口' if campus_port is not None else (f'直连 {port} 端口' if port else '直连线路')
     return {
         'service': service,
+        'label': label,
         'host': host,
         'port': port,
         'url': url,
@@ -354,20 +375,61 @@ def _is_invalidated(raw_checked_at, invalidated_at, now):
     return raw_checked_at <= invalidated_at
 
 
+def _fresh_daemon_port_detail(runtime, campus_port, now):
+    if runtime.get('state') != 'online' or campus_port is None:
+        return None
+    details = runtime.get('port_details') or {}
+    detail = details.get(campus_port)
+    if not isinstance(detail, dict):
+        return None
+    raw_checked = detail.get('raw_checked_at', detail.get('checked_at'))
+    if type(raw_checked) not in (int, float) or raw_checked <= 0 or raw_checked > now:
+        return None
+    if now - float(raw_checked) >= LINE_HEALTH_TTL:
+        return None
+    return detail
+
+
 def _resolve_zerotier_cell(meta, record, now):
     if not meta['enabled']:
-        return {'status': 'disabled', 'latency_ms': None, 'checked_at': None, 'expires_at': None, 'reason': '该线路已在配置中停用'}
+        return {
+            'status': 'disabled',
+            'latency_ms': None,
+            'checked_at': None,
+            'expires_at': None,
+            'stale': False,
+            'source': 'none',
+            'reason': '该线路已在配置中停用',
+        }
     if record is None:
-        return {'status': 'unknown', 'latency_ms': None, 'checked_at': None, 'expires_at': None, 'reason': '尚未检测'}
+        return {
+            'status': 'unknown',
+            'latency_ms': None,
+            'checked_at': None,
+            'expires_at': None,
+            'stale': False,
+            'source': 'none',
+            'reason': '尚未检测',
+        }
     checked_at, raw_checked, invalid_time = _record_checked_at(record, now)
     if invalid_time:
-        return {'status': 'unknown', 'latency_ms': None, 'checked_at': None, 'expires_at': None, 'reason': '检测时间异常，请重新检测'}
+        return {
+            'status': 'unknown',
+            'latency_ms': None,
+            'checked_at': None,
+            'expires_at': None,
+            'stale': False,
+            'source': 'none',
+            'reason': '检测时间异常，请重新检测',
+        }
     if now - raw_checked >= LINE_HEALTH_TTL:
         return {
             'status': 'stale',
             'latency_ms': record['latency_ms'],
             'checked_at': checked_at,
             'expires_at': None,
+            'stale': True,
+            'source': 'direct_probe',
             'reason': _stale_reason(record, f'检测结果已过期（超过 {LINE_HEALTH_TTL} 秒）'),
         }
     return {
@@ -375,11 +437,15 @@ def _resolve_zerotier_cell(meta, record, now):
         'latency_ms': record['latency_ms'],
         'checked_at': checked_at,
         'expires_at': raw_checked + LINE_HEALTH_TTL,
+        'stale': False,
+        'source': 'direct_probe',
         'reason': record.get('reason') or '',
     }
 
 
 def _resolve_v5vpn_cell(meta, record, runtime, now, *, invalidated_at=None):
+    daemon_state = runtime['state']
+    daemon_offline = daemon_state != 'online'
     if meta['campus_port'] is None:
         return {
             'status': 'unsupported',
@@ -387,6 +453,10 @@ def _resolve_v5vpn_cell(meta, record, runtime, now, *, invalidated_at=None):
             'checked_at': None,
             'expires_at': None,
             'runtime_checked_at': None,
+            'stale': False,
+            'source': 'none',
+            'daemon_state': daemon_state,
+            'daemon_offline': daemon_offline,
             'reason': 'V5VPN 仅支持校园 9001 至 9004 端口',
         }
     if not meta['enabled']:
@@ -396,48 +466,118 @@ def _resolve_v5vpn_cell(meta, record, runtime, now, *, invalidated_at=None):
             'checked_at': None,
             'expires_at': None,
             'runtime_checked_at': None,
+            'stale': False,
+            'source': 'none',
+            'daemon_state': daemon_state,
+            'daemon_offline': daemon_offline,
             'reason': '该线路已在配置中停用',
         }
     rec_checked_at, rec_raw_checked, rec_invalid_time = _record_checked_at(record, now)
     valid_rec = record if (record is not None and not rec_invalid_time) else None
 
-    if runtime['state'] in ('missing', 'unknown'):
+    if daemon_state in ('missing', 'unknown'):
         return {
             'status': 'unknown',
             'latency_ms': None,
             'checked_at': None,
             'expires_at': None,
             'runtime_checked_at': None,
+            'stale': False,
+            'source': 'daemon_status',
+            'daemon_state': daemon_state,
+            'daemon_offline': True,
             'reason': runtime['reason'],
         }
-    if runtime['state'] == 'stale':
-        # 保留端口自身独立检测时间与延迟配对，服务状态时间单独放在 runtime_checked_at。
+    if daemon_state == 'stale':
         return {
             'status': 'stale',
             'latency_ms': valid_rec['latency_ms'] if valid_rec else None,
             'checked_at': rec_checked_at if valid_rec else None,
             'expires_at': None,
             'runtime_checked_at': runtime['checked_at'],
+            'stale': True,
+            'source': 'daemon_status',
+            'daemon_state': daemon_state,
+            'daemon_offline': True,
             'reason': runtime['reason'],
         }
-    if runtime['state'] == 'offline':
+    if daemon_state == 'offline':
         return {
             'status': 'failed',
             'latency_ms': None,
             'checked_at': None,
             'expires_at': None,
             'runtime_checked_at': runtime['checked_at'],
+            'stale': False,
+            'source': 'daemon_status',
+            'daemon_state': daemon_state,
+            'daemon_offline': True,
             'reason': runtime['reason'],
         }
+
+    daemon_detail = _fresh_daemon_port_detail(runtime, meta['campus_port'], now)
     if meta['campus_port'] not in runtime['ports']:
+        if daemon_detail is not None and daemon_detail['status'] == 'failed':
+            return {
+                'status': 'failed',
+                'latency_ms': None,
+                'checked_at': daemon_detail['checked_at'],
+                'expires_at': daemon_detail['raw_checked_at'] + LINE_HEALTH_TTL,
+                'runtime_checked_at': runtime['checked_at'],
+                'stale': False,
+                'source': 'daemon_cache',
+                'daemon_state': daemon_state,
+                'daemon_offline': False,
+                'reason': daemon_detail['reason'] or 'V5VPN 守护进程探测该端口失败',
+            }
         return {
             'status': 'failed',
             'latency_ms': None,
             'checked_at': None,
             'expires_at': None,
             'runtime_checked_at': runtime['checked_at'],
+            'stale': False,
+            'source': 'daemon_status',
+            'daemon_state': daemon_state,
+            'daemon_offline': False,
             'reason': 'V5VPN 未授权或该端口未就绪',
         }
+
+    # 端口在线且已授权：若存在更晚且有效的本地套接字实测记录则优先使用，否则直接复用新鲜守护进程逐端口缓存。
+    rec_usable = (
+        valid_rec is not None
+        and not _is_invalidated(rec_raw_checked, invalidated_at, now)
+        and (now - rec_raw_checked) < LINE_HEALTH_TTL
+    )
+    if daemon_detail is not None:
+        daemon_ts = float(daemon_detail.get('raw_checked_at', daemon_detail['checked_at']))
+        if rec_usable and rec_raw_checked > daemon_ts:
+            return {
+                'status': record['status'],
+                'latency_ms': record['latency_ms'],
+                'checked_at': rec_checked_at,
+                'expires_at': rec_raw_checked + LINE_HEALTH_TTL,
+                'runtime_checked_at': runtime['checked_at'],
+                'stale': False,
+                'source': 'socket_probe',
+                'daemon_state': daemon_state,
+                'daemon_offline': False,
+                'reason': record.get('reason') or '',
+            }
+        return {
+            'status': daemon_detail['status'],
+            'latency_ms': daemon_detail['latency_ms'],
+            'checked_at': daemon_detail['checked_at'],
+            'expires_at': daemon_ts + LINE_HEALTH_TTL,
+            'runtime_checked_at': runtime['checked_at'],
+            'stale': False,
+            'source': 'daemon_cache',
+            'daemon_state': daemon_state,
+            'daemon_offline': False,
+            'reason': daemon_detail.get('reason') or '',
+        }
+
+    # 向后兼容旧版 status.json（无 port_details 字段）：平滑回退到本地 socket 探测记录或未知态。
     if record is None:
         return {
             'status': 'unknown',
@@ -445,6 +585,10 @@ def _resolve_v5vpn_cell(meta, record, runtime, now, *, invalidated_at=None):
             'checked_at': None,
             'expires_at': None,
             'runtime_checked_at': runtime['checked_at'],
+            'stale': False,
+            'source': 'none',
+            'daemon_state': daemon_state,
+            'daemon_offline': False,
             'reason': '端口已授权，尚未验证本地套接字',
         }
     if rec_invalid_time:
@@ -454,6 +598,10 @@ def _resolve_v5vpn_cell(meta, record, runtime, now, *, invalidated_at=None):
             'checked_at': None,
             'expires_at': None,
             'runtime_checked_at': runtime['checked_at'],
+            'stale': False,
+            'source': 'none',
+            'daemon_state': daemon_state,
+            'daemon_offline': False,
             'reason': '检测时间异常，请重新检测',
         }
     if _is_invalidated(rec_raw_checked, invalidated_at, now):
@@ -463,6 +611,10 @@ def _resolve_v5vpn_cell(meta, record, runtime, now, *, invalidated_at=None):
             'checked_at': None,
             'expires_at': None,
             'runtime_checked_at': runtime['checked_at'],
+            'stale': False,
+            'source': 'none',
+            'daemon_state': daemon_state,
+            'daemon_offline': False,
             'reason': 'V5VPN 服务曾离线或失效，端口待复测',
         }
     if now - rec_raw_checked >= LINE_HEALTH_TTL:
@@ -472,6 +624,10 @@ def _resolve_v5vpn_cell(meta, record, runtime, now, *, invalidated_at=None):
             'checked_at': rec_checked_at,
             'expires_at': None,
             'runtime_checked_at': runtime['checked_at'],
+            'stale': True,
+            'source': 'socket_probe',
+            'daemon_state': daemon_state,
+            'daemon_offline': False,
             'reason': _stale_reason(record, f'本地套接字检测结果已过期（超过 {LINE_HEALTH_TTL} 秒）'),
         }
     return {
@@ -480,6 +636,10 @@ def _resolve_v5vpn_cell(meta, record, runtime, now, *, invalidated_at=None):
         'checked_at': rec_checked_at,
         'expires_at': rec_raw_checked + LINE_HEALTH_TTL,
         'runtime_checked_at': runtime['checked_at'],
+        'stale': False,
+        'source': 'socket_probe',
+        'daemon_state': daemon_state,
+        'daemon_offline': False,
         'reason': record.get('reason') or '',
     }
 
@@ -509,15 +669,16 @@ def _summarize_line(rows, key, *, label, note, extra=None):
     return summary
 
 
-def get_vpn_port_comparison(settings=None, *, now=None):
-    """Return per-service, per-port ZeroTier vs V5VPN availability snapshot without network probes."""
+def get_vpn_port_comparison(settings=None, *, now=None, db_path=None, require_existing=False):
+    """Pure read-only snapshot of ZeroTier vs V5VPN availability without network probes or DB writes."""
     current = time.time() if now is None else float(now)
     settings = get_urp_routing() if settings is None else settings
     direct_urls = settings.get('direct_urls') or []
     runtime = urp_transport.inspect_v5vpn_runtime(now=current)
     urls = [normalize_urp_url(row['url']) for row in direct_urls]
-    records = routing_store.load_vpn_line_health(urls) if urls else {}
-    invalidations = routing_store.load_vpn_line_invalidations(urls) if urls else {}
+    records = routing_store.load_vpn_line_health(urls, db_path=db_path, require_existing=require_existing) if urls else {}
+    invalidations = routing_store.load_vpn_line_invalidations(urls, db_path=db_path, require_existing=require_existing) if urls else {}
+    probe_state = routing_store.get_vpn_health_probe_state(now=current, db_path=db_path, require_existing=require_existing)
 
     rows = []
     latest_checked = None
@@ -525,24 +686,6 @@ def get_vpn_port_comparison(settings=None, *, now=None):
         meta = _service_meta(item)
         v5_record = records.get(('v5vpn', meta['url']))
         v5_invalidated_at = invalidations.get(('v5vpn', meta['url']))
-        # 只读观察到 V5VPN 离线、缺失、过期或端口撤销时，记下失效边界（不删旧记录，以便过期态保留延迟），
-        # 即使空库尚未落库也记录边界，以拦截早于本次离线但晚提交的在途探测；同一次离线状态不重复写库。
-        if (meta['enabled'] and meta['campus_port'] is not None
-                and (runtime['state'] != 'online' or meta['campus_port'] not in runtime['ports'])):
-            _, raw_v5_checked, invalid_v5_time = _record_checked_at(v5_record, current)
-            needs_invalidation = (
-                v5_invalidated_at is None
-                or v5_invalidated_at <= 0
-                or v5_invalidated_at > current
-                or (v5_record is not None and not invalid_v5_time and raw_v5_checked is not None
-                    and raw_v5_checked > v5_invalidated_at)
-                or (runtime['checked_at'] is not None and runtime['checked_at'] > v5_invalidated_at)
-            )
-            if needs_invalidation:
-                routing_store.mark_vpn_line_invalidated(
-                    'v5vpn', meta['url'], invalidated_at=current, now=now,
-                )
-                v5_invalidated_at = current
 
         zt_cell = _resolve_zerotier_cell(meta, records.get(('zerotier', meta['url'])), current)
         v5_cell = _resolve_v5vpn_cell(
@@ -553,6 +696,7 @@ def get_vpn_port_comparison(settings=None, *, now=None):
                 latest_checked = cell['checked_at'] if latest_checked is None else max(latest_checked, cell['checked_at'])
         rows.append({
             'service': meta['service'],
+            'label': meta['label'],
             'host': meta['host'],
             'port': meta['port'],
             'url': meta['url'],
@@ -572,6 +716,8 @@ def get_vpn_port_comparison(settings=None, *, now=None):
         'checked_at': checked_iso,
         'snapshot_at': snapshot_dt.isoformat(timespec='milliseconds'),
         'snapshot_ts': current,
+        'in_progress': probe_state['in_progress'],
+        'cooldown_remaining_s': probe_state['cooldown_remaining_s'],
         'lines': {
             'zerotier': _summarize_line(rows, 'zerotier', label='ZeroTier', note=_ZEROTIER_NOTE),
             'v5vpn': _summarize_line(
@@ -583,6 +729,7 @@ def get_vpn_port_comparison(settings=None, *, now=None):
                     'runtime_state': runtime['state'],
                     'runtime_checked_at': runtime['checked_at'],
                     'runtime_reason': runtime['reason'],
+                    'daemon_latency_ms': runtime.get('latency_ms'),
                 },
             ),
         },
@@ -590,12 +737,43 @@ def get_vpn_port_comparison(settings=None, *, now=None):
     }
 
 
-def refresh_vpn_port_comparison(settings=None, *, timeout=PROBE_TIMEOUT, now=None):
-    """Run independent ZeroTier and V5VPN checks for all configured enabled URP services."""
-    with _REFRESH_LOCK:
-        read_live_config = settings is None
-        active_settings = get_urp_routing(fresh=True) if read_live_config else settings
+def refresh_vpn_port_comparison(
+    settings=None,
+    *,
+    timeout=PROBE_TIMEOUT,
+    now=None,
+    cooldown_seconds=routing_store.VPN_HEALTH_COOLDOWN_SECONDS,
+    target_urls=None,
+    record_cooldown=True,
+    db_path=None,
+    require_existing=False,
+):
+    """Run credential-free ZeroTier/V5VPN checks under a cross-process SQLite lease lock + 30s cooldown."""
+    read_live_config = settings is None
+    active_settings = get_urp_routing(fresh=True) if read_live_config else settings
+    owner = f'{os.getpid()}:{threading.get_ident()}:{uuid.uuid4().hex[:12]}'
+    lease = routing_store.acquire_vpn_health_probe_lease(
+        owner=owner,
+        now=now,
+        cooldown_seconds=cooldown_seconds,
+        force=(cooldown_seconds <= 0),
+        db_path=db_path,
+        require_existing=require_existing,
+    )
+    if not lease['acquired']:
+        snapshot = get_vpn_port_comparison(active_settings, now=now, db_path=db_path, require_existing=require_existing)
+        snapshot['reused_cached'] = True
+        snapshot['in_progress'] = lease['in_progress']
+        snapshot['cooldown_remaining_s'] = lease['cooldown_remaining_s']
+        return snapshot
+
+    completed = False
+    try:
         direct_urls = active_settings.get('direct_urls') or []
+        allowed_targets = (
+            {normalize_urp_url(u) for u in target_urls}
+            if target_urls is not None else None
+        )
         check_now = time.time() if now is None else float(now)
         runtime = urp_transport.inspect_v5vpn_runtime(now=check_now)
 
@@ -605,13 +783,16 @@ def refresh_vpn_port_comparison(settings=None, *, timeout=PROBE_TIMEOUT, now=Non
             if not item.get('enabled'):
                 continue
             url = normalize_urp_url(item['url'])
+            if allowed_targets is not None and url not in allowed_targets:
+                continue
             tasks.append(('zerotier', url))
             port = campus_transport_port(url)
             if port is not None:
                 if runtime['state'] == 'online' and port in runtime['ports']:
-                    tasks.append(('v5vpn', url))
+                    # 若守护进程 status.json 含新鲜逐端口明细（<=150s），直接复用缓存，不重复向校园网探活。
+                    if _fresh_daemon_port_detail(runtime, port, check_now) is None:
+                        tasks.append(('v5vpn', url))
                 else:
-                    # 经历离线、过期或未授权且本次未拨号，清除旧记录并标记失效边界。
                     v5_unprobed.append(url)
 
         def run_one(task):
@@ -628,10 +809,10 @@ def refresh_vpn_port_comparison(settings=None, *, timeout=PROBE_TIMEOUT, now=Non
 
         for url in v5_unprobed:
             routing_store.mark_vpn_line_invalidated(
-                'v5vpn', url, invalidated_at=check_now, now=now,
+                'v5vpn', url, invalidated_at=check_now, now=now, db_path=db_path, require_existing=require_existing,
             )
             routing_store.clear_vpn_line_health(
-                'v5vpn', url, before_or_at=check_now, now=now,
+                'v5vpn', url, before_or_at=check_now, now=now, db_path=db_path, require_existing=require_existing,
             )
 
         if tasks:
@@ -650,11 +831,209 @@ def refresh_vpn_port_comparison(settings=None, *, timeout=PROBE_TIMEOUT, now=Non
                         latency_ms=result['latency_ms'],
                         reason=result['reason'],
                         now=now,
+                        db_path=db_path,
+                        require_existing=require_existing,
                     )
-
-        final_settings = get_urp_routing(fresh=True) if read_live_config else active_settings
+        completed = bool(record_cooldown)
+    finally:
         finished_now = time.time() if now is None else float(now)
-        return get_vpn_port_comparison(final_settings, now=finished_now)
+        try:
+            routing_store.release_vpn_health_probe_lease(
+                owner, completed=completed, now=finished_now, db_path=db_path, require_existing=require_existing,
+            )
+        except (FileNotFoundError, OSError, sqlite3.Error):
+            pass
+
+    final_settings = get_urp_routing(fresh=True) if read_live_config else active_settings
+    finished_now = time.time() if now is None else float(now)
+    snapshot = get_vpn_port_comparison(final_settings, now=finished_now, db_path=db_path, require_existing=require_existing)
+    snapshot['reused_cached'] = False
+    snapshot['in_progress'] = False
+    snapshot['cooldown_remaining_s'] = cooldown_seconds if completed else snapshot.get('cooldown_remaining_s', 0)
+    return snapshot
+
+
+def build_unified_lines(settings, routes, vpn_comparison, channel_states=None, v5vpn_runtime=None):
+    """按逻辑直连线路聚合连通性、生产分流态、隔离态与用量指标（每条线路仅出现 1 次）。"""
+    direct_urls = (settings or {}).get('direct_urls') or []
+    transport_mode = (settings or {}).get('transport', 'zerotier')
+    route_by_url = {normalize_urp_url(r['url']): r for r in (routes or [])}
+    comp_by_url = {
+        normalize_urp_url(r['url']): r
+        for r in ((vpn_comparison or {}).get('rows') or [])
+    }
+    state_by_url = {
+        normalize_urp_url(u): st
+        for u, st in (channel_states or {}).items()
+    }
+    daemon_state = (v5vpn_runtime or {}).get('state', 'unknown')
+    daemon_offline = daemon_state != 'online'
+
+    unified = []
+    for item in direct_urls:
+        meta = _service_meta(item)
+        url = meta['url']
+        enabled = meta['enabled']
+        route = route_by_url.get(url) or {}
+        comp_row = comp_by_url.get(url) or {}
+        ch_state = state_by_url.get(url) or {}
+
+        zt_cell = comp_row.get('zerotier') or {
+            'status': 'disabled' if not enabled else 'unknown',
+            'latency_ms': None,
+            'checked_at': None,
+            'expires_at': None,
+            'stale': False,
+            'source': 'none',
+            'reason': '该线路已在配置中停用' if not enabled else '尚未检测',
+        }
+        v5_cell = comp_row.get('v5vpn') or {
+            'status': 'disabled' if not enabled else ('unsupported' if meta['campus_port'] is None else 'unknown'),
+            'latency_ms': None,
+            'checked_at': None,
+            'expires_at': None,
+            'runtime_checked_at': (v5vpn_runtime or {}).get('checked_at'),
+            'stale': False,
+            'source': 'none',
+            'daemon_state': daemon_state,
+            'daemon_offline': daemon_offline,
+            'reason': '该线路已在配置中停用' if not enabled else '',
+        }
+
+        status = ch_state.get('status') or route.get('status') or ('disabled' if not enabled else 'unverified')
+        quarantined = bool(ch_state.get('quarantined', status == 'quarantined'))
+        effective_transport = ch_state.get('effective_transport') or (
+            transport_mode if transport_mode in ('zerotier', 'v5vpn') else 'zerotier'
+        )
+        degraded_transports = list(ch_state.get('degraded_transports') or [])
+        recovery_transport = ch_state.get('recovery_transport')
+        can_recover = bool(ch_state.get('can_recover', enabled and status == 'quarantined'))
+        recovery = ch_state.get('recovery') if 'recovery' in ch_state else route.get('recovery')
+
+        # 明确语义：网络连通正常，但生产登录仍处于隔离状态。
+        reachable_but_quarantined = False
+        if enabled and quarantined:
+            if transport_mode == 'zerotier':
+                reachable_but_quarantined = zt_cell.get('status') == 'ok'
+            elif transport_mode == 'v5vpn':
+                reachable_but_quarantined = v5_cell.get('status') == 'ok'
+            else:
+                reachable_but_quarantined = zt_cell.get('status') == 'ok' or v5_cell.get('status') == 'ok'
+
+        if reachable_but_quarantined:
+            status_label = '可达但已隔离'
+        else:
+            status_label = _RUNTIME_STATUS_LABELS.get(status, '未知')
+
+        quarantine_reason = ch_state.get('quarantine_reason') or ''
+        if reachable_but_quarantined and not quarantine_reason:
+            quarantine_reason = '连通探测正常，但生产登录处于隔离态，需验证并恢复'
+
+        attempts_today = int(route.get('attempts_today') or 0)
+        runtime_info = {
+            'transport_mode': transport_mode,
+            'effective_transport': effective_transport,
+            'status': status,
+            'status_label': status_label,
+            'quarantined': quarantined,
+            'reachable_but_quarantined': reachable_but_quarantined,
+            'can_recover': can_recover,
+            'recovery': recovery,
+            'recovery_transport': recovery_transport,
+            'degraded_transports': degraded_transports,
+            'quarantine_reason': quarantine_reason,
+            'channels': ch_state.get('channels') or {},
+            'in_flight': int(route.get('in_flight') or 0),
+            'today_attempts': attempts_today,
+            'attempts_today': attempts_today,
+            'attempts_15m': int(route.get('attempts_15m') or 0),
+            'success_15m': int(route.get('success_15m') or 0),
+            'timeouts_15m': int(route.get('timeouts_15m') or 0),
+            'failures_15m': int(route.get('failures_15m') or 0),
+            'rejections_15m': int(route.get('rejections_15m') or 0),
+            'p95_ms': route.get('p95_ms'),
+        }
+
+        unified.append({
+            'url': url,
+            'service': meta['service'],
+            'label': meta['label'],
+            'host': meta['host'],
+            'port': meta['port'],
+            'enabled': enabled,
+            'zerotier': zt_cell,
+            'v5vpn': v5_cell,
+            'runtime': runtime_info,
+        })
+    return unified
+
+
+def find_urls_needing_probe(settings, vpn_comparison, *, previous_settings=None):
+    """找出配置保存后新增、重新启用或连通结果已过期的启用线路 URL。"""
+    prev_enabled = {
+        normalize_urp_url(row['url'])
+        for row in ((previous_settings or {}).get('direct_urls') or [])
+        if row.get('enabled')
+    }
+    comp_by_url = {
+        normalize_urp_url(row['url']): row
+        for row in ((vpn_comparison or {}).get('rows') or [])
+    }
+    needed = []
+    for row in (settings or {}).get('direct_urls') or []:
+        if not row.get('enabled'):
+            continue
+        url = normalize_urp_url(row['url'])
+        if url not in prev_enabled:
+            needed.append(url)
+            continue
+        comp = comp_by_url.get(url)
+        if not comp:
+            needed.append(url)
+            continue
+        zt_status = (comp.get('zerotier') or {}).get('status')
+        v5_status = (comp.get('v5vpn') or {}).get('status')
+        if zt_status in ('unknown', 'stale') or v5_status in ('unknown', 'stale'):
+            needed.append(url)
+    return needed
+
+
+def schedule_background_vpn_probe(urls, settings, *, db_path=None):
+    """配置变更后异步触发轻量无凭据补测，遵守跨进程租约锁，绝不阻塞接口返回。"""
+    clean_urls = [normalize_urp_url(u) for u in (urls or []) if u]
+    if not clean_urls:
+        return False
+    captured_db = str(db_path or routing_store._resolve_db_path())
+    captured_settings = {
+        'transport': (settings or {}).get('transport', 'zerotier'),
+        'direct_urls': [
+            {'url': normalize_urp_url(row['url']), 'enabled': bool(row.get('enabled'))}
+            for row in ((settings or {}).get('direct_urls') or [])
+        ],
+    }
+
+    def _worker():
+        try:
+            # 若数据库文件不存在（如测试临时目录已清理），安全退出不重建目录。
+            if not Path(captured_db).exists():
+                return
+            refresh_vpn_port_comparison(
+                settings=captured_settings,
+                target_urls=clean_urls,
+                cooldown_seconds=0,
+                record_cooldown=False,
+                db_path=captured_db,
+                require_existing=True,
+            )
+        except Exception:
+            _logger.debug('配置保存后的异步连通性补测未完成。')
+
+    thread = threading.Thread(target=_worker, name='urp-vpn-health-async', daemon=True)
+    try:
+        thread.start()
+        return True
+    except RuntimeError:
+        return False
 
 
 def main():

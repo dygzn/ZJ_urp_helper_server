@@ -7,6 +7,7 @@ import threading
 import time
 
 from services import urp_routing_store as routing
+from services import urp_transport
 from services.config_service import get_urp_routing, normalize_urp_url
 from urp.login import (
     URP_login, UpstreamUnavailableMessage, _LOGIN_FAILURE_MESSAGES,
@@ -42,28 +43,36 @@ def _sign_in(url, username, password):
             helper.x.close()
 
 
-def probe_direct(url):
+def probe_direct(url, *, transport=None):
     url = normalize_urp_url(url)
     settings = get_urp_routing()
     if not any(item['url'] == url for item in settings['direct_urls']):
         raise ProbeError('只能测试后台已配置的直连线路。')
+    if transport not in (None, 'zerotier', 'v5vpn', 'auto'):
+        raise ProbeError('不支持的线路通道类型。')
     if url.startswith('http://') and os.environ.get('URP_PROBE_ALLOW_HTTP') != '1':
         raise ProbeError('该线路使用明文 HTTP。未明确允许，不会提交测试账号。')
     username = os.environ.get('URP_PROBE_USERNAME')
     password = os.environ.get('URP_PROBE_PASSWORD')
     if not username or not password:
         raise ProbeError('服务器未配置专用测试账号。')
-    claim = routing.claim_route_probe(url)
+    claim = (
+        routing.claim_route_probe(url, transport=transport)
+        if transport is not None
+        else routing.claim_route_probe(url)
+    )
     if claim is None:
         raise ProbeError('上次测试距今不足 60 秒，请稍后再试。')
     return _execute_probe(claim, username, password)
 
 
-def recover_direct(url, account=None):
-    """复测已启用的隔离线路。临时账号的授权仅在本次请求内有效。"""
+def recover_direct(url, account=None, *, transport=None):
+    """复测已启用的隔离线路，支持按当前生效模式或显式 transport 恢复。"""
     settings = get_urp_routing()
     if not any(line['enabled'] and line['url'] == url for line in settings['direct_urls']):
         raise ProbeError('只能恢复当前已启用的直连线路，请刷新线路用量。')
+    if transport not in (None, 'zerotier', 'v5vpn', 'auto'):
+        raise ProbeError('不支持的线路通道类型。')
 
     if routing.can_probe_url(url):
         if account is not None:
@@ -83,14 +92,19 @@ def recover_direct(url, account=None):
 
     # 仅服务器账号被拒时暂停自动探测。
     manual = username != os.environ.get('URP_PROBE_USERNAME')
-    claim = routing.claim_route_probe(url, recovery=True)
+    claim = routing.claim_route_probe(url, recovery=True, transport=transport)
     return _execute_probe(claim, username, password, manual=manual)
 
 
 def _execute_probe(claim, username, password, *, manual=False):
     result = None
+    probe_transport = claim[2] if isinstance(claim, (tuple, list)) and len(claim) >= 3 else None
     try:
-        result = _sign_in(claim[0], username, password)
+        if probe_transport in ('zerotier', 'v5vpn'):
+            with urp_transport.use_forced_transport(probe_transport):
+                result = _sign_in(claim[0], username, password)
+        else:
+            result = _sign_in(claim[0], username, password)
     finally:
         if result == _ACCOUNT_REJECTED:
             applied = routing.finish_route_probe(claim, success=None, account_rejected=not manual)

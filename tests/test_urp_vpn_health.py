@@ -307,22 +307,33 @@ class DualVpnPortHealthTests(unittest.TestCase):
         self.assertEqual(snapshot['lines']['zerotier']['available'], 0)
         self.assertEqual(snapshot['lines']['v5vpn']['available'], 0)
 
-        # 将生产路由置为 quarantined，再执行双线路独立检测（均成功），生产路由必须保持 quarantined 且不增加 login_attempts。
-        urp_routing_store.mark_route_unavailable(CAMPUS_URLS[0], 1020)
-        before_metrics = urp_routing_store.get_login_metrics(settings, now=1025)
+        # 将生产路由置为 zerotier 隔离（且关闭 V5VPN 兜底或在 zerotier 模式下），再执行双线路独立检测（均成功），
+        # 无凭据探活绝不得清除或修改 route_verification 隔离态，且不增加 login_attempts。
+        zt_settings = {'transport': 'zerotier', 'direct_urls': [{'url': CAMPUS_URLS[0], 'enabled': True}]}
+        config_service.save_config({'urp_routing': zt_settings})
+        urp_routing_store.mark_route_unavailable(CAMPUS_URLS[0], 1020, transport='zerotier')
+        before_metrics = urp_routing_store.get_login_metrics(zt_settings, now=1025)
         self.assertEqual(before_metrics[0]['status'], 'quarantined')
         self.assertEqual(before_metrics[0]['attempts_15m'], 1)
 
         self.write_v5_status(ports=[9001], checked_at=1025)
         self.serve_unix_socket(9001, LOGIN_HTML)
         with patch.object(urp_vpn_health, 'probe_zerotier_url', return_value={'status': 'ok', 'latency_ms': 9, 'reason': ''}):
-            refreshed = urp_vpn_health.refresh_vpn_port_comparison(settings, now=1026)
+            refreshed = urp_vpn_health.refresh_vpn_port_comparison(zt_settings, now=1026)
 
         self.assertEqual(refreshed['rows'][0]['zerotier']['status'], 'ok')
         self.assertEqual(refreshed['rows'][0]['v5vpn']['status'], 'ok')
-        after_metrics = urp_routing_store.get_login_metrics(settings, now=1026)
+        after_metrics = urp_routing_store.get_login_metrics(zt_settings, now=1026)
         self.assertEqual(after_metrics[0]['status'], 'quarantined')
         self.assertEqual(after_metrics[0]['attempts_15m'], 1)
+
+        # 聚合 lines 必须准确表达「可达但已隔离」语义
+        states = urp_routing_store.get_route_channel_states(zt_settings, now=1026)
+        unified = urp_vpn_health.build_unified_lines(zt_settings, after_metrics, refreshed, states)
+        self.assertTrue(unified[0]['runtime']['quarantined'])
+        self.assertTrue(unified[0]['runtime']['reachable_but_quarantined'])
+        self.assertEqual(unified[0]['runtime']['status_label'], '可达但已隔离')
+        self.assertTrue(unified[0]['runtime']['can_recover'])
 
     def test_missing_stale_unsupported_and_disabled_states(self):
         settings = {
@@ -482,30 +493,43 @@ class DualVpnPortHealthTests(unittest.TestCase):
         self.assertAlmostEqual(frac['rows'][0]['zerotier']['expires_at'], 1797956150.9)
         self.assertAlmostEqual(frac['snapshot_ts'], 1797956150.1)
 
-    def test_v5_readonly_offline_observation_invalidates_pre_outage_success_after_recovery(self):
+    def test_get_endpoints_are_strictly_readonly_and_active_probe_records_invalidations(self):
         settings = {'transport': 'v5vpn', 'direct_urls': [{'url': CAMPUS_URLS[0], 'enabled': True}]}
+        config_service.save_config({'urp_routing': settings})
         self.write_v5_status(online=True, ports=[9001], checked_at=1400)
         urp_routing_store.record_vpn_line_health(
             'v5vpn', CAMPUS_URLS[0], status='ok', checked_at=1400.0, latency_ms=21, reason='', now=1400.0,
         )
-        # 1. 只读 GET 观察到 1500 离线
+        # 1. V5VPN 离线时，纯只读 GET 绝不得写入 vpn_line_invalidations
         self.write_v5_status(online=False, ports=[], checked_at=1500)
-        offline_snap = urp_vpn_health.get_vpn_port_comparison(settings, now=1500)
-        self.assertEqual(offline_snap['rows'][0]['v5vpn']['status'], 'failed')
+        with patch.object(urp_routing_store, 'mark_vpn_line_invalidated', wraps=urp_routing_store.mark_vpn_line_invalidated) as mark_spy:
+            offline_snap = urp_vpn_health.get_vpn_port_comparison(settings, now=1500)
+            self.assertEqual(offline_snap['rows'][0]['v5vpn']['status'], 'failed')
+            self.assertTrue(offline_snap['rows'][0]['v5vpn']['daemon_offline'])
+            get_resp = self.client.get('/api/admin/urp-routing', headers=self.headers)
+            health_resp = self.client.get('/api/admin/urp-routing/vpn-health', headers=self.headers)
+            self.assertEqual(get_resp.status_code, 200)
+            self.assertEqual(health_resp.status_code, 200)
+            self.assertEqual(mark_spy.call_count, 0, '只读 GET 路径绝不得隐式写库')
 
-        # 2. 状态文件于 1511 切回在线，但未创建 9001.sock；1512 的只读 GET 绝不能复用 1400 的旧成功
+        # 2. 写路径（主动探活 POST）观察到离线时写入失效边界并清除旧记录
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', return_value={'status': 'ok', 'latency_ms': 10, 'reason': ''}):
+            urp_vpn_health.refresh_vpn_port_comparison(settings, now=1505)
+
+        # 3. 状态文件于 1511 切回在线（无 port_details 旧版且无 9001.sock），不得复用 1400 旧成功
         self.write_v5_status(online=True, ports=[9001], checked_at=1511)
         recovered_get = urp_vpn_health.get_vpn_port_comparison(settings, now=1512)
         self.assertEqual(recovered_get['rows'][0]['v5vpn']['status'], 'unknown')
         self.assertIsNone(recovered_get['rows'][0]['v5vpn']['checked_at'])
         self.assertEqual(recovered_get['rows'][0]['v5vpn']['runtime_checked_at'], 1511)
 
-        # 3. 真正通过本地套接字复测成功后（1515 > 1500），方恢复为 ok
+        # 4. 冷却期结束后经本地套接字复测成功（1540 > 1505 + 30），恢复为 ok
         self.serve_unix_socket(9001, LOGIN_HTML)
         with patch.object(urp_vpn_health, 'probe_zerotier_url', return_value={'status': 'ok', 'latency_ms': 9, 'reason': ''}):
-            reverified = urp_vpn_health.refresh_vpn_port_comparison(settings, now=1515)
+            reverified = urp_vpn_health.refresh_vpn_port_comparison(settings, now=1540)
         self.assertEqual(reverified['rows'][0]['v5vpn']['status'], 'ok')
-        self.assertEqual(reverified['rows'][0]['v5vpn']['checked_at'], 1515)
+        self.assertEqual(reverified['rows'][0]['v5vpn']['source'], 'socket_probe')
+        self.assertEqual(reverified['rows'][0]['v5vpn']['checked_at'], 1540)
 
     def test_cross_process_stale_success_never_overwrites_newer_failure(self):
         settings = {
@@ -644,59 +668,163 @@ class DualVpnPortHealthTests(unittest.TestCase):
         self.assertIn(('v5vpn', CAMPUS_URLS[0]), recs_after)
         self.assertEqual(recs_after[('v5vpn', CAMPUS_URLS[0])]['status'], 'ok')
 
-    def test_empty_db_inflight_v5_probe_invalidated_by_offline_get_without_redundant_writes(self):
-        settings = {'transport': 'v5vpn', 'direct_urls': [{'url': CAMPUS_URLS[0], 'enabled': True}]}
+    def test_daemon_port_details_reused_without_duplicate_socket_probe_and_legacy_fallback(self):
+        settings = {
+            'transport': 'auto',
+            'direct_urls': [
+                {'url': CAMPUS_URLS[0], 'enabled': True},
+                {'url': CAMPUS_URLS[1], 'enabled': True},
+            ],
+        }
         config_service.save_config({'urp_routing': settings})
-        self.write_v5_status(online=True, ports=[9001])
+        now_ts = int(time.time())
+        # 新版 status.json 含新鲜逐端口明细（<=150s）：9001 ok，9002 failed
+        payload = {
+            'online': True,
+            'ports': [9001],
+            'latency_ms': 19,
+            'checked_at': now_ts - 10,
+            'port_details': {
+                '9001': {'status': 'ok', 'latency_ms': 19, 'checked_at': now_ts - 10, 'reason': ''},
+                '9002': {'status': 'failed', 'latency_ms': None, 'checked_at': now_ts - 10, 'reason': '上游返回 HTTP 503'},
+            },
+        }
+        (self.root / 'status.json').write_text(json.dumps(payload), encoding='utf-8')
+
+        # 1. GET 直接复用守护进程缓存，无“顶部在线、表格未知”矛盾
+        snap = urp_vpn_health.get_vpn_port_comparison(settings, now=now_ts)
+        self.assertEqual(snap['rows'][0]['v5vpn']['status'], 'ok')
+        self.assertEqual(snap['rows'][0]['v5vpn']['source'], 'daemon_cache')
+        self.assertEqual(snap['rows'][0]['v5vpn']['latency_ms'], 19)
+        self.assertEqual(snap['rows'][1]['v5vpn']['status'], 'failed')
+        self.assertEqual(snap['rows'][1]['v5vpn']['source'], 'daemon_cache')
+        self.assertIn('503', snap['rows'][1]['v5vpn']['reason'])
+
+        # 2. POST 探活时对已有新鲜 daemon_cache 的 9001 绝不重复向 V5VPN 套接字拨号
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', return_value={'status': 'ok', 'latency_ms': 11, 'reason': ''}), \
+                patch.object(urp_vpn_health, 'probe_v5vpn_url', side_effect=AssertionError('不应重复探测 V5VPN 套接字')) as v5_spy:
+            refreshed = urp_vpn_health.refresh_vpn_port_comparison(settings, now=now_ts)
+        v5_spy.assert_not_called()
+        self.assertEqual(refreshed['rows'][0]['v5vpn']['status'], 'ok')
+        self.assertEqual(refreshed['rows'][0]['v5vpn']['source'], 'daemon_cache')
+
+        # 3. 退回旧版 status.json（无 port_details 字段）：平滑回退到本地 socket 探测
+        legacy_now = now_ts + 40
+        self.write_v5_status(online=True, ports=[9001], checked_at=legacy_now - 2)
         self.serve_unix_socket(9001, LOGIN_HTML)
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', return_value={'status': 'ok', 'latency_ms': 12, 'reason': ''}):
+            fallback_res = urp_vpn_health.refresh_vpn_port_comparison(settings, now=legacy_now)
+        self.assertEqual(fallback_res['rows'][0]['v5vpn']['status'], 'ok')
+        self.assertEqual(fallback_res['rows'][0]['v5vpn']['source'], 'socket_probe')
 
-        probe_done = threading.Event()
-        release_write = threading.Event()
-        real_probe_v5 = urp_vpn_health.probe_v5vpn_url
-        post_result = {}
+    def test_cross_process_lease_lock_and_30s_cooldown_reuse(self):
+        settings = {'transport': 'zerotier', 'direct_urls': [{'url': CAMPUS_URLS[0], 'enabled': True}]}
+        config_service.save_config({'urp_routing': settings})
+        probe_calls = []
 
-        def delayed_v5_probe(url, runtime, **kwargs):
-            res = real_probe_v5(url, runtime, **kwargs)
-            probe_done.set()
-            release_write.wait(5)
-            return res
+        def fake_zt(url, **kwargs):
+            probe_calls.append(url)
+            return {'status': 'ok', 'latency_ms': 12, 'reason': ''}
 
-        def run_post():
-            with patch.object(urp_vpn_health, 'probe_zerotier_url', return_value={'status': 'ok', 'latency_ms': 10, 'reason': ''}), \
-                    patch.object(urp_vpn_health, 'probe_v5vpn_url', side_effect=delayed_v5_probe):
-                post_result['data'] = urp_vpn_health.refresh_vpn_port_comparison(settings)
+        # 第一次主动探活（t=2000）执行真实探测并进入 30s 冷却
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', side_effect=fake_zt):
+            first = urp_vpn_health.refresh_vpn_port_comparison(settings, now=2000.0)
+        self.assertFalse(first['reused_cached'])
+        self.assertFalse(first['in_progress'])
+        self.assertEqual(first['cooldown_remaining_s'], 30)
+        self.assertEqual(len(probe_calls), 1)
 
-        worker = threading.Thread(target=run_post, daemon=True)
-        worker.start()
-        self.assertTrue(probe_done.wait(3), 'V5 套接字探测未完成')
+        # 冷却期内（t=2010，剩余 20s）重复调用不报错也不重复发探针
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', side_effect=fake_zt):
+            second = urp_vpn_health.refresh_vpn_port_comparison(settings, now=2010.0)
+        self.assertTrue(second['reused_cached'])
+        self.assertFalse(second['in_progress'])
+        self.assertEqual(second['cooldown_remaining_s'], 20)
+        self.assertEqual(len(probe_calls), 1)
 
-        # 移除临时套接字并将服务置离线；此时库仍为空，只读 GET 仍必须写下失效边界且重复 GET 不冗余写库。
-        sock_path = self.root / '9001.sock'
-        if sock_path.exists():
-            sock_path.unlink()
-        time.sleep(0.02)
-        self.write_v5_status(online=False, ports=[])
+        # 模拟另一 worker 持有跨进程 SQLite 租约锁（t=2040）时，并发请求立即返回 in_progress 不重复发探针
+        held = urp_routing_store.acquire_vpn_health_probe_lease(owner='other-worker', now=2040.0, lease_seconds=20)
+        self.assertTrue(held['acquired'])
+        try:
+            with patch.object(urp_vpn_health, 'probe_zerotier_url', side_effect=fake_zt):
+                concurrent = urp_vpn_health.refresh_vpn_port_comparison(settings, now=2042.0)
+            self.assertTrue(concurrent['reused_cached'])
+            self.assertTrue(concurrent['in_progress'])
+            self.assertGreater(concurrent['cooldown_remaining_s'], 0)
+            self.assertEqual(len(probe_calls), 1)
+        finally:
+            urp_routing_store.release_vpn_health_probe_lease('other-worker', completed=False, now=2043.0)
 
-        with patch.object(urp_routing_store, 'mark_vpn_line_invalidated', wraps=urp_routing_store.mark_vpn_line_invalidated) as mark_spy:
-            offline_get_1 = self.client.get('/api/admin/urp-routing/vpn-health', headers=self.headers)
-            offline_get_2 = self.client.get('/api/admin/urp-routing/vpn-health', headers=self.headers)
-            self.assertEqual(offline_get_1.status_code, 200)
-            self.assertEqual(offline_get_1.json['vpn_comparison']['rows'][0]['v5vpn']['status'], 'failed')
-            self.assertEqual(offline_get_2.status_code, 200)
-            self.assertEqual(mark_spy.call_count, 1, '同一次离线状态连续只读 GET 不应冗余写库')
+        # 租约释放且冷却已过（t=2045 > 2000 + 30），允许发起新一轮探测
+        with patch.object(urp_vpn_health, 'probe_zerotier_url', side_effect=fake_zt):
+            third = urp_vpn_health.refresh_vpn_port_comparison(settings, now=2045.0)
+        self.assertFalse(third['reused_cached'])
+        self.assertEqual(len(probe_calls), 2)
 
-        # 仅恢复状态文件为在线（无 9001.sock），再放行旧探测提交；旧 POST 与后续 GET 均不得报 ok。
-        time.sleep(0.02)
-        self.write_v5_status(online=True, ports=[9001])
-        release_write.set()
-        worker.join(5)
-        self.assertFalse(worker.is_alive())
-        self.assertEqual(post_result['data']['rows'][0]['v5vpn']['status'], 'unknown')
+    def test_patch_endpoint_decouples_mode_and_urls_with_409_conflict_and_async_probe(self):
+        self.write_v5_status(online=True, ports=[9001, 9002, 9003, 9004])
+        # 1. GET 返回 config_version 与统一 lines 数组（每条线路仅 1 次）
+        initial = self.client.get('/api/admin/urp-routing', headers=self.headers)
+        self.assertEqual(initial.status_code, 200)
+        v1 = initial.json['config_version']
+        self.assertTrue(v1)
+        self.assertEqual(len(initial.json['lines']), 4)
+        self.assertEqual([line['url'] for line in initial.json['lines']], CAMPUS_URLS)
 
-        after_get = self.client.get('/api/admin/urp-routing/vpn-health', headers=self.headers)
-        self.assertEqual(after_get.status_code, 200)
-        self.assertEqual(after_get.json['vpn_comparison']['rows'][0]['v5vpn']['status'], 'unknown')
-        self.assertIn('待复测', after_get.json['vpn_comparison']['rows'][0]['v5vpn']['reason'])
+        # 2. 单独 PATCH 切换 transport（不提交 direct_urls），不清空其他通道历史隔离态
+        urp_routing_store.mark_route_unavailable(CAMPUS_URLS[1], time.time(), transport='zerotier')
+        with patch.object(urp_vpn_health, 'schedule_background_vpn_probe', return_value=True) as async_spy:
+            patch_mode = self.client.patch(
+                '/api/admin/urp-routing',
+                headers=self.headers,
+                json={'transport': 'v5vpn', 'config_version': v1},
+            )
+        self.assertEqual(patch_mode.status_code, 200)
+        self.assertEqual(patch_mode.json['settings']['transport'], 'v5vpn')
+        self.assertEqual(len(patch_mode.json['settings']['direct_urls']), 4)
+        v2 = patch_mode.json['config_version']
+        self.assertNotEqual(v1, v2)
+        # 切到 v5vpn 后 9002 不被 ZeroTier 隔离误杀
+        self.assertFalse(patch_mode.json['lines'][1]['runtime']['quarantined'])
+        # 切回 zerotier 仍保留 ZeroTier 历史隔离态
+        with patch.object(urp_vpn_health, 'schedule_background_vpn_probe', return_value=True):
+            back_zt = self.client.patch(
+                '/api/admin/urp-routing',
+                headers=self.headers,
+                json={'transport': 'zerotier', 'config_version': v2},
+            )
+        self.assertEqual(back_zt.status_code, 200)
+        self.assertTrue(back_zt.json['lines'][1]['runtime']['quarantined'])
+        v3 = back_zt.json['config_version']
+
+        # 3. 使用过期 config_version 提交 PATCH 返回 409 及最新快照
+        conflict = self.client.patch(
+            '/api/admin/urp-routing',
+            headers=self.headers,
+            json={'transport': 'auto', 'config_version': v1},
+        )
+        self.assertEqual(conflict.status_code, 409)
+        self.assertFalse(conflict.json['success'])
+        self.assertEqual(conflict.json['code'], 'config_version_conflict')
+        self.assertEqual(conflict.json['config_version'], v3)
+        self.assertEqual(conflict.json['settings']['transport'], 'zerotier')
+
+        # 4. 单独 PATCH 修改 direct_urls（保留原 transport）并触发非阻塞异步轻量补测
+        new_urls = [
+            {'url': CAMPUS_URLS[0], 'enabled': True},
+            {'url': CAMPUS_URLS[1], 'enabled': False},
+        ]
+        with patch.object(urp_vpn_health, 'schedule_background_vpn_probe', return_value=True) as async_spy:
+            patch_urls = self.client.patch(
+                '/api/admin/urp-routing',
+                headers=self.headers,
+                json={'direct_urls': new_urls, 'config_version': v3},
+            )
+        self.assertEqual(patch_urls.status_code, 200)
+        self.assertEqual(patch_urls.json['settings']['transport'], 'zerotier')
+        self.assertEqual(patch_urls.json['settings']['direct_urls'], new_urls)
+        self.assertTrue(patch_urls.json['async_probe_scheduled'])
+        async_spy.assert_called_once()
 
     def test_single_port_gbk_redirect_header_error_is_isolated_from_batch(self):
         ok_port, _ = self.serve_tcp_http(LOGIN_HTML)

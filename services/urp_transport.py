@@ -1,4 +1,6 @@
 """为校园 HTTP 线路选择连接方式，保留教务地址、请求头和会话。"""
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import time
 import socket
@@ -18,6 +20,56 @@ from services.config_service import (
 
 _RUNTIME = Path('/run/urp-v5vpn')
 V5VPN_STATUS_TTL = 150
+_FORCED_TRANSPORT = ContextVar('urp_forced_transport', default=None)
+
+
+@contextmanager
+def use_forced_transport(transport):
+    """在当前执行上下文中强制使用指定物理通道（zerotier 或 v5vpn）。"""
+    if transport not in ('zerotier', 'v5vpn', None):
+        raise ValueError('仅支持强制指定 zerotier 或 v5vpn 通道。')
+    token = _FORCED_TRANSPORT.set(transport)
+    try:
+        yield
+    finally:
+        _FORCED_TRANSPORT.reset(token)
+
+
+def get_forced_transport():
+    return _FORCED_TRANSPORT.get()
+
+
+def _parse_port_details(raw_details, current):
+    if not isinstance(raw_details, dict):
+        return {}
+    details = {}
+    for key, item in raw_details.items():
+        if not isinstance(item, dict):
+            continue
+        try:
+            port = int(key)
+        except (TypeError, ValueError):
+            continue
+        if port not in _CAMPUS_PORTS:
+            continue
+        status = item.get('status')
+        if status not in ('ok', 'failed'):
+            continue
+        checked = item.get('checked_at')
+        if type(checked) not in (int, float) or not 0 < checked <= current:
+            continue
+        if current - float(checked) >= V5VPN_STATUS_TTL:
+            continue
+        latency = item.get('latency_ms')
+        valid_latency = latency if type(latency) is int and latency >= 0 else None
+        details[port] = {
+            'status': status,
+            'latency_ms': valid_latency,
+            'checked_at': int(checked),
+            'raw_checked_at': float(checked),
+            'reason': str(item.get('reason') or '')[:200],
+        }
+    return details
 
 
 def inspect_v5vpn_runtime(now=None):
@@ -30,6 +82,7 @@ def inspect_v5vpn_runtime(now=None):
         'latency_ms': None,
         'checked_at': None,
         'reason': '未检测到 V5VPN 状态文件',
+        'port_details': {},
     }
     try:
         raw = (_RUNTIME / 'status.json').read_bytes()
@@ -54,12 +107,14 @@ def inspect_v5vpn_runtime(now=None):
             'checked_at': checked_at,
             'reason': f'V5VPN 状态已过期（超过 {V5VPN_STATUS_TTL} 秒未更新）',
         }
+    port_details = _parse_port_details(data.get('port_details'), current)
     if data.get('online') is not True or not isinstance(data.get('ports'), list):
         return {
             **base,
             'state': 'offline',
             'checked_at': checked_at,
             'reason': 'V5VPN 服务离线',
+            'port_details': port_details,
         }
     ports = sorted({p for p in data['ports'] if type(p) is int and p in _CAMPUS_PORTS})
     if not ports:
@@ -68,6 +123,7 @@ def inspect_v5vpn_runtime(now=None):
             'state': 'offline',
             'checked_at': checked_at,
             'reason': 'V5VPN 未授权可用教务端口',
+            'port_details': port_details,
         }
     latency = data.get('latency_ms')
     return {
@@ -77,6 +133,7 @@ def inspect_v5vpn_runtime(now=None):
         'latency_ms': latency if type(latency) is int and latency >= 0 else None,
         'checked_at': checked_at,
         'reason': '',
+        'port_details': port_details,
     }
 
 
@@ -139,6 +196,8 @@ class _AutoConnection(_V5Connection):
             self.timeout = original
         vpn = super()._new_conn()
         self.vpn_selected.set()
+        if getattr(self, 'on_vpn_selected', None) is not None:
+            self.on_vpn_selected.set()
         return vpn
 
 
@@ -148,6 +207,7 @@ class _V5Pool(HTTPConnectionPool):
 
 class _AutoPool(HTTPConnectionPool):
     ConnectionCls = _AutoConnection
+    _on_vpn_selected = None
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -157,15 +217,23 @@ class _AutoPool(HTTPConnectionPool):
     def _new_conn(self):
         conn = super()._new_conn()
         conn.vpn_selected = self.vpn_selected
+        conn.on_vpn_selected = self._on_vpn_selected
         return conn
 
 
+def _make_auto_pool_class(vpn_used_event):
+    if vpn_used_event is None:
+        return _AutoPool
+    return type('_BoundAutoPool', (_AutoPool,), {'_on_vpn_selected': vpn_used_event})
+
+
 class _CampusAdapter(requests.adapters.HTTPAdapter):
-    def __init__(self, base, transport):
+    def __init__(self, base, transport, vpn_used_event=None):
+        self._vpn_used_event = vpn_used_event
         super().__init__(max_retries=0)
         self.base = base
         # urllib3 默认共享该字典，不能影响其他请求或并行会话。
-        pool = _AutoPool if transport == 'auto' else _V5Pool
+        pool = _make_auto_pool_class(vpn_used_event) if transport == 'auto' else _V5Pool
         self.poolmanager.pool_classes_by_scheme = {'http': pool}
 
     def send(self, request, **kwargs):
@@ -176,9 +244,28 @@ class _CampusAdapter(requests.adapters.HTTPAdapter):
         return super().send(request, **dict(kwargs, proxies={}))
 
 
+def get_session_transport(session, default='zerotier'):
+    """返回该 Session 实际使用的物理通道（zerotier 或 v5vpn）。"""
+    tracker = getattr(session, '_urp_transport_state', None)
+    if not isinstance(tracker, dict):
+        return default
+    mode = tracker.get('mode')
+    if mode == 'v5vpn':
+        return 'v5vpn'
+    if mode == 'auto':
+        event = tracker.get('vpn_used')
+        if event is not None and event.is_set():
+            return 'v5vpn'
+        return 'zerotier'
+    return 'zerotier'
+
+
 def configure_urp_transport(session, url):
+    forced = get_forced_transport()
     settings = get_urp_routing()
-    transport = settings.get('transport')
+    transport = forced if forced in ('zerotier', 'v5vpn') else settings.get('transport')
+    vpn_used = threading.Event()
+    session._urp_transport_state = {'mode': transport or 'zerotier', 'vpn_used': vpn_used}
     if transport not in ('auto', 'v5vpn'):
         return
     base = normalize_urp_url(url)
@@ -189,6 +276,6 @@ def configure_urp_transport(session, url):
     elif not any(row['enabled'] and row['url'] == base for row in settings['direct_urls']):
         base = None
     # 两种协议都检查，以拦截跨站表单和保留 POST 正文的 307/308 跳转。
-    adapter = _CampusAdapter(base, transport)
+    adapter = _CampusAdapter(base, transport, vpn_used_event=vpn_used)
     session.mount('http://', adapter)
     session.mount('https://', adapter)

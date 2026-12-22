@@ -98,6 +98,23 @@ def validate_urp_routing(value):
     return {'transport': transport, 'direct_urls': lines}
 
 
+def urp_routing_config_version(settings):
+    """生成教务线路配置的确定性乐观锁版本标识。"""
+    canonical = {
+        'transport': str((settings or {}).get('transport') or 'zerotier'),
+        'direct_urls': [
+            {
+                'url': normalize_urp_url(item.get('url')),
+                'enabled': bool(item.get('enabled')),
+            }
+            for item in ((settings or {}).get('direct_urls') or [])
+            if isinstance(item, dict)
+        ],
+    }
+    raw = json.dumps(canonical, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()[:24]
+
+
 def _legacy_urp_url(config):
     urls = config.get('urp_urls', [])
     index = config.get('current_url_index', 0)

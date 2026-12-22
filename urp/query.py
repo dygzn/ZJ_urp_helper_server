@@ -274,7 +274,8 @@ class URP_query:
         origin = _http_origin(self.url)
         if origin and origin == _http_origin(url):
             from services.urp_service import mark_urp_query_route_unavailable
-            mark_urp_query_route_unavailable(self.url, started_at)
+            from services.urp_transport import get_session_transport
+            mark_urp_query_route_unavailable(self.url, started_at, transport=get_session_transport(self.x))
 
     def _check_login_response(self, response):
         if _looks_like_urp_login_page(response):

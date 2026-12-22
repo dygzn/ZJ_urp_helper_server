@@ -10,7 +10,7 @@ from database import get_db, get_database_config, test_database_config, migrate_
 from auth import require_admin
 from services.config_service import (
     get_config, get_urp_routing, is_valid_urp_url, normalize_urp_url,
-    update_config, validate_urp_routing,
+    update_config, urp_routing_config_version, validate_urp_routing,
 )
 from services.ad_config_service import get_ad_config, validate_ad_config
 
@@ -574,54 +574,68 @@ def admin_switch_url():
     return jsonify({'success': False, 'message': '缺少必要参数'})
 
 
-@admin_bp.route('/api/admin/urp-routing', methods=['GET', 'POST'])
-@require_admin
-def admin_urp_routing():
-    from services.urp_routing_store import can_probe_url, get_login_metrics
-    from services.urp_transport import get_v5vpn_status, validate_v5vpn_availability
-    from services.urp_vpn_health import get_vpn_port_comparison
+class _ConfigVersionConflict(Exception):
+    def __init__(self, latest_settings):
+        super().__init__('线路配置已被其他会话修改，请刷新后重试。')
+        self.latest_settings = latest_settings
 
-    v5vpn = get_v5vpn_status()
 
-    saved = request.method == 'POST'
-    if saved:
-        try:
-            payload = request.get_json(silent=True)
-            if not isinstance(payload, dict) or set(payload) != {'transport', 'direct_urls'}:
-                raise ValueError('线路配置格式已更新，请刷新后台后再保存。')
-            settings = validate_urp_routing(payload)
-            validate_v5vpn_availability(settings, v5vpn)
-        except ValueError as error:
-            return jsonify(success=False, message=str(error)), 400
-        update_config(lambda config: config.update(urp_routing=settings))
-    else:
-        settings = get_urp_routing()
+def _build_urp_routing_payload(
+    settings,
+    *,
+    v5vpn_runtime=None,
+    v5vpn=None,
+    vpn_comparison=None,
+    vpn_comparison_error=None,
+    saved=False,
+    generated_at=None,
+):
+    from services.urp_routing_store import can_probe_url, get_login_metrics, get_route_channel_states
+    from services.urp_transport import inspect_v5vpn_runtime
+    from services.urp_vpn_health import build_unified_lines, get_vpn_port_comparison
 
-    generated_at = datetime.now(BEIJING_TIME)
+    generated_at = generated_at or datetime.now(BEIJING_TIME)
+    ts = generated_at.timestamp()
+    if v5vpn_runtime is None:
+        v5vpn_runtime = inspect_v5vpn_runtime(now=ts)
+    if v5vpn is None:
+        v5vpn = {
+            'online': v5vpn_runtime['online'],
+            'ports': v5vpn_runtime['ports'],
+            'latency_ms': v5vpn_runtime['latency_ms'],
+            'checked_at': v5vpn_runtime['checked_at'],
+        }
+
     metrics_unavailable = False
+    channel_states = {}
     try:
-        routes = get_login_metrics(settings, now=generated_at.timestamp())
+        routes = get_login_metrics(settings, now=ts, v5vpn_ports=v5vpn['ports'] if v5vpn['online'] else ())
+        channel_states = get_route_channel_states(
+            settings, now=ts, v5vpn_ports=v5vpn['ports'] if v5vpn['online'] else (),
+        )
     except (OSError, sqlite3.Error):
         if not saved:
-            return jsonify(success=False, message='教务线路统计暂不可用，请稍后刷新。'), 503
+            raise
         routes = []
         metrics_unavailable = True
 
-    vpn_comparison = None
-    vpn_comparison_error = None
-    try:
-        vpn_comparison = get_vpn_port_comparison(settings, now=generated_at.timestamp())
-    except (OSError, sqlite3.Error):
-        vpn_comparison_error = '双线路对照状态暂不可用，请稍后刷新。'
+    if vpn_comparison is None and vpn_comparison_error is None:
+        try:
+            vpn_comparison = get_vpn_port_comparison(settings, now=ts)
+        except (OSError, sqlite3.Error):
+            vpn_comparison_error = '双线路对照状态暂不可用，请稍后刷新。'
 
     for route in routes:
         if route['kind'] == 'direct' and route['status'] == 'quarantined':
             route['recovery'] = 'server' if can_probe_url(route['url']) else 'manual'
 
+    lines = build_unified_lines(settings, routes, vpn_comparison, channel_states, v5vpn_runtime)
     body = {
         'success': True,
         'settings': settings,
+        'config_version': urp_routing_config_version(settings),
         'routes': routes,
+        'lines': lines,
         'v5vpn': v5vpn,
         'vpn_comparison': vpn_comparison,
         'generated_at': generated_at.isoformat(),
@@ -630,13 +644,114 @@ def admin_urp_routing():
         body['vpn_comparison_error'] = vpn_comparison_error
     if metrics_unavailable:
         body['message'] = '线路配置已保存，统计暂不可用。'
+    return body
+
+
+@admin_bp.route('/api/admin/urp-routing', methods=['GET', 'POST', 'PATCH'])
+@require_admin
+def admin_urp_routing():
+    from services.urp_transport import get_v5vpn_status, inspect_v5vpn_runtime, validate_v5vpn_availability
+    from services.urp_vpn_health import (
+        find_urls_needing_probe, get_vpn_port_comparison, schedule_background_vpn_probe,
+    )
+
+    v5vpn_runtime = inspect_v5vpn_runtime()
+    v5vpn = get_v5vpn_status()
+
+    saved = request.method in ('POST', 'PATCH')
+    previous_settings = None
+    if saved:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify(success=False, message='线路配置格式无效，请刷新后台后再保存。'), 400
+        expected_version = payload.get('config_version')
+        if expected_version is not None and (not isinstance(expected_version, str) or not expected_version.strip()):
+            return jsonify(success=False, message='配置版本标识无效。'), 400
+
+        if request.method == 'POST':
+            allowed_keys = {'transport', 'direct_urls', 'config_version'}
+            required_keys = {'transport', 'direct_urls'}
+            if not set(payload).issubset(allowed_keys) or not required_keys.issubset(set(payload)):
+                return jsonify(success=False, message='线路配置格式已更新，请刷新后台后再保存。'), 400
+        else:
+            allowed_keys = {'transport', 'direct_urls', 'config_version'}
+            if not set(payload).issubset(allowed_keys) or not ({'transport', 'direct_urls'} & set(payload)):
+                return jsonify(success=False, message='请提供需要更新的生效模式或直连地址列表。'), 400
+
+        holder = {}
+
+        def _apply_update(config):
+            current = get_urp_routing(config)
+            holder['previous'] = current
+            if expected_version is not None and expected_version != urp_routing_config_version(current):
+                raise _ConfigVersionConflict(current)
+            merged = {
+                'transport': payload['transport'] if 'transport' in payload else current['transport'],
+                'direct_urls': payload['direct_urls'] if 'direct_urls' in payload else current['direct_urls'],
+            }
+            validated = validate_urp_routing(merged)
+            validate_v5vpn_availability(validated, v5vpn)
+            config['urp_routing'] = validated
+            holder['settings'] = validated
+
+        try:
+            update_config(_apply_update)
+        except _ConfigVersionConflict as conflict:
+            try:
+                latest_body = _build_urp_routing_payload(
+                    conflict.latest_settings, v5vpn_runtime=v5vpn_runtime, v5vpn=v5vpn, saved=True,
+                )
+            except (OSError, sqlite3.Error):
+                latest_body = {
+                    'settings': conflict.latest_settings,
+                    'config_version': urp_routing_config_version(conflict.latest_settings),
+                }
+            latest_body.update({
+                'success': False,
+                'code': 'config_version_conflict',
+                'message': str(conflict),
+            })
+            return jsonify(**latest_body), 409
+        except ValueError as error:
+            return jsonify(success=False, message=str(error)), 400
+
+        settings = holder['settings']
+        previous_settings = holder['previous']
+    else:
+        settings = get_urp_routing()
+
+    generated_at = datetime.now(BEIJING_TIME)
+    try:
+        body = _build_urp_routing_payload(
+            settings,
+            v5vpn_runtime=v5vpn_runtime,
+            v5vpn=v5vpn,
+            saved=saved,
+            generated_at=generated_at,
+        )
+    except (OSError, sqlite3.Error):
+        return jsonify(success=False, message='教务线路统计暂不可用，请稍后刷新。'), 503
+
+    if saved:
+        # 保存配置后若有新增或已过期的启用线路，仅触发非阻塞异步无凭据补测，不阻塞响应。
+        try:
+            needed = find_urls_needing_probe(
+                settings, body.get('vpn_comparison'), previous_settings=previous_settings,
+            )
+            if needed:
+                body['async_probe_scheduled'] = schedule_background_vpn_probe(needed, settings)
+            else:
+                body['async_probe_scheduled'] = False
+        except Exception:
+            body['async_probe_scheduled'] = False
+
     return jsonify(**body)
 
 
 @admin_bp.route('/api/admin/urp-routing/vpn-health', methods=['GET', 'POST'])
 @require_admin
 def admin_urp_vpn_health():
-    from services.urp_transport import get_v5vpn_status
+    from services.urp_transport import get_v5vpn_status, inspect_v5vpn_runtime
     from services.urp_vpn_health import get_vpn_port_comparison, refresh_vpn_port_comparison
 
     if request.args:
@@ -657,13 +772,33 @@ def admin_urp_vpn_health():
         return jsonify(success=False, message='双线路检测状态暂不可用，请稍后刷新。'), 503
 
     generated_at = datetime.now(BEIJING_TIME)
-    return (
-        jsonify(
-            success=True,
+    settings = get_urp_routing(fresh=True)
+    v5vpn_runtime = inspect_v5vpn_runtime(now=generated_at.timestamp())
+    v5vpn = get_v5vpn_status()
+
+    try:
+        unified_body = _build_urp_routing_payload(
+            settings,
+            v5vpn_runtime=v5vpn_runtime,
+            v5vpn=v5vpn,
             vpn_comparison=vpn_comparison,
-            v5vpn=get_v5vpn_status(),
-            generated_at=generated_at.isoformat(),
-        ),
+            saved=True,
+            generated_at=generated_at,
+        )
+    except (OSError, sqlite3.Error):
+        unified_body = {
+            'success': True,
+            'vpn_comparison': vpn_comparison,
+            'v5vpn': v5vpn,
+            'generated_at': generated_at.isoformat(),
+        }
+
+    unified_body['reused_cached'] = bool(vpn_comparison.get('reused_cached', False))
+    unified_body['in_progress'] = bool(vpn_comparison.get('in_progress', False))
+    unified_body['cooldown_remaining_s'] = int(vpn_comparison.get('cooldown_remaining_s') or 0)
+
+    return (
+        jsonify(**unified_body),
         200,
         {'Cache-Control': 'no-store'},
     )
@@ -678,8 +813,11 @@ def admin_recover_urp_route():
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or not isinstance(data.get('url'), str):
         return jsonify(success=False, message='请选择已隔离的直连线路。'), 400
+    transport = data.get('transport')
+    if transport is not None and transport not in ('zerotier', 'v5vpn', 'auto'):
+        return jsonify(success=False, message='不支持的线路通道类型。'), 400
     try:
-        verified = recover_direct(data['url'], data.get('account'))
+        verified = recover_direct(data['url'], data.get('account'), transport=transport)
     except ProbeError as error:
         return jsonify(success=False, message=str(error)), 400
     except RecoveryBlocked as error:

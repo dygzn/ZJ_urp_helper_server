@@ -331,6 +331,19 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         self.assertFalse(result.json['success'])
         self.assertTrue(urp_routing_store.all_routes_in_cooldown(DIRECT[:1]))
 
+    def test_recover_supports_explicit_transport_channel(self):
+        client = self.recovery_client(configured=True)
+        # 同时隔离 v5vpn 通道的 DIRECT[0]
+        urp_routing_store.mark_route_unavailable(DIRECT[0], 110, transport='v5vpn')
+        with patch('services.urp_routing_store.time.time', return_value=200):
+            res_v5 = client.post(self.endpoint, headers=self.headers, json={'url': DIRECT[0], 'transport': 'v5vpn'})
+        self.assertEqual(res_v5.status_code, 200)
+        self.assertTrue(res_v5.json['success'])
+        # v5vpn 已恢复为 verified，zerotier 仍保持 quarantined
+        states = urp_routing_store.get_route_channel_states(self.config['urp_routing'], now=205)
+        self.assertEqual(states[DIRECT[0]]['channels']['v5vpn']['status'], 'verified')
+        self.assertEqual(states[DIRECT[0]]['channels']['zerotier']['status'], 'quarantined')
+
 
 if __name__ == '__main__':
     unittest.main()

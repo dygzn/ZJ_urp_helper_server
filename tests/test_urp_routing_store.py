@@ -48,9 +48,79 @@ class RoutingStoreTests(unittest.TestCase):
         url = URLS[0]
         routing.get_login_metrics(self.settings, now=NOW, require_verified=True)
         with closing(sqlite3.connect(self.path)) as connection, connection:
-            connection.execute('INSERT INTO route_verification VALUES (?, ?, ?)', (url, 'data_verified', NOW))
+            connection.execute(
+                'INSERT INTO route_verification (transport, url, state, checked_at, reason) VALUES (?, ?, ?, ?, ?)',
+                ('zerotier', url, 'data_verified', NOW, ''),
+            )
         self.assertEqual(routing.get_login_metrics(self.settings, now=NOW, require_verified=True)[0]['status'], 'verified')
         self.assertIsNotNone(routing.reserve_login([url], source='web', now=NOW, require_verified=True))
+
+    def test_legacy_v6_route_verification_table_migrates_idempotently_to_unverified(self):
+        # 模拟生产旧版 SQLite（user_version=6，route_verification 仅以 url 为主键含历史隔离记录）。
+        legacy_url = 'http://192.168.16.207:9002/'
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            conn.executescript('''
+                CREATE TABLE login_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, source TEXT NOT NULL,
+                    started_at REAL NOT NULL, released INTEGER NOT NULL DEFAULT 0, outcome TEXT, latency_ms INTEGER
+                );
+                CREATE TABLE route_health (url TEXT PRIMARY KEY, consecutive_failures INTEGER NOT NULL, cooldown_until REAL, probe_id INTEGER);
+                CREATE TABLE login_affinity (digest BLOB PRIMARY KEY, url TEXT NOT NULL, started_at REAL NOT NULL);
+                CREATE TABLE route_verification (url TEXT PRIMARY KEY, state TEXT NOT NULL, checked_at REAL NOT NULL);
+                CREATE TABLE route_probe_lock (id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, started_at REAL NOT NULL);
+                CREATE TABLE route_probe_history (url TEXT PRIMARY KEY, attempted_at REAL NOT NULL);
+                CREATE TABLE route_probe_pause (id INTEGER PRIMARY KEY CHECK (id = 1), until_at REAL NOT NULL);
+                CREATE TABLE manual_probe_pause (id INTEGER PRIMARY KEY CHECK (id = 1), until_at REAL NOT NULL);
+                CREATE TABLE vpn_line_health (transport TEXT NOT NULL, url TEXT NOT NULL, status TEXT NOT NULL, checked_at REAL NOT NULL, latency_ms INTEGER, reason TEXT NOT NULL DEFAULT '', PRIMARY KEY (transport, url));
+                CREATE TABLE vpn_line_invalidations (transport TEXT NOT NULL, url TEXT NOT NULL, invalidated_at REAL NOT NULL, PRIMARY KEY (transport, url));
+                PRAGMA user_version = 6;
+            ''')
+            conn.execute('INSERT INTO route_verification VALUES (?, ?, ?)', (legacy_url, 'quarantined', NOW - 10))
+
+        # 触发迁移（可重复调用保持幂等），旧来源不明记录不得隔离 ZeroTier 或 V5VPN。
+        zt_settings = {'transport': 'zerotier', 'direct_urls': [{'url': legacy_url, 'enabled': True}]}
+        v5_settings = {'transport': 'v5vpn', 'direct_urls': [{'url': legacy_url, 'enabled': True}]}
+        self.assertEqual(routing.get_login_metrics(zt_settings, now=NOW)[0]['status'], 'unverified')
+        self.assertEqual(routing.get_login_metrics(v5_settings, now=NOW)[0]['status'], 'unverified')
+        # 再次执行迁移检查幂等
+        with closing(sqlite3.connect(self.path)) as conn:
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 7)
+            cols = {row[1] for row in conn.execute('PRAGMA table_info(route_verification)').fetchall()}
+            self.assertTrue({'transport', 'url', 'state', 'checked_at', 'reason'}.issubset(cols))
+
+    def test_per_transport_quarantine_and_auto_mode_fallback_isolation(self):
+        url_9002 = 'http://192.168.16.207:9002/'
+        zt_settings = {'transport': 'zerotier', 'direct_urls': [{'url': url_9002, 'enabled': True}]}
+        v5_settings = {'transport': 'v5vpn', 'direct_urls': [{'url': url_9002, 'enabled': True}]}
+        auto_settings = {'transport': 'auto', 'direct_urls': [{'url': url_9002, 'enabled': True}]}
+
+        # 仅 ZeroTier 隔离 9002
+        probe_zt = routing.claim_route_probe(url_9002, now=NOW, transport='zerotier')
+        routing.finish_route_probe(probe_zt, success=False)
+        # V5VPN 上 9002 验证成功
+        probe_v5 = routing.claim_route_probe(url_9002, now=NOW + 61, transport='v5vpn')
+        routing.finish_route_probe(probe_v5, success=True)
+
+        # 1) ZeroTier 模式下 9002 隔离，不可选路
+        self.assertEqual(routing.get_login_metrics(zt_settings, now=NOW + 70)[0]['status'], 'quarantined')
+        self.assertIsNone(routing.reserve_login([url_9002], source='web', now=NOW + 70, require_verified=True, transport='zerotier'))
+
+        # 2) V5VPN 模式下 9002 已验证，不受 ZeroTier 隔离影响
+        self.assertEqual(routing.get_login_metrics(v5_settings, now=NOW + 70)[0]['status'], 'verified')
+        lease_v5 = routing.reserve_login([url_9002], source='web', now=NOW + 70, require_verified=True, transport='v5vpn')
+        self.assertIsNotNone(lease_v5)
+        self.assertEqual(lease_v5.transport, 'v5vpn')
+
+        # 3) auto 模式下 V5VPN 在线时，9002 自动走 V5VPN 正常分流，不被 ZeroTier 隔离误杀
+        self.assertEqual(routing.get_login_metrics(auto_settings, now=NOW + 70, v5vpn_ports=[9002])[0]['status'], 'verified')
+        self.assertFalse(routing.all_routes_in_cooldown([url_9002], now=NOW + 70, require_verified=True, transport='auto', v5vpn_ports=[9002]))
+        lease_auto = routing.reserve_login([url_9002], source='web', now=NOW + 70, require_verified=True, transport='auto', v5vpn_ports=[9002])
+        self.assertIsNotNone(lease_auto)
+        self.assertEqual(lease_auto.transport, 'v5vpn')
+
+        # 4) auto 模式下若 V5VPN 也离线，则回落为 quarantined
+        self.assertEqual(routing.get_login_metrics(auto_settings, now=NOW + 70, v5vpn_ports=[])[0]['status'], 'quarantined')
+        self.assertTrue(routing.all_routes_in_cooldown([url_9002], now=NOW + 70, require_verified=True, transport='auto', v5vpn_ports=[]))
 
     def test_verified_mode_excludes_unverified_and_failed_lines_until_successful_probe(self):
         url = URLS[0]

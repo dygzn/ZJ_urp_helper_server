@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/hygkui/v5vpn-rea-client/internal/protocol"
 	"testing"
 )
@@ -52,5 +53,32 @@ func TestRevocation(t *testing.T) {
 	replaceMappings(ctx, nil)
 	if next.ctx.Err() == nil || active.Load() != nil {
 		t.Fatal("logout retained grant")
+	}
+}
+
+func TestBuildStatusPayloadIncludesPortDetails(t *testing.T) {
+	ms := int64(18)
+	raw := buildStatusPayload([]int{9001}, 18, map[string]portDetail{
+		"9001": {Status: "ok", LatencyMs: &ms, CheckedAt: 1700000001, Reason: ""},
+		"9002": {Status: "failed", LatencyMs: nil, CheckedAt: 1700000002, Reason: "上游返回 HTTP 503"},
+	}, 1700000002)
+	var parsed struct {
+		Online      bool                  `json:"online"`
+		Ports       []int                 `json:"ports"`
+		LatencyMs   int64                 `json:"latency_ms"`
+		CheckedAt   int64                 `json:"checked_at"`
+		PortDetails map[string]portDetail `json:"port_details"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if !parsed.Online || len(parsed.Ports) != 1 || parsed.Ports[0] != 9001 || parsed.LatencyMs != 18 || parsed.CheckedAt != 1700000002 {
+		t.Fatalf("unexpected aggregate fields: %+v", parsed)
+	}
+	if parsed.PortDetails["9001"].Status != "ok" || parsed.PortDetails["9001"].LatencyMs == nil || *parsed.PortDetails["9001"].LatencyMs != 18 {
+		t.Fatalf("unexpected 9001 detail: %+v", parsed.PortDetails["9001"])
+	}
+	if parsed.PortDetails["9002"].Status != "failed" || parsed.PortDetails["9002"].LatencyMs != nil || parsed.PortDetails["9002"].Reason == "" {
+		t.Fatalf("unexpected 9002 detail: %+v", parsed.PortDetails["9002"])
 	}
 }

@@ -564,10 +564,15 @@ font-size: 13px;
 :where(body.urp-admin) .member-rate-row span:nth-child(2) { color: var(--ui-muted); }
 
 :where(body.urp-admin) .config-container {
-display: grid;
+    display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
     max-width: 960px;
+}
+
+:where(body.urp-admin) .config-container.urp-sysconfig-stack {
+    max-width: 1120px;
+    gap: 18px;
 }
 
 .expiry-heading {
@@ -722,100 +727,169 @@ color: var(--ui-muted);
 background: var(--ui-accent);
 }
 
-:where(body.urp-admin) .urp-routing-fields {
-    min-inline-size: 0;
-    margin: 0;
-    padding: 0;
-    border: 0;
+/* ==================== 系统配置重构：三层信息架构 + 统一线路表 + 管理抽屉 ==================== */
+:where(body.urp-admin) .sr-only {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
 }
 
-:where(body.urp-admin) .urp-routing-mode {
-    display: grid;
-    grid-template-columns: minmax(0, 10rem) minmax(0, 1fr);
-    gap: 8px 14px;
+:where(body.urp-admin) .urp-overview-section {
+    padding: clamp(18px, 2.2vw, 26px);
+}
+
+:where(body.urp-admin) .urp-overview-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px 18px;
     margin-block-end: 14px;
 }
 
-:where(body.urp-admin) .urp-routing-mode .config-desc {
-    grid-column: 1 / -1;
-    margin: 0;
+:where(body.urp-admin) .urp-overview-heading {
+    min-width: 0;
+    flex: 1 1 280px;
 }
 
-:where(body.urp-admin) .urp-routing-mode select {
-    appearance: auto;
-    padding-inline-end: 10px;
-}
-
-:where(body.urp-admin) .urp-routing-direct-line {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    align-items: end;
-    gap: 10px;
-    padding-block: 10px;
-    border-block-start: 1px solid var(--admin-line);
-}
-
-:where(body.urp-admin) .urp-routing-line-label {
-    color: var(--ui-ink);
-    font-size: 13px;
-    font-weight: 690;
-}
-
-:where(body.urp-admin) .urp-routing-direct-line input[type="url"] {
-    font-weight: 400;
-}
-
-:where(body.urp-admin) .urp-routing-line-switch {
-    color: var(--ui-ink);
-    border-color: var(--ui-control-line);
-    border-radius: var(--ui-radius-sm);
-    background: var(--ui-surface-soft);
-    white-space: nowrap;
-}
-
-:where(body.urp-admin) .urp-routing-actions,
-:where(body.urp-admin) .urp-routing-usage-heading {
+:where(body.urp-admin) .urp-overview-title-row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px 16px;
+    gap: 8px 10px;
 }
 
-:where(body.urp-admin) .urp-routing-actions {
-    margin-block-start: 12px;
+:where(body.urp-admin) .urp-overview-title-row h3 {
+    margin: 0;
 }
 
-:where(body.urp-admin) :is(.urp-routing-fields, .urp-routing-usage-heading) button {
-    min-height: 44px;
+:where(body.urp-admin) .urp-ttl-badge[hidden],
+:where(body.urp-admin) .urp-dirty-badge[hidden],
+:where(body.urp-admin) .urp-disabled-lines-hint[hidden],
+:where(body.urp-admin) .urp-channel-summary[hidden] {
+    display: none !important;
+}
+
+:where(body.urp-admin) .urp-ttl-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--admin-line);
+    background: var(--ui-surface-soft);
+    color: var(--ui-muted);
+    font-size: 12px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
 
-:where(body.urp-admin) .urp-routing-recover {
-    margin-block-start: 8px;
-    min-height: 44px;
+:where(body.urp-admin) .urp-ttl-badge[data-ttl-tone="ok"] {
+    border-color: color-mix(in srgb, var(--ui-success) 35%, transparent);
+    background: color-mix(in srgb, var(--ui-success) 10%, transparent);
+    color: var(--ui-success);
+}
+
+:where(body.urp-admin) .urp-ttl-badge[data-ttl-tone="warning"],
+:where(body.urp-admin) .urp-ttl-badge[data-ttl-tone="stale"] {
+    border-color: color-mix(in srgb, var(--ui-warning) 40%, transparent);
+    background: color-mix(in srgb, var(--ui-warning) 12%, transparent);
+    color: var(--ui-warning);
+}
+
+:where(body.urp-admin) .urp-overview-meta {
+    margin: 4px 0 0;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+:where(body.urp-admin) .urp-overview-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+:where(body.urp-admin) .urp-overview-actions button {
+    min-height: 40px;
+    padding-inline: 14px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+:where(body.urp-admin) .urp-probe-btn[aria-busy="true"] {
+    cursor: progress;
+}
+
+/* 紧凑生效模式切换条 */
+:where(body.urp-admin) .urp-mode-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    padding: 10px 14px;
+    border: 1px solid var(--admin-line);
+    border-radius: 10px;
+    background: var(--ui-surface-soft);
+    margin-block-end: 12px;
+}
+
+:where(body.urp-admin) .urp-mode-bar-label {
+    color: var(--ui-ink);
+    font-size: 13px;
+    font-weight: 700;
     white-space: nowrap;
 }
 
-:where(body.urp-admin) :is(.urp-recovery-url, .urp-recovery-help) {
-    overflow-wrap: anywhere;
+:where(body.urp-admin) .urp-mode-segmented {
+    display: inline-grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, auto);
+    padding: 3px;
+    border: 1px solid var(--admin-line);
+    border-radius: 9px;
+    background: var(--ui-surface);
+    gap: 2px;
 }
 
-:where(body.urp-admin) .urp-recovery-consent {
-    font-size: 14px;
+:where(body.urp-admin) .urp-mode-seg {
+    min-height: 34px;
+    padding: 4px 12px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ui-muted);
+    font-size: 13px;
+    font-weight: 620;
+    cursor: pointer;
+    white-space: nowrap;
 }
 
-:where(body.urp-admin) .urp-recovery-help {
-    margin-block-start: 14px;
+:where(body.urp-admin) .urp-mode-seg:hover:not(:disabled) {
+    color: var(--ui-ink);
+    background: var(--admin-soft);
 }
 
-:where(body.urp-admin) :is(.urp-routing-usage-heading button, .urp-routing-recover)[aria-disabled="true"] {
+:where(body.urp-admin) .urp-mode-seg[aria-checked="true"] {
+    background: var(--ui-accent);
+    color: var(--ui-on-accent);
+    font-weight: 680;
+}
+
+:where(body.urp-admin) .urp-mode-seg:disabled {
     opacity: .6;
     cursor: progress;
 }
 
-:where(body.urp-admin) .urp-routing-usage-heading :is(h3, .config-desc) {
-    margin: 0;
+:where(body.urp-admin) .urp-mode-summary-desc {
+    flex: 1 1 200px;
+    min-width: 0;
+    color: var(--ui-muted);
+    font-size: 12px;
+    line-height: 1.5;
 }
 
 :where(body.urp-admin) .urp-routing-message {
@@ -832,52 +906,17 @@ background: var(--ui-accent);
     color: var(--ui-warning);
 }
 
-:where(body.urp-admin) .urp-vpn-compare-heading {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px 18px;
+:where(body.urp-admin) .urp-overview-status:not(:empty) {
+    margin-block-end: 12px;
+    font-size: 13px;
 }
 
-:where(body.urp-admin) .urp-vpn-compare-heading > div {
-    min-width: 0;
-    flex: 1 1 320px;
-}
-
-:where(body.urp-admin) .urp-vpn-compare-heading h3 {
-    margin: 0 0 6px;
-}
-
-:where(body.urp-admin) .urp-vpn-compare-note,
-:where(body.urp-admin) .urp-vpn-compare-snapshot {
-    margin: 0;
-}
-
-:where(body.urp-admin) .urp-vpn-compare-snapshot {
-    margin-block-start: 6px;
-    font-variant-numeric: tabular-nums;
-}
-
-:where(body.urp-admin) .urp-vpn-compare-refresh {
-    min-width: 96px;
-    min-height: 44px;
-    white-space: nowrap;
-}
-
-:where(body.urp-admin) .urp-vpn-compare-status:not(:empty) {
-    margin-block-start: 10px;
-}
-
-:where(body.urp-admin) .urp-vpn-compare-body {
-    margin-block-start: 14px;
-}
-
-:where(body.urp-admin) .urp-vpn-compare-body[data-stale-refresh="true"] {
+:where(body.urp-admin) .urp-overview-body[data-stale-refresh="true"] {
     opacity: .84;
 }
 
-:where(body.urp-admin) .urp-vpn-compare-summary {
+/* 双通道汇总条 */
+:where(body.urp-admin) .urp-channel-summary {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
@@ -887,11 +926,12 @@ background: var(--ui-accent);
 :where(body.urp-admin) .urp-vpn-summary-card {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 14px 16px;
+    gap: 6px;
+    padding: 12px 14px;
     border: 1px solid var(--admin-line);
     border-radius: 10px;
     background: var(--ui-surface-soft);
+    min-width: 0;
 }
 
 :where(body.urp-admin) .urp-vpn-summary-card[data-vpn-summary-tone="failed"] {
@@ -921,17 +961,45 @@ background: var(--ui-accent);
     font-weight: 700;
 }
 
+:where(body.urp-admin) .urp-vpn-daemon-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 650;
+    border: 1px solid var(--admin-line);
+    background: var(--ui-surface);
+    color: var(--ui-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+:where(body.urp-admin) .urp-vpn-daemon-pill[data-daemon-state="online"] {
+    border-color: color-mix(in srgb, var(--ui-success) 35%, transparent);
+    color: var(--ui-success);
+}
+
+:where(body.urp-admin) .urp-vpn-daemon-pill[data-daemon-state="offline"] {
+    border-color: var(--ui-danger-line);
+    color: var(--ui-danger);
+}
+
+:where(body.urp-admin) .urp-vpn-daemon-pill[data-daemon-state="stale"] {
+    border-color: color-mix(in srgb, var(--ui-warning) 45%, transparent);
+    color: var(--ui-warning);
+}
+
 :where(body.urp-admin) .urp-vpn-summary-metric {
     margin-inline-start: auto;
     display: inline-flex;
     align-items: baseline;
-    gap: 6px;
+    gap: 5px;
     white-space: nowrap;
 }
 
 :where(body.urp-admin) .urp-vpn-summary-ratio {
     color: var(--ui-ink);
-    font-size: 22px;
+    font-size: 20px;
     font-weight: 760;
     line-height: 1.1;
     font-variant-numeric: tabular-nums;
@@ -958,7 +1026,7 @@ background: var(--ui-accent);
 :where(body.urp-admin) .urp-vpn-summary-breakdown {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px 12px;
+    gap: 4px 10px;
     font-size: 12px;
     font-variant-numeric: tabular-nums;
 }
@@ -967,17 +1035,39 @@ background: var(--ui-accent);
     font-weight: 620;
 }
 
-:where(body.urp-admin) .urp-vpn-compare-table-wrap {
+/* 统一 5 列活跃线路主表 */
+:where(body.urp-admin) .urp-lines-table-wrap {
     min-width: 0;
 }
 
-:where(body.urp-admin) .urp-vpn-compare-table {
+:where(body.urp-admin) .urp-lines-table {
     width: 100%;
     table-layout: fixed;
     border-collapse: collapse;
 }
 
-:where(body.urp-admin) .urp-vpn-compare-table :is(th, td) {
+:where(body.urp-admin) .urp-lines-table thead th {
+    padding: 10px 10px;
+    background: var(--ui-surface-soft);
+    border-block-end: 1px solid var(--admin-line);
+    color: var(--ui-muted);
+    font-size: 12px;
+    font-weight: 650;
+    text-align: start;
+}
+
+:where(body.urp-admin) .urp-lines-table thead th:nth-child(1) { width: 26%; }
+:where(body.urp-admin) .urp-lines-table thead th:nth-child(2) { width: 19%; }
+:where(body.urp-admin) .urp-lines-table thead th:nth-child(3) { width: 20%; }
+:where(body.urp-admin) .urp-lines-table thead th:nth-child(4) { width: 15%; }
+:where(body.urp-admin) .urp-lines-table thead th:nth-child(5) { width: 20%; }
+
+:where(body.urp-admin) .urp-lines-table tbody {
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+
+:where(body.urp-admin) .urp-lines-table tbody tr.urp-line-row :is(th, td) {
     padding: 12px 10px;
     border-block-end: 1px solid var(--admin-line);
     text-align: start;
@@ -985,152 +1075,732 @@ background: var(--ui-accent);
     overflow-wrap: anywhere;
 }
 
-:where(body.urp-admin) .urp-vpn-compare-table thead th {
-    background: var(--ui-surface-soft);
-    color: var(--ui-muted);
-    font-size: 12px;
-    font-weight: 650;
+:where(body.urp-admin) .urp-lines-table tbody tr.urp-line-row[data-row-expanded="true"] :is(th, td) {
+    border-block-end-color: transparent;
 }
 
-:where(body.urp-admin) .urp-vpn-compare-table :is(th, td):first-child {
-    width: 34%;
-}
-
-:where(body.urp-admin) .urp-vpn-compare-table tbody {
-    font-size: 13px;
-    font-variant-numeric: tabular-nums;
-}
-
-:where(body.urp-admin) .urp-vpn-compare-table tbody tr[data-vpn-row-state="anomaly"] {
+:where(body.urp-admin) .urp-lines-table tbody tr.urp-line-row[data-row-tone="danger"] {
     background: var(--ui-danger-soft);
 }
 
-:where(body.urp-admin) .urp-vpn-compare-table tbody tr[data-vpn-row-state="anomaly"] th[scope="row"] {
+:where(body.urp-admin) .urp-lines-table tbody tr.urp-line-row[data-row-tone="danger"] th[scope="row"] {
     box-shadow: inset 3px 0 0 var(--ui-danger);
 }
 
-:where(body.urp-admin) .urp-vpn-compare-table tbody tr[data-vpn-row-state="stale"] th[scope="row"] {
+:where(body.urp-admin) .urp-lines-table tbody tr.urp-line-row[data-row-tone="warning"] th[scope="row"] {
     box-shadow: inset 3px 0 0 var(--ui-warning);
 }
 
-:where(body.urp-admin) .urp-vpn-compare-table tbody tr[data-vpn-row-state="disabled"] {
-    opacity: .76;
-}
-
-:where(body.urp-admin) .urp-vpn-service-title {
+:where(body.urp-admin) .urp-line-identity-head {
     display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 8px;
+    align-items: center;
+    gap: 6px;
 }
 
-:where(body.urp-admin) .urp-vpn-service-title strong {
-    color: var(--ui-ink);
-    font-weight: 680;
-}
-
-:where(body.urp-admin) .urp-vpn-port-tag {
-    color: var(--ui-accent);
-    font-size: 12px;
-    font-weight: 700;
-}
-
-:where(body.urp-admin) .urp-vpn-disabled-tag {
-    padding: 1px 6px;
+:where(body.urp-admin) .urp-expand-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 26px;
+    block-size: 26px;
+    min-inline-size: 26px;
+    min-block-size: 26px;
+    padding: 0;
     border: 1px solid var(--admin-line);
-    border-radius: 4px;
-    color: var(--ui-subtle);
-    font-size: 11px;
-    font-weight: 600;
+    border-radius: 6px;
+    background: var(--ui-surface);
+    color: var(--ui-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    font-size: 12px;
+    line-height: 1;
+    transition: transform 0.16s ease, color 0.16s ease, border-color 0.16s ease;
 }
 
-:where(body.urp-admin) .urp-vpn-service-url {
+:where(body.urp-admin) .urp-expand-btn:hover {
+    color: var(--ui-ink);
+    border-color: var(--ui-accent);
+}
+
+:where(body.urp-admin) .urp-expand-btn[aria-expanded="true"] .urp-expand-icon {
+    transform: rotate(90deg);
+}
+
+:where(body.urp-admin) .urp-expand-icon {
+    display: inline-block;
+    transition: transform 0.16s ease;
+}
+
+:where(body.urp-admin) .urp-line-title {
+    color: var(--ui-ink);
+    font-weight: 690;
+}
+
+:where(body.urp-admin) .urp-line-url {
     display: block;
     margin-block-start: 4px;
+    padding-inline-start: 32px;
     color: var(--ui-muted);
     font-size: 12px;
     font-weight: 400;
+    overflow-wrap: anywhere;
 }
 
-:where(body.urp-admin) .urp-vpn-cell-heading {
+:where(body.urp-admin) .urp-cell-mobile-label {
     display: none;
 }
 
 :where(body.urp-admin) .urp-vpn-cell-primary {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 10px;
+    align-items: center;
+    gap: 4px 8px;
 }
 
-:where(body.urp-admin) .urp-vpn-status-label {
-    font-weight: 700;
+:where(body.urp-admin) .urp-status-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 680;
+    line-height: 1.3;
+    white-space: nowrap;
+}
+
+:where(body.urp-admin) .urp-status-pill[data-vpn-status="ok"] {
+    background: color-mix(in srgb, var(--ui-success) 13%, transparent);
+    color: var(--ui-success);
+}
+
+:where(body.urp-admin) .urp-status-pill[data-vpn-status="failed"] {
+    background: color-mix(in srgb, var(--ui-danger) 14%, transparent);
+    color: var(--ui-danger);
+}
+
+:where(body.urp-admin) .urp-status-pill[data-vpn-status="stale"] {
+    background: color-mix(in srgb, var(--ui-warning) 16%, transparent);
+    color: var(--ui-warning);
+}
+
+:where(body.urp-admin) .urp-status-pill[data-vpn-status="unknown"],
+:where(body.urp-admin) .urp-status-pill[data-vpn-status="unsupported"],
+:where(body.urp-admin) .urp-status-pill[data-vpn-status="disabled"] {
+    background: var(--ui-surface-soft);
+    color: var(--ui-muted);
 }
 
 :where(body.urp-admin) .urp-vpn-latency {
     color: var(--ui-muted);
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 620;
 }
 
 :where(body.urp-admin) .urp-vpn-checked-at {
     margin-block-start: 4px;
     color: var(--ui-subtle);
-    font-size: 12px;
+    font-size: 11.5px;
+}
+
+:where(body.urp-admin) .urp-vpn-source-tag {
+    display: inline-block;
+    margin-inline-start: 4px;
+    color: var(--ui-subtle);
+    font-size: 11px;
 }
 
 :where(body.urp-admin) .urp-vpn-reason {
     margin-block-start: 4px;
     font-size: 12px;
-    line-height: 1.5;
-}
-
-:where(body.urp-admin) [data-vpn-status="ok"] {
-    color: var(--ui-success);
-}
-
-:where(body.urp-admin) [data-vpn-status="failed"] {
-    color: var(--ui-danger);
-}
-
-:where(body.urp-admin) [data-vpn-status="stale"] {
-    color: var(--ui-warning);
-}
-
-:where(body.urp-admin) [data-vpn-status="unknown"] {
+    line-height: 1.45;
     color: var(--ui-muted);
 }
 
-:where(body.urp-admin) [data-vpn-status="unsupported"],
-:where(body.urp-admin) [data-vpn-status="disabled"] {
-    color: var(--ui-subtle);
-}
-
-:where(body.urp-admin) .urp-vpn-cell[data-vpn-status="failed"] .urp-vpn-status-label,
 :where(body.urp-admin) .urp-vpn-cell[data-vpn-status="failed"] .urp-vpn-reason {
     color: var(--ui-danger);
 }
 
-:where(body.urp-admin) .urp-vpn-cell[data-vpn-status="stale"] .urp-vpn-status-label,
 :where(body.urp-admin) .urp-vpn-cell[data-vpn-status="stale"] .urp-vpn-reason {
     color: var(--ui-warning);
 }
 
-:where(body.urp-admin) .urp-vpn-cell[data-vpn-status="ok"] .urp-vpn-reason,
-:where(body.urp-admin) .urp-vpn-cell[data-vpn-status="unknown"] .urp-vpn-reason,
-:where(body.urp-admin) .urp-vpn-cell[data-vpn-status="unsupported"] .urp-vpn-reason,
-:where(body.urp-admin) .urp-vpn-cell[data-vpn-status="disabled"] .urp-vpn-reason {
+:where(body.urp-admin) [data-vpn-status="ok"] { color: var(--ui-success); }
+:where(body.urp-admin) [data-vpn-status="failed"] { color: var(--ui-danger); }
+:where(body.urp-admin) [data-vpn-status="stale"] { color: var(--ui-warning); }
+:where(body.urp-admin) [data-vpn-status="unknown"] { color: var(--ui-muted); }
+:where(body.urp-admin) [data-vpn-status="unsupported"],
+:where(body.urp-admin) [data-vpn-status="disabled"] { color: var(--ui-subtle); }
+
+/* 近 15m 紧凑表现列 */
+:where(body.urp-admin) .urp-perf-primary {
+    color: var(--ui-ink);
+    font-weight: 640;
+    font-size: 13px;
+}
+
+:where(body.urp-admin) .urp-perf-alerts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-block-start: 5px;
+}
+
+:where(body.urp-admin) .urp-perf-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 680;
+    white-space: nowrap;
+}
+
+:where(body.urp-admin) .urp-perf-badge.is-timeout {
+    background: color-mix(in srgb, var(--ui-danger) 14%, transparent);
+    color: var(--ui-danger);
+}
+
+:where(body.urp-admin) .urp-perf-badge.is-reject {
+    background: color-mix(in srgb, var(--ui-warning) 16%, transparent);
+    color: var(--ui-warning);
+}
+
+/* 生产分流态 / 操作列 */
+:where(body.urp-admin) .urp-runtime-stack {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+}
+
+:where(body.urp-admin) .urp-runtime-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 680;
+    line-height: 1.35;
+}
+
+:where(body.urp-admin) .urp-runtime-badge[data-runtime-tone="verified"],
+:where(body.urp-admin) .urp-runtime-badge[data-runtime-tone="ready"] {
+    background: color-mix(in srgb, var(--ui-success) 13%, transparent);
+    color: var(--ui-success);
+}
+
+:where(body.urp-admin) .urp-runtime-badge[data-runtime-tone="unverified"] {
+    background: var(--ui-surface-soft);
     color: var(--ui-muted);
 }
 
+:where(body.urp-admin) .urp-runtime-badge[data-runtime-tone="cooldown"],
+:where(body.urp-admin) .urp-runtime-badge[data-runtime-tone="probing"],
+:where(body.urp-admin) .urp-runtime-badge[data-runtime-tone="reachable-quarantined"] {
+    background: color-mix(in srgb, var(--ui-warning) 18%, transparent);
+    color: var(--ui-warning);
+}
+
+:where(body.urp-admin) .urp-runtime-badge[data-runtime-tone="quarantined"] {
+    background: color-mix(in srgb, var(--ui-danger) 15%, transparent);
+    color: var(--ui-danger);
+}
+
+:where(body.urp-admin) .urp-runtime-note {
+    color: var(--ui-muted);
+    font-size: 11.5px;
+    line-height: 1.45;
+}
+
+:where(body.urp-admin) .urp-routing-recover {
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+:where(body.urp-admin) .urp-routing-recover[aria-disabled="true"] {
+    opacity: .6;
+    cursor: progress;
+}
+
+/* 行内展开详情 */
+:where(body.urp-admin) .urp-line-detail-row td {
+    padding: 0 10px 14px;
+    border-block-end: 1px solid var(--admin-line);
+    background: var(--ui-surface-soft);
+}
+
+:where(body.urp-admin) .urp-line-detail-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+    gap: 10px 14px;
+    padding: 12px 14px;
+    border: 1px solid var(--admin-line);
+    border-radius: 8px;
+    background: var(--ui-surface);
+}
+
+:where(body.urp-admin) .urp-detail-metric {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+:where(body.urp-admin) .urp-detail-metric-label {
+    color: var(--ui-muted);
+    font-size: 11.5px;
+}
+
+:where(body.urp-admin) .urp-detail-metric-value {
+    color: var(--ui-ink);
+    font-size: 13px;
+    font-weight: 660;
+    font-variant-numeric: tabular-nums;
+}
+
+:where(body.urp-admin) .urp-detail-channels {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    padding-block-start: 8px;
+    border-block-start: 1px solid var(--admin-line);
+    color: var(--ui-muted);
+    font-size: 12px;
+}
+
+/* 表尾停用线路极简提示 */
+:where(body.urp-admin) .urp-disabled-lines-hint {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    margin-block-start: 12px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--ui-surface-soft);
+    color: var(--ui-muted);
+    font-size: 12.5px;
+}
+
+:where(body.urp-admin) .urp-link-btn {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ui-accent);
+    font-size: 12.5px;
+    font-weight: 650;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+/* 次级单行卡：本学期第一周 */
+:where(body.urp-admin) .urp-semester-card {
+    padding: 16px clamp(18px, 2.2vw, 26px);
+}
+
+:where(body.urp-admin) .urp-semester-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 20px;
+}
+
+:where(body.urp-admin) .urp-semester-copy {
+    min-width: 0;
+    flex: 1 1 260px;
+}
+
+:where(body.urp-admin) .urp-semester-copy h3 {
+    margin: 0 0 4px;
+    font-size: 16px;
+}
+
+:where(body.urp-admin) .urp-semester-copy .config-desc {
+    margin: 0;
+}
+
+:where(body.urp-admin) .urp-semester-form {
+    display: flex;
+    flex-direction: row !important;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
+:where(body.urp-admin) .urp-semester-input-wrap input[type="date"] {
+    width: auto;
+    min-width: 170px;
+    min-height: 40px;
+}
+
+:where(body.urp-admin) .urp-semester-form button {
+    min-height: 40px;
+    white-space: nowrap;
+}
+
+/* 底部高级运维手风琴 */
+:where(body.urp-admin) .urp-advanced-ops {
+    display: grid;
+    gap: 12px;
+    margin-block-start: 4px;
+}
+
+:where(body.urp-admin) .urp-advanced-ops-title {
+    margin: 4px 0 0 2px;
+    color: var(--ui-muted);
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: .04em;
+}
+
+:where(body.urp-admin) .urp-accordion {
+    padding: 0;
+    overflow: hidden;
+}
+
+:where(body.urp-admin) .urp-accordion-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px clamp(18px, 2.2vw, 26px);
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+}
+
+:where(body.urp-admin) .urp-accordion-summary::-webkit-details-marker {
+    display: none;
+}
+
+:where(body.urp-admin) .urp-accordion-title-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    min-width: 0;
+}
+
+:where(body.urp-admin) .urp-accordion-title {
+    color: var(--ui-ink);
+    font-size: 15px;
+    font-weight: 700;
+}
+
+:where(body.urp-admin) .urp-accordion-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--admin-line);
+    background: var(--ui-surface-soft);
+    color: var(--ui-muted);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+:where(body.urp-admin) .urp-danger-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--ui-danger) 14%, transparent);
+    color: var(--ui-danger);
+    font-size: 11.5px;
+    font-weight: 700;
+}
+
+:where(body.urp-admin) .urp-accordion-chevron {
+    inline-size: 8px;
+    block-size: 8px;
+    border-right: 2px solid var(--ui-muted);
+    border-bottom: 2px solid var(--ui-muted);
+    transform: rotate(45deg);
+    transition: transform 0.16s ease;
+    flex-shrink: 0;
+}
+
+:where(body.urp-admin) .urp-accordion[open] .urp-accordion-chevron {
+    transform: rotate(-135deg);
+}
+
+:where(body.urp-admin) .urp-accordion-body {
+    padding: 0 clamp(18px, 2.2vw, 26px) 20px;
+    border-block-start: 1px solid var(--admin-line);
+    padding-block-start: 16px;
+}
+
+:where(body.urp-admin) .urp-accordion-secondary-btn {
+    margin-block-start: 12px;
+}
+
+:where(body.urp-admin) .urp-accordion-danger {
+    border-color: color-mix(in srgb, var(--ui-danger) 30%, var(--admin-line));
+}
+
+:where(body.urp-admin) .urp-archive-points {
+    margin: 0 0 14px;
+    padding-inline-start: 18px;
+    color: var(--ui-muted);
+    font-size: 13px;
+    line-height: 1.65;
+}
+
+:where(body.urp-admin) .urp-archive-points li + li {
+    margin-block-start: 6px;
+}
+
+:where(body.urp-admin) .urp-archive-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+/* 右侧滑出抽屉 / 移动端全屏 Sheet：管理线路 */
+:where(body.urp-admin) .urp-drawer {
+    padding: 0;
+    justify-content: flex-end;
+    align-items: stretch;
+}
+
+:where(body.urp-admin) .urp-drawer-panel {
+    display: flex;
+    flex-direction: column;
+    inline-size: min(560px, 100vw);
+    max-inline-size: 100vw;
+    block-size: 100dvh;
+    margin-inline-start: auto;
+    background: var(--ui-surface);
+    border-inline-start: 1px solid var(--admin-line);
+    box-shadow: -12px 0 36px rgb(15 23 42 / 16%);
+    overflow: hidden;
+}
+
+:where(body.urp-admin) .urp-drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 18px 22px;
+    border-block-end: 1px solid var(--admin-line);
+    flex-shrink: 0;
+}
+
+:where(body.urp-admin) .urp-drawer-title-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+:where(body.urp-admin) .urp-drawer-header h2 {
+    margin: 0;
+    font-size: 18px;
+    color: var(--ui-ink);
+}
+
+:where(body.urp-admin) .urp-dirty-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--ui-warning) 18%, transparent);
+    color: var(--ui-warning);
+    font-size: 11.5px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+:where(body.urp-admin) .urp-drawer-close {
+    position: static;
+    margin: 0;
+}
+
+:where(body.urp-admin) .urp-drawer-form {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+:where(body.urp-admin) .urp-drawer-body {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 16px 22px;
+}
+
+:where(body.urp-admin) .urp-drawer-note {
+    margin: 0 0 12px;
+    color: var(--ui-muted);
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+:where(body.urp-admin) .urp-routing-fields {
+    min-inline-size: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+:where(body.urp-admin) .urp-routing-direct-line {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: end;
+    gap: 10px;
+    padding-block: 10px;
+    border-block-start: 1px solid var(--admin-line);
+}
+
+:where(body.urp-admin) .urp-routing-direct-line:first-child {
+    border-block-start: 0;
+}
+
+:where(body.urp-admin) .urp-routing-line-label {
+    color: var(--ui-ink);
+    font-size: 13px;
+    font-weight: 690;
+}
+
+:where(body.urp-admin) .urp-routing-direct-line input[type="url"] {
+    width: 100%;
+    min-height: 42px;
+    padding: 8px 12px;
+    border: 1px solid var(--ui-control-line);
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+    font-size: 13.5px;
+    font-weight: 400;
+}
+
+:where(body.urp-admin) .urp-routing-line-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 42px;
+    padding: 0 10px;
+    color: var(--ui-ink);
+    border: 1px solid var(--ui-control-line);
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-surface-soft);
+    white-space: nowrap;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+:where(body.urp-admin) .urp-routing-remove-btn {
+    min-height: 42px;
+    padding-inline: 12px;
+    white-space: nowrap;
+}
+
+:where(body.urp-admin) .urp-drawer-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 14px 22px;
+    border-block-start: 1px solid var(--admin-line);
+    background: var(--ui-surface-soft);
+    flex-shrink: 0;
+}
+
+:where(body.urp-admin) .urp-drawer-footer-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+:where(body.urp-admin) .urp-drawer-footer button {
+    min-height: 40px;
+    white-space: nowrap;
+}
+
+:where(body.urp-admin) :is(.urp-recovery-url, .urp-recovery-help, .urp-recovery-channel) {
+    overflow-wrap: anywhere;
+}
+
+:where(body.urp-admin) .urp-recovery-consent {
+    font-size: 14px;
+}
+
+:where(body.urp-admin) .urp-recovery-help {
+    margin-block-start: 14px;
+}
+
+/* 响应式：<= 768px 移动端单线路卡片布局（390px 绝对零横向溢出） */
 @media (max-width: 768px) {
-    :where(body.urp-admin) .urp-vpn-compare-table:not([hidden]),
-    :where(body.urp-admin) .urp-vpn-compare-table tbody {
-        display: grid;
-        gap: 10px;
+    :where(body.urp-admin) .urp-overview-section {
+        padding: 14px;
     }
 
-    :where(body.urp-admin) .urp-vpn-compare-table thead {
+    :where(body.urp-admin) .urp-overview-header {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        margin-block-end: 10px;
+    }
+
+    :where(body.urp-admin) .urp-overview-heading {
+        flex: 0 0 auto;
+    }
+
+    :where(body.urp-admin) .urp-overview-actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    :where(body.urp-admin) .urp-mode-bar {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+        padding: 10px;
+        margin-block-end: 10px;
+    }
+
+    :where(body.urp-admin) .urp-mode-summary-desc {
+        flex: 0 0 auto;
+    }
+
+    :where(body.urp-admin) .urp-mode-segmented {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        width: 100%;
+    }
+
+    :where(body.urp-admin) .urp-mode-seg {
+        padding: 4px 6px;
+        font-size: 12px;
+        text-align: center;
+    }
+
+    :where(body.urp-admin) .urp-channel-summary {
+        gap: 8px;
+    }
+
+    :where(body.urp-admin) .urp-vpn-summary-card {
+        padding: 10px 11px;
+    }
+
+    :where(body.urp-admin) .urp-vpn-summary-ratio {
+        font-size: 18px;
+    }
+
+    :where(body.urp-admin) .urp-lines-table:not([hidden]),
+    :where(body.urp-admin) .urp-lines-table tbody {
+        display: grid;
+        gap: 10px;
+        min-width: 0;
+    }
+
+    :where(body.urp-admin) .urp-lines-table thead {
         position: absolute;
         inline-size: 1px;
         block-size: 1px;
@@ -1139,38 +1809,59 @@ background: var(--ui-accent);
         white-space: nowrap;
     }
 
-    :where(body.urp-admin) .urp-vpn-compare-table tbody tr {
+    :where(body.urp-admin) .urp-lines-table tbody tr.urp-line-row {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 10px 12px;
+        gap: 10px 10px;
         padding: 12px;
         border: 1px solid var(--admin-line);
-        border-radius: var(--ui-radius-sm);
+        border-radius: 10px;
+        background: var(--ui-surface);
+        min-width: 0;
     }
 
-    :where(body.urp-admin) .urp-vpn-compare-table tbody tr[data-vpn-row-state="anomaly"] {
+    :where(body.urp-admin) .urp-lines-table tbody tr.urp-line-row[data-row-tone="danger"] {
         border-color: var(--ui-danger-line);
+        background: var(--ui-danger-soft);
         box-shadow: inset 3px 0 0 var(--ui-danger);
     }
 
-    :where(body.urp-admin) .urp-vpn-compare-table tbody tr[data-vpn-row-state="stale"] {
+    :where(body.urp-admin) .urp-lines-table tbody tr.urp-line-row[data-row-tone="warning"] {
         box-shadow: inset 3px 0 0 var(--ui-warning);
     }
 
-    :where(body.urp-admin) .urp-vpn-compare-table tbody tr[data-vpn-row-state] th[scope="row"],
-    :where(body.urp-admin) .urp-vpn-compare-table tbody th:first-child {
-        grid-column: 1 / -1;
-        width: auto;
-        padding: 0 0 8px;
-        box-shadow: none;
-    }
-
-    :where(body.urp-admin) .urp-vpn-compare-table tbody td {
+    :where(body.urp-admin) .urp-lines-table tbody tr.urp-line-row :is(th, td) {
         padding: 0;
         border: 0;
+        box-shadow: none !important;
+        min-width: 0;
     }
 
-    :where(body.urp-admin) .urp-vpn-cell-heading {
+    /* 顶行：线路与端口全宽 */
+    :where(body.urp-admin) .urp-lines-table tbody tr.urp-line-row th[scope="row"] {
+        grid-column: 1 / -1;
+        padding-block-end: 8px;
+        border-block-end: 1px solid var(--admin-line);
+    }
+
+    :where(body.urp-admin) .urp-line-url {
+        padding-inline-start: 0;
+    }
+
+    /* 中行：ZeroTier / V5VPN 双列对照 */
+    :where(body.urp-admin) .urp-lines-table tbody tr.urp-line-row td.urp-vpn-cell {
+        min-width: 0;
+    }
+
+    /* 底行：近 15m 表现 + 生产分流态 / 操作 */
+    :where(body.urp-admin) .urp-lines-table tbody tr.urp-line-row td.urp-perf-cell,
+    :where(body.urp-admin) .urp-lines-table tbody tr.urp-line-row td.urp-runtime-cell {
+        grid-column: 1 / -1;
+        padding-block-start: 8px;
+        border-block-start: 1px solid var(--admin-line);
+    }
+
+    :where(body.urp-admin) .urp-cell-mobile-label {
         display: block;
         margin-block-end: 4px;
         color: var(--ui-muted);
@@ -1178,139 +1869,40 @@ background: var(--ui-accent);
         font-weight: 700;
         letter-spacing: .02em;
     }
-}
 
-@media (max-width: 420px) {
-    :where(body.urp-admin) .urp-vpn-compare-summary {
-        gap: 8px;
-    }
-
-    :where(body.urp-admin) .urp-vpn-summary-card {
-        padding: 12px;
-    }
-
-    :where(body.urp-admin) .urp-vpn-summary-head {
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 4px;
-    }
-
-    :where(body.urp-admin) .urp-vpn-summary-metric {
-        margin-inline-start: 0;
-    }
-
-    :where(body.urp-admin) .urp-vpn-summary-ratio {
-        font-size: 19px;
-    }
-}
-
-:where(body.urp-admin) .urp-routing-usage {
-    min-width: 0;
-    margin-block-start: 12px;
-}
-
-:where(body.urp-admin) .urp-routing-table {
-    width: 100%;
-    table-layout: fixed;
-    border-collapse: collapse;
-}
-
-:where(body.urp-admin) .urp-routing-table :is(th, td) {
-    padding: 8px;
-    border-block-end: 1px solid var(--admin-line);
-    text-align: end;
-    vertical-align: top;
-    overflow-wrap: anywhere;
-}
-
-:where(body.urp-admin) .urp-routing-table thead th {
-    background: var(--ui-surface-soft);
-    color: var(--ui-muted);
-    font-size: 12px;
-    font-weight: 650;
-}
-
-:where(body.urp-admin) .urp-routing-table :is(th, td):first-child {
-    width: 26%;
-    text-align: start;
-}
-
-:where(body.urp-admin) .urp-routing-table tbody {
-    font-size: 13px;
-    font-variant-numeric: tabular-nums;
-}
-
-:where(body.urp-admin) .urp-routing-table th[scope="row"] span {
-    display: block;
-    margin-block-start: 2px;
-    font-weight: 400;
-    color: var(--ui-muted);
-}
-
-:where(body.urp-admin) .urp-routing-table [data-route-status="verified"] {
-    color: var(--ui-success);
-}
-
-:where(body.urp-admin) .urp-routing-table :is([data-route-status="cooldown"], [data-route-status="probing"], [data-route-status="quarantined"]) {
-    color: var(--ui-warning);
-}
-
-:where(body.urp-admin) .urp-routing-cell-label {
-    display: none;
-}
-
-@media (max-width: 960px) {
-    :where(body.urp-admin) .urp-routing-table:not([hidden]),
-    :where(body.urp-admin) .urp-routing-table tbody {
-        display: grid;
-        gap: 10px;
-    }
-
-    :where(body.urp-admin) .urp-routing-table thead {
-        position: absolute;
-        inline-size: 1px;
-        block-size: 1px;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
-    }
-
-    :where(body.urp-admin) .urp-routing-table tbody tr {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        align-content: start;
-        gap: 6px 14px;
-        padding: 12px;
-        border: 1px solid var(--admin-line);
-        border-radius: var(--ui-radius-sm);
-    }
-
-    :where(body.urp-admin) .urp-routing-table tbody th:first-child {
-        grid-column: 1 / -1;
-        width: auto;
-        padding: 0 0 8px;
-    }
-
-    :where(body.urp-admin) .urp-routing-table td {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        align-items: baseline;
-        gap: 5px;
-        padding: 3px 0;
-        border: 0;
-    }
-
-    :where(body.urp-admin) .urp-routing-cell-label {
+    :where(body.urp-admin) .urp-lines-table tbody tr.urp-line-detail-row {
         display: block;
-        text-align: start;
-        color: var(--ui-muted);
+        margin-block-start: -6px;
+        min-width: 0;
     }
-}
 
-@media (max-width: 520px) {
-    :where(body.urp-admin) .urp-routing-mode,
-    :where(body.urp-admin) .urp-routing-table tbody tr {
-        grid-template-columns: minmax(0, 1fr);
+    :where(body.urp-admin) .urp-lines-table tbody tr.urp-line-detail-row td {
+        display: block;
+        padding: 0;
+        border: 0;
+        background: transparent;
+    }
+
+    :where(body.urp-admin) .urp-line-detail-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    :where(body.urp-admin) .urp-semester-form {
+        width: 100%;
+    }
+
+    :where(body.urp-admin) .urp-semester-input-wrap {
+        flex: 1 1 150px;
+    }
+
+    :where(body.urp-admin) .urp-semester-input-wrap input[type="date"] {
+        width: 100%;
+        min-width: 0;
+    }
+
+    :where(body.urp-admin) .urp-drawer-panel {
+        inline-size: 100vw;
+        border-inline-start: 0;
     }
 
     :where(body.urp-admin) .urp-routing-direct-line {
@@ -1323,6 +1915,33 @@ background: var(--ui-accent);
 
     :where(body.urp-admin) .urp-routing-line-switch {
         justify-self: start;
+    }
+}
+
+@media (max-width: 420px) {
+    :where(body.urp-admin) .urp-overview-actions button {
+        padding-inline: 10px;
+        font-size: 13px;
+    }
+
+    :where(body.urp-admin) .urp-vpn-summary-head {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 4px;
+    }
+
+    :where(body.urp-admin) .urp-vpn-summary-metric {
+        margin-inline-start: 0;
+    }
+
+    :where(body.urp-admin) .urp-drawer-footer {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    :where(body.urp-admin) .urp-drawer-footer-right {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
 

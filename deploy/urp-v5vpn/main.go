@@ -201,7 +201,7 @@ func listen(port int) net.Listener {
 	return ln
 }
 
-func probe(ctx context.Context, r route) bool {
+func probe(ctx context.Context, r route) (bool, string) {
 	cl := http.Client{
 		Timeout:       10 * time.Second,
 		Transport:     &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) { return r.dial(ctx) }},
@@ -210,22 +210,52 @@ func probe(ctx context.Context, r route) bool {
 	req, _ := http.NewRequestWithContext(ctx, "GET", "http://"+r.address()+"/", nil)
 	resp, err := cl.Do(req)
 	if err != nil {
-		return false
+		return false, "V5VPN 隧道连接失败"
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return false, fmt.Sprintf("返回重定向（HTTP %d），未跟随", resp.StatusCode)
+	}
 	if resp.StatusCode != 200 {
-		return false
+		return false, fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	if err != nil {
+		return false, "读取响应内容失败"
+	}
 	body = bytes.ToLower(body)
-	return err == nil && bytes.Contains(body, []byte("loginform")) && bytes.Contains(body, []byte("loginaction.do"))
+	if bytes.Contains(body, []byte("loginform")) && bytes.Contains(body, []byte("loginaction.do")) {
+		return true, ""
+	}
+	return false, "响应内容不是教务登录页"
 }
 
-func publish(ports []int, latency int64) {
+type portDetail struct {
+	Status    string `json:"status"`
+	LatencyMs *int64 `json:"latency_ms"`
+	CheckedAt int64  `json:"checked_at"`
+	Reason    string `json:"reason"`
+}
+
+func buildStatusPayload(ports []int, latency int64, details map[string]portDetail, checkedAt int64) []byte {
 	if ports == nil {
 		ports = []int{}
 	}
-	b, _ := json.Marshal(map[string]any{"online": len(ports) > 0, "ports": ports, "latency_ms": latency, "checked_at": time.Now().Unix()})
+	if details == nil {
+		details = map[string]portDetail{}
+	}
+	b, _ := json.Marshal(map[string]any{
+		"online":       len(ports) > 0,
+		"ports":        ports,
+		"latency_ms":   latency,
+		"checked_at":   checkedAt,
+		"port_details": details,
+	})
+	return b
+}
+
+func publish(ports []int, latency int64, details map[string]portDetail) {
+	b := buildStatusPayload(ports, latency, details, time.Now().Unix())
 	tmp := runtimeDir + "/status.new"
 	if os.WriteFile(tmp, b, 0640) != nil || os.Rename(tmp, runtimeDir+"/status.json") != nil {
 		log.Fatal("status unavailable")
@@ -234,34 +264,58 @@ func publish(ports []int, latency int64) {
 
 func health(ctx context.Context, t table) int {
 	type result struct {
-		port int
-		ms   int64
+		port      int
+		ok        bool
+		ms        int64
+		checkedAt int64
+		reason    string
 	}
 	ch := make(chan result, len(t))
 	for _, r := range t {
+		r := r
 		go func() {
 			then := time.Now()
-			if probe(ctx, r) {
-				ch <- result{r.port, time.Since(then).Milliseconds()}
-			} else {
-				ch <- result{}
+			ok, reason := probe(ctx, r)
+			elapsed := time.Since(then).Milliseconds()
+			ch <- result{
+				port:      r.port,
+				ok:        ok,
+				ms:        elapsed,
+				checkedAt: time.Now().Unix(),
+				reason:    reason,
 			}
 		}()
 	}
 	var total int64
 	var ports []int
+	details := make(map[string]portDetail, len(t))
 	for range t {
 		item := <-ch
-		if item.port != 0 {
+		key := strconv.Itoa(item.port)
+		if item.ok {
 			ports = append(ports, item.port)
 			total += item.ms
+			ms := item.ms
+			details[key] = portDetail{
+				Status:    "ok",
+				LatencyMs: &ms,
+				CheckedAt: item.checkedAt,
+				Reason:    "",
+			}
+		} else {
+			details[key] = portDetail{
+				Status:    "failed",
+				LatencyMs: nil,
+				CheckedAt: item.checkedAt,
+				Reason:    item.reason,
+			}
 		}
 	}
 	slices.Sort(ports)
 	if len(ports) > 0 {
 		total /= int64(len(ports))
 	}
-	publish(ports, total)
+	publish(ports, total, details)
 	return len(ports)
 }
 
@@ -300,7 +354,7 @@ func run(ctx context.Context, user, pass string) (time.Duration, bool) {
 		log.Print("could not establish VPN session")
 		return 0, false
 	}
-	defer func() { replaceMappings(ctx, nil); publish(nil, 0) }()
+	defer func() { replaceMappings(ctx, nil); publish(nil, 0, nil) }()
 	t := authorized(info.ResourceList.TCPUDPResources, client.SessionID)
 	if len(t) == 0 {
 		log.Print("no eligible academic resources")
@@ -378,7 +432,7 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
-	publish(nil, 0)
+	publish(nil, 0, nil)
 	for port := 9001; port <= 9004; port++ {
 		defer listen(port).Close()
 	}
