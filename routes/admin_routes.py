@@ -31,6 +31,10 @@ admin_bp = Blueprint('admin_bp', __name__)
 def _public_config(config):
     """返回管理员前端可见的配置，不把数据库密码发回浏览器。"""
     public = dict(config or {})
+    # 不回传已退役的网关密钥或旧线路字段。
+    public = {k: v for k, v in public.items() if not k.startswith(('vpn_', 'admin_vpn_'))}
+    if 'urp_routing' in public:
+        public['urp_routing'] = get_urp_routing(public)
     database = dict(public.get('database') or {})
     mysql = dict(database.get('mysql') or {})
     mysql.pop('password', None)
@@ -574,11 +578,18 @@ def admin_switch_url():
 @require_admin
 def admin_urp_routing():
     from services.urp_routing_store import can_probe_url, get_login_metrics
+    from services.urp_transport import get_v5vpn_status, validate_v5vpn_availability
+
+    v5vpn = get_v5vpn_status()
 
     saved = request.method == 'POST'
     if saved:
         try:
-            settings = validate_urp_routing(request.get_json(silent=True))
+            payload = request.get_json(silent=True)
+            if not isinstance(payload, dict) or set(payload) != {'transport', 'direct_urls'}:
+                raise ValueError('线路配置格式已更新，请刷新后台后再保存。')
+            settings = validate_urp_routing(payload)
+            validate_v5vpn_availability(settings, v5vpn)
         except ValueError as error:
             return jsonify(success=False, message=str(error)), 400
         update_config(lambda config: config.update(urp_routing=settings))
@@ -591,12 +602,12 @@ def admin_urp_routing():
     except (OSError, sqlite3.Error):
         if not saved:
             return jsonify(success=False, message='教务线路统计暂不可用，请稍后刷新。'), 503
-        return jsonify(success=True, settings=settings, routes=[], generated_at=generated_at.isoformat(),
+        return jsonify(success=True, settings=settings, routes=[], v5vpn=v5vpn, generated_at=generated_at.isoformat(),
                        message='线路配置已保存，统计暂不可用。')
     for route in routes:
         if route['kind'] == 'direct' and route['status'] == 'quarantined':
             route['recovery'] = 'server' if can_probe_url(route['url']) else 'manual'
-    return jsonify(success=True, settings=settings, routes=routes, generated_at=generated_at.isoformat())
+    return jsonify(success=True, settings=settings, routes=routes, v5vpn=v5vpn, generated_at=generated_at.isoformat())
 
 
 @admin_bp.post('/api/admin/urp-routing/recover')

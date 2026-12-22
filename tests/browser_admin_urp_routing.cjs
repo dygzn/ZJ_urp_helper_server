@@ -8,15 +8,15 @@ const html = fs.readFileSync(path.join(root, 'templates/admin.html'), 'utf8')
     .replace(/{{\s*static_versioned\('([^']+)'\)\s*}}/g, (_, file) => `/static/${file}`)
     .replace(/{%[\s\S]*?%}|{{[\s\S]*?}}/g, '');
 const directUrl = 'http://urp.test:8081';
-const newUrl = 'http://urp.test:8082';
-const vpnUrl = 'https://vpn.urp.test';
+const newUrl = 'http://192.168.16.207:9002/';
 const displayUrl = `${directUrl}/<strong>连接</strong>`;
 
 async function checkRouting(browser, width, colorScheme) {
     const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme });
     try {
-        let settings = { mode: 'direct', direct_urls: [{ url: directUrl, enabled: true }], vpn_url: vpnUrl };
+        let settings = { transport: 'zerotier', direct_urls: [{ url: directUrl, enabled: true }] };
         let loadError = false;
+        let v5vpn;
         let showRoutes = true;
         let recovery = null;
         let routeUrl = displayUrl;
@@ -41,13 +41,17 @@ async function checkRouting(browser, width, colorScheme) {
             if (pathname === '/api/admin/urp-routing') {
                 assert.equal(request.headers()['x-admin-key'], 'routing-test-key');
                 if (request.method() === 'POST') {
-                    settings = request.postDataJSON();
-                    saves.push(settings);
+                    const body = request.postDataJSON();
+                    saves.push(body);
+                    if (body.transport === 'v5vpn' && !v5vpn?.online) {
+                        return route.fulfill({ status: 400, json: { success: false, message: 'V5VPN 离线或状态已过期，请检查服务后刷新。' } });
+                    }
+                    settings = body;
                 }
                 if (loadError) return route.fulfill({ status: 503, json: { success: false, message: '统计暂不可用' } });
                 return route.fulfill({ json: {
                     success: true,
-                    settings,
+                    settings, v5vpn,
                     routes: showRoutes ? [{
                         url: routeUrl, kind: 'direct', status: recovery ? 'quarantined' : 'verified', recovery, in_flight: 1,
                         attempts_15m: 3, attempts_today: 72, success_15m: 2, timeouts_15m: 0,
@@ -78,6 +82,22 @@ async function checkRouting(browser, width, colorScheme) {
         assert.equal(await table.getByRole('cell', { name: /72/ }).count(), 1);
         assert.equal(await table.getByText('登录已验证', { exact: true }).count(), 1);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+        const mode = page.getByLabel('登录模式');
+        const active = page.locator('#urp-routing-effective');
+        const health = page.locator('#urp-routing-health');
+        const save = page.getByRole('button', { name: '保存线路配置' });
+        const refresh = page.getByRole('button', { name: '刷新线路用量' });
+        assert.deepEqual(await mode.locator('option').evaluateAll(options => options.map(o => o.value)), ['zerotier', 'v5vpn', 'auto']);
+        assert.equal(await mode.inputValue(), 'zerotier');
+        assert.match(await active.textContent(), /ZeroTier 直连/);
+        assert.match(await health.textContent(), /状态未知/);
+        v5vpn = { online: true, ports: [9001, 9002, 9003, 9004], latency_ms: 0, checked_at: 1796954400 };
+        await mode.selectOption('auto');
+        await refresh.click();
+        await page.getByText(/V5VPN 服务在线.*9004.*0 ms.*2026/).waitFor();
+        assert.equal(await mode.inputValue(), 'auto');
+        assert.match(await active.textContent(), /ZeroTier 直连/);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
         if (process.env.URP_ROUTING_SCREENSHOT_DIR) {
             const output = process.env.URP_ROUTING_SCREENSHOT_DIR;
             fs.mkdirSync(output, { recursive: true });
@@ -91,7 +111,6 @@ async function checkRouting(browser, width, colorScheme) {
         await newLine.fill(newUrl);
         await page.getByRole('checkbox', { name: '启用直连地址 1' }).uncheck();
 
-        const refresh = page.getByRole('button', { name: '刷新线路用量' });
         const recover = table.getByRole('button', { name: /验证并恢复/ });
         assert.equal(await recover.count(), 0);
         recovery = 'server';
@@ -144,14 +163,27 @@ async function checkRouting(browser, width, colorScheme) {
         await page.getByText('暂无线路用量', { exact: true }).waitFor();
         assert.equal(await newLine.inputValue(), newUrl);
 
-        await page.getByLabel('登录模式').selectOption('vpn');
-        await page.getByRole('button', { name: '保存线路配置' }).click();
-        await page.getByText('线路配置已保存', { exact: true }).waitFor();
-        assert.deepEqual(saves, [{
-            mode: 'vpn',
-            direct_urls: [{ url: directUrl, enabled: false }, { url: newUrl, enabled: true }],
-            vpn_url: vpnUrl,
-        }]);
+        v5vpn = { online: false, ports: [], latency_ms: null, checked_at: null };
+        await refresh.click();
+        await page.getByText('V5VPN 服务离线').waitFor();
+        await mode.selectOption('v5vpn');
+        await save.click();
+        await page.getByText(/V5VPN 离线或状态已过期/).waitFor();
+        assert.match(await active.textContent(), /ZeroTier 直连/);
+        assert.equal(await mode.inputValue(), 'v5vpn');
+        v5vpn = { online: true, ports: [9002], latency_ms: 21, checked_at: 1796954420 };
+        for (const [value, label] of [['v5vpn', 'V5VPN 客户端'], ['auto', '自动切换'], ['zerotier', 'ZeroTier 直连']]) {
+            await mode.selectOption(value);
+            await save.click();
+            await page.getByText('线路配置已保存', { exact: true }).waitFor();
+            assert.deepEqual(saves.at(-1), {
+                transport: value,
+                direct_urls: [{ url: directUrl, enabled: false }, { url: newUrl, enabled: true }],
+            });
+            assert.equal(await mode.inputValue(), value);
+            assert.ok((await active.textContent()).includes(label));
+            assert.match(await health.textContent(), /V5VPN 服务在线.*9002.*21 ms/);
+        }
         await page.getByRole('button', { name: '移除直连地址 2' }).click();
         assert.equal(await page.getByRole('textbox', { name: '直连地址 2' }).count(), 0);
         assert.deepEqual(errs, []);

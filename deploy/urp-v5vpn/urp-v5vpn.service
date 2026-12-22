@@ -1,0 +1,45 @@
+[Unit]
+Description=URP school VPN transport
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=exec
+DynamicUser=yes
+User=urp-v5vpn
+Group=www
+RootDirectory=/opt/urp-v5vpn
+ExecStart=/urp-v5vpn
+LoadCredential=vpn:/www/server/python_project/vhost/urp-vpn/gateway.ini
+RuntimeDirectory=urp-v5vpn
+RuntimeDirectoryMode=0750
+UMask=0007
+Restart=on-failure
+RestartSec=20
+RestartPreventExitStatus=78
+TimeoutStopSec=20
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=223.112.21.198/32
+MemoryMax=128M
+MemorySwapMax=0
+LimitCORE=0
+CPUQuota=40%
+TasksMax=48
+LimitNOFILE=512
+Environment=GOMAXPROCS=2 GOMEMLIMIT=80MiB GOTRACEBACK=none
+
+[Install]
+WantedBy=multi-user.target

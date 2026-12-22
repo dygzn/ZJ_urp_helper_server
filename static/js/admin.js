@@ -1149,9 +1149,6 @@ function initializeUrpRoutingForm() {
     const form = document.getElementById('urp-routing-form');
     if (!form) return;
     form.addEventListener('input', markUrpRoutingDirty);
-    form.elements.mode.addEventListener('change', () => {
-        form.elements.vpn_url.required = form.elements.mode.value === 'vpn';
-    });
     document.getElementById('urp-routing-add').addEventListener('click', () => {
         const input = appendUrpDirectLine({ url: '', enabled: true });
         updateUrpDirectLineLabels();
@@ -1181,19 +1178,30 @@ function initializeUrpRoutingForm() {
             url: line.querySelector('[name="direct_url"]').value.trim(),
             enabled: line.querySelector('[name="enabled"]').checked,
         }));
-        const settings = {
-            mode: form.elements.mode.value,
-            direct_urls: directUrls,
-            vpn_url: form.elements.vpn_url.value.trim(),
-        };
-        requestUrpRouting({ settings });
+        requestUrpRouting({ settings: { transport: form.elements.transport.value, direct_urls: directUrls } });
     });
 }
 
+function renderUrpRoutingStatus(form, settings, health) {
+    const option = Array.from(form.elements.transport.options).find(item => item.value === settings.transport);
+    document.getElementById('urp-routing-effective').textContent = `生效模式　${option?.textContent || '未知'}`;
+    const status = document.getElementById('urp-routing-health');
+    if (typeof health?.online !== 'boolean') {
+        status.textContent = 'V5VPN 服务状态未知';
+        return;
+    }
+    const details = [health.online ? 'V5VPN 服务在线' : 'V5VPN 服务离线'];
+    if (Array.isArray(health.ports) && health.ports.length) details.push(`端口 ${health.ports.join('、')}`);
+    if (Number.isFinite(health.latency_ms)) details.push(`${health.latency_ms} ms`);
+    if (Number.isFinite(health.checked_at)) {
+        const checked = new Date(health.checked_at * 1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
+        details.push(`检测于 ${checked}（北京时间）`);
+    }
+    status.textContent = details.join(' · ');
+}
+
 function fillUrpRoutingForm(form, settings) {
-    form.elements.mode.value = settings.mode;
-    form.elements.vpn_url.value = settings.vpn_url;
-    form.elements.vpn_url.required = settings.mode === 'vpn';
+    form.elements.transport.value = settings.transport;
     document.getElementById('urp-routing-direct-lines').replaceChildren();
     settings.direct_urls.forEach(appendUrpDirectLine);
     updateUrpDirectLineLabels();
@@ -1240,12 +1248,11 @@ function renderUrpRoutingUsage(routes, generatedAt) {
         identity.setAttribute('role', 'rowheader');
         const name = document.createElement('strong');
         const port = urpRoutePort(route.url);
-        const kind = route.kind === 'vpn' ? 'VPN' : '直连';
-        name.textContent = port ? `${kind} · ${port} 端口` : kind;
+        name.textContent = port ? `直连 · ${port} 端口` : '直连';
         const address = document.createElement('span');
         address.textContent = route.url;
         identity.append(name, address);
-        if (route.kind === 'direct' && route.status === 'quarantined') {
+        if (route.status === 'quarantined') {
             const recover = document.createElement('button');
             recover.type = 'button';
             recover.className = 'btn-secondary urp-routing-recover';
@@ -1350,7 +1357,10 @@ async function requestUrpRouting({ settings, recovery } = {}) {
             setUrpRoutingMessage(status, data.message || failure, true);
             return;
         }
-        if (saving || !urpRoutingState.dirty) {
+        renderUrpRoutingStatus(form, data.settings, data.v5vpn);
+        if (saving && data.settings.transport !== settings.transport) {
+            setUrpRoutingMessage(configStatus, '服务器返回的生效模式与所选模式不一致，请刷新并检查服务器配置。', true);
+        } else if (saving || !urpRoutingState.dirty) {
             fillUrpRoutingForm(form, data.settings);
             setUrpRoutingMessage(configStatus, saving ? '线路配置已保存' : '');
         }
@@ -1395,6 +1405,8 @@ function resetUrpRouting() {
     document.getElementById('urp-routing-direct-lines').replaceChildren();
     document.getElementById('urp-routing-direct-empty').hidden = true;
     document.getElementById('urp-routing-refresh').removeAttribute('aria-disabled');
+    document.getElementById('urp-routing-effective').textContent = '';
+    document.getElementById('urp-routing-health').textContent = '';
     renderUrpRoutingUsage([], '');
     setUrpRoutingMessage('urp-routing-config-status', '');
     setUrpRoutingMessage('urp-routing-usage-status', '');

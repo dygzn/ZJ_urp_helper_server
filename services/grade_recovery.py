@@ -10,12 +10,12 @@ from flask import jsonify, request
 from services.config_service import get_current_urp_url, normalize_urp_url, urp_url_fingerprint
 from services.grade_cache import load_grade_snapshot, save_grade_snapshot
 from services.urp_service import check_login_status, flag_grade_session, mark_login_verified
-from urp.login import URPSessionExpiredError, VPNUnavailableError, _is_vpn_url, _limit_login_deadline
+from urp.login import URPSessionExpiredError, _limit_login_deadline
 from urp.query import GradeAccessDeniedError, GradePageError
 from urp.session_store import user_cookie_version
 
 _log = logging.getLogger(__name__)
-_RETRYABLE = (GradePageError, VPNUnavailableError, requests.Timeout,
+_RETRYABLE = (GradePageError, requests.Timeout,
               requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
 
 
@@ -26,13 +26,11 @@ def _snapshot_key():
 
 
 def _desensitize_route(url):
-    """仅保留线路模式、端口与短指纹，绝不记录主机名、内网 IP、VPN 路径或参数。"""
+    """仅保留线路模式、端口与短指纹，绝不记录主机名、内网 IP、路径或参数。"""
     normalized = normalize_urp_url(url)
     if not normalized:
         return 'unknown'
     fingerprint = urp_url_fingerprint(normalized)[:8]
-    if _is_vpn_url(normalized):
-        return f'vpn#{fingerprint}'
     parsed = urlparse(normalized)
     port = parsed.port or (443 if parsed.scheme == 'https' else 80)
     return f'direct:{port}#{fingerprint}'
@@ -43,8 +41,6 @@ def _classify_error(error, status):
         return error.page_type
     if isinstance(error, URPSessionExpiredError):
         return 'login_page'
-    if isinstance(error, VPNUnavailableError):
-        return 'vpn_unavailable'
     if isinstance(error, requests.Timeout):
         return 'timeout'
     if isinstance(error, requests.ConnectionError):
@@ -122,7 +118,7 @@ def run_grade_query(user, url, action, check_login, expired):
             observed_version = user_cookie_version(username, url)
             try:
                 response = action()
-            except (GradeAccessDeniedError, GradePageError, VPNUnavailableError, requests.RequestException) as error:
+            except (GradeAccessDeniedError, GradePageError, requests.RequestException) as error:
                 status = getattr(getattr(error, 'response', None), 'status_code', None)
                 if isinstance(error, GradeAccessDeniedError) or status == 403:
                     return _access_denied()
@@ -203,7 +199,7 @@ def run_wechat_grade_recovery(account, action, *, check_login=None):
                         int((time.monotonic() - start) * 1000),
                     )
                 return result, None
-            except (GradeAccessDeniedError, GradePageError, VPNUnavailableError, requests.RequestException) as error:
+            except (GradeAccessDeniedError, GradePageError, requests.RequestException) as error:
                 status = getattr(getattr(error, 'response', None), 'status_code', None)
                 if isinstance(error, GradeAccessDeniedError) or status == 403:
                     return None, (_access_denied(), 403)

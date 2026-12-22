@@ -25,12 +25,12 @@ from services.config_service import (
 from services import urp_routing_store
 from services.temporary_session_service import current_temporary_session, get_temporary_session, user_data_file
 from urp.session_store import (
-    VPN_COOKIE_PREFIX, delete_user_cookies, save_user_cookies,
+    delete_user_cookies, save_user_cookies,
     user_cookie_exists, user_cookie_path, user_cookie_version,
 )
 from urp.login import (
-    URPSessionExpiredError, UpstreamUnavailableMessage, VPNUnavailableError,
-    _LOGIN_FAILURE_MESSAGES, _is_vpn_url, _limit_login_deadline,
+    URPSessionExpiredError, UpstreamUnavailableMessage,
+    _LOGIN_FAILURE_MESSAGES, _limit_login_deadline,
     _request_timeout, _with_login_budget,
 )
 
@@ -221,7 +221,7 @@ def flag_grade_session(username, url, *, failed_version=None):
 def _has_fresh_login_cache(username, url, now):
     if not user_cookie_exists(username, url):
         return False
-    ttl = LOGIN_SHORT_TTL if current_temporary_session(username) or _is_vpn_url(url) else LOGIN_CACHE_TTL
+    ttl = LOGIN_SHORT_TTL if current_temporary_session(username) else LOGIN_CACHE_TTL
     disk_version = user_cookie_version(username, url)
     state = _read_session_state(username, url) if disk_version else {}
     if disk_version and state:
@@ -306,14 +306,12 @@ def _login_failure(key, message, retryable=False, probe_uncertain=False):
     return False, details
 
 
-def _clear_non_vpn_session_cookies(urp):
+def _clear_session_cookies(urp):
     session = getattr(urp, 'x', None)
     cookies = getattr(session, 'cookies', None)
     if cookies is None:
         return
     for cookie in list(cookies):
-        if str(cookie.name).upper().startswith(VPN_COOKIE_PREFIX):
-            continue
         try:
             cookies.clear(cookie.domain, cookie.path, cookie.name)
         except KeyError:
@@ -521,7 +519,7 @@ def check_login_status(username, password, cookies=None, url=None, *, failed_rou
     # 登录探测页可用不代表成绩接口可用。仅持久直连会话能换到其他受管线路。
     alternatives = [line for line in candidates if line != failed_route]
     switch = bool(failed_route == target_url and alternatives and not temporary
-                  and password and not _is_vpn_url(target_url))
+                  and password)
     key = _status_key(username, target_url)
     if not switch and _has_fresh_login_cache(username, target_url, time.time()):
         return True, _LoginDetails(url=target_url)
@@ -553,8 +551,8 @@ def check_login_status(username, password, cookies=None, url=None, *, failed_rou
             return True, _LoginDetails(urp.x.cookies.get_dict(), url=target_url)
 
         uncertain = False if skip_probe else (getattr(urp, 'login_check_uncertain', False) is True)
-        if uncertain and (temporary or _is_vpn_url(target_url)):
-            probe_uncertain = bool(temporary and getattr(urp, 'probe_uncertain', False))
+        if uncertain and temporary:
+            probe_uncertain = bool(getattr(urp, 'probe_uncertain', False))
             return _login_failure(
                 key,
                 '教务连接暂不可用，请稍后重试。',
@@ -574,7 +572,7 @@ def check_login_status(username, password, cookies=None, url=None, *, failed_rou
                 delete_user_cookies(username, target_url)
         try:
             if login_url == target_url:
-                _clear_non_vpn_session_cookies(urp)
+                _clear_session_cookies(urp)
             else:
                 urp = URP_login(login_url, username, password, stored_password=True)
             success, message, new_cookies = urp.login()
@@ -1485,7 +1483,7 @@ def get_latest_makeup_grade_summary(username, max_periods=6):
                 group_errors.append({'session': name, 'message': '该场次查询失败，请稍后重试'})
                 if succeeded_sessions == 0 and len(group_errors) >= 2:
                     raise first_recoverable_error
-            except (VPNUnavailableError, requests.RequestException) as error:
+            except requests.RequestException as error:
                 if getattr(getattr(error, 'response', None), 'status_code', None) in (401, 403):
                     raise
                 if first_recoverable_error is None:

@@ -7,7 +7,7 @@ from services import urp_route_probe as probe
 
 class RouteProbeTests(unittest.TestCase):
     url = 'http://school.example:9001/'
-    settings = {'mode': 'direct', 'direct_urls': [{'url': url, 'enabled': True}], 'vpn_url': ''}
+    settings = {'transport': 'zerotier', 'direct_urls': [{'url': url, 'enabled': True}]}
 
     def test_unconfigured_target_never_uses_credentials(self):
         with patch.object(probe, 'get_urp_routing', return_value=self.settings), \
@@ -36,9 +36,8 @@ class RouteProbeTests(unittest.TestCase):
             sign_in.assert_not_called()
 
     def test_sign_in_uses_fresh_session_and_never_persists_cookies(self):
-        with patch.object(probe, '_DirectLineLogin') as login:
+        with patch.object(probe, 'URP_login') as login:
             instance = login.return_value
-            instance._requires_vpn_auth.return_value = False
             instance.login.return_value = (True, 'ok', {'JSESSIONID': 'fake'})
             self.assertTrue(probe._sign_in(self.url, 'test', 'fake'))
             login.assert_called_once_with(self.url, 'test', 'fake', persist_cookies=False)

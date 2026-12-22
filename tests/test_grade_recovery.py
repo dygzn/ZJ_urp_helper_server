@@ -20,11 +20,10 @@ from routes.data_routes import data_bp
 from routes.wechat_routes import wechat_bp
 from services import grade_cache, grade_recovery, urp_routing_store, urp_service
 from urp import session_store
-from urp.login import LOGIN_CREDENTIALS_ERROR, URPSessionExpiredError, VPN_BASE_URL
+from urp.login import LOGIN_CREDENTIALS_ERROR, URPSessionExpiredError
 from urp.query import GradeEvaluationRequiredError, GradePageError, URP_query
 
 DIRECT = [f'http://192.168.16.207:{port}/' for port in range(9001, 9005)]
-VPN = f'{VPN_BASE_URL}/7b68f983/'
 SEMESTER = '2026-2027学年第一学期'
 SUMMARY_HTML = (
     f'<a name="{SEMESTER}"></a>'
@@ -66,9 +65,8 @@ class GradeRecoveryTests(unittest.TestCase):
         self.config = {
             'grades_require_member': False,
             'urp_routing': {
-                'mode': 'direct',
+                'transport': 'auto',
                 'direct_urls': [{'url': url, 'enabled': True} for url in DIRECT],
-                'vpn_url': VPN,
             },
         }
         self.enterContext(patch('services.config_service.get_config', return_value=self.config))
@@ -502,21 +500,9 @@ os.close(fd)
         self.assertEqual(partial['latest_published']['results'][0]['course'], '大学英语')
         self.assertEqual(len(partial['errors']), 1)
 
-    def test_vpn_route_logging_redacts_secret_path(self):
-        self.config['urp_routing']['mode'] = 'vpn'
-        self._seed_valid_login(VPN, 'vpn-user-cookie')
-        with patch('urp.query.load_shared_vpn_cookies', return_value={'VSG_SESSIONID': 'vsg-secret'}), \
-             patch('urp.query.start_vpn_keepalive'), \
-             patch('auth.check_login_status', return_value=(True, urp_service._LoginDetails(url=VPN))), \
-             patch('requests.sessions.Session.request', return_value=make_response('', url=VPN + 'gradeLnAllAction.do')), \
-             self.assertLogs(grade_recovery.__name__, level='WARNING') as logs:
-            res = self.client.get('/api/grades/gpa', headers=self.headers).get_json()
-        self.assertFalse(res['success'])
-        joined = '\n'.join(logs.output)
-        self.assertIn('route=vpn#', joined)
-        self.assertNotIn('7b68f983', joined)
-        self.assertNotIn('223.112.21.198', joined)
-        self.assertNotIn('vsg-secret', joined)
+    def test_logged_route_omits_host_and_path(self):
+        route = grade_recovery._desensitize_route('https://campus.test:9001/private/')
+        self.assertRegex(route, r'^direct:9001#[0-9a-f]{8}$')
 
     def test_wechat_grades_recover_on_abnormal_page_and_never_return_stale_snapshot(self):
         self._seed_valid_login(DIRECT[0], 'wx-old')
@@ -666,17 +652,15 @@ os.close(fd)
             urp_service.flag_grade_session(username, url, failed_version=caught.exception.cookie_version)
             self.assertTrue(urp_service._has_fresh_login_cache(username, url, time.time()))
 
-    def test_vpn_403_is_not_a_reconnect_or_snapshot_trigger(self):
+    def test_grade_403_is_not_replayed(self):
         self._seed_valid_login()
         query = URP_query(DIRECT[0], self.user['username'])
         self.addCleanup(query.x.close)
-        query._vpn_origin = ('https', 'test.invalid', 443)
         response = make_response('<script>var errmsg="禁止访问"</script>', status=403)
-        with patch('urp.query._request_with_origin_guard', return_value=response), \
-             patch('urp.query.recover_vpn_session') as reconnect:
+        with patch.object(query.x, 'request', return_value=response) as send:
             with self.assertRaises(requests.HTTPError):
                 query.score_gpa()
-            reconnect.assert_not_called()
+            send.assert_called_once()
 
     def test_session_failure_marks_the_cookie_version_used_by_the_request(self):
         self._seed_valid_login()

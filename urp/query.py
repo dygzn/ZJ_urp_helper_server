@@ -13,24 +13,18 @@ from bs4 import BeautifulSoup
 from urllib.parse import urlsplit
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 from urp.login import (
-    VPNUnavailableError,
     URPSessionExpiredError,
     _LOGIN_REDIRECT_RE,
     _SESSION_EXPIRED_TEXT_RE,
-    _apply_shared_vpn_cookies,
     _http_origin,
     _looks_like_urp_login_page,
     _request_timeout,
     _request_with_origin_guard,
     _response_text,
-    _vpn_origin_for_url,
-    is_vpn_failure_response,
-    load_shared_vpn_cookies,
-    recover_vpn_session,
-    start_vpn_keepalive,
 )
 from services.temporary_session_service import user_data_file, current_temporary_session
 from services.config_service import normalize_urp_url, save_json_file
+from services.urp_transport import configure_urp_transport
 from urp.session_store import load_user_cookies
 
 # 共享请求头（评教相关）
@@ -237,7 +231,7 @@ def _grade_read(method):
     def read(self, *args, **kwargs):
         try:
             return method(self, *args, **kwargs)
-        except (GradePageError, requests.RequestException, VPNUnavailableError) as error:
+        except (GradePageError, requests.RequestException) as error:
             if hasattr(self, '_cookie_version'):
                 error.cookie_version = self._cookie_version
             raise
@@ -247,9 +241,9 @@ def _grade_read(method):
 class URP_query:
     def __init__(self, url, account):
         self.url = normalize_urp_url(url)
-        self._vpn_origin = _vpn_origin_for_url(self.url)
         self.account = account
         self.x = requests.session()
+        configure_urp_transport(self.x, self.url)
         user_cookies, self._cookie_version = load_user_cookies(
             self.account,
             self.url,
@@ -257,50 +251,24 @@ class URP_query:
             with_version=True,
         )
         self.x.cookies.update(user_cookies)
-        if self._vpn_origin:
-            shared_vpn_cookies = load_shared_vpn_cookies(self._vpn_origin)
-            _apply_shared_vpn_cookies(self.x, shared_vpn_cookies, self._vpn_origin)
-            start_vpn_keepalive()
 
     def _request(self, method, url, **kwargs):
-        # 所有教务请求与 VPN 重试都限制等待；保留调用方的更短预算。
+        # 限制教务请求的等待时间，保留调用方的更短预算。
         if kwargs.get('timeout') is None:
             kwargs['timeout'] = 10
         kwargs['timeout'] = _request_timeout(kwargs['timeout'])
-        origin = getattr(self, '_vpn_origin', None) or _vpn_origin_for_url(self.url)
+        origin = _http_origin(self.url)
         started_at = time.time()
         try:
             response = _request_with_origin_guard(self.x.request, origin, url, method, **kwargs)
         except (requests.Timeout, requests.ConnectionError) as error:
             self._report_upstream_failure(getattr(error.request, 'url', None) or url, started_at)
             raise
-        grade_request = urlsplit(url).path.rsplit('/', 1)[-1] in (
-            'gradeLnAllAction.do', 'bxqcjcxAction.do', 'cjSearchAction.do',
-        )
-        if grade_request and response.status_code == 403:
-            response.raise_for_status()
         if response.status_code in (502, 503, 504):
             self._report_upstream_failure(response.url or url, started_at)
-        if not origin or not is_vpn_failure_response(response):
-            response.raise_for_status()
-            self._check_login_response(response)
-            return response
-
-        fresh = recover_vpn_session(self.x, self.url, force=True)
-        _apply_shared_vpn_cookies(self.x, fresh, origin)
-        kwargs['timeout'] = _request_timeout(kwargs['timeout'])
-        retry = _request_with_origin_guard(self.x.request, origin, url, method, **kwargs)
-        if grade_request and retry.status_code == 403:
-            retry.raise_for_status()
-        if is_vpn_failure_response(retry):
-            raise VPNUnavailableError(
-                'VPN \u901a\u9053\u6682\u4e0d\u53ef\u7528\uff0c'
-                '\u5df2\u81ea\u52a8\u91cd\u8fde\u4f46\u672a\u6210\u529f\uff0c'
-                '\u8bf7\u7a0d\u540e\u91cd\u8bd5'
-            )
-        retry.raise_for_status()
-        self._check_login_response(retry)
-        return retry
+        response.raise_for_status()
+        self._check_login_response(response)
+        return response
 
     def _report_upstream_failure(self, url, started_at):
         origin = _http_origin(self.url)
@@ -527,16 +495,11 @@ class URP_query:
     # ==================== 评教 ====================
 
     def check_evaluation(self):
-        listWj_url = f"{self.url}jxpgXsAction.do?oper=listWj&yzxh={self.account}"
-        headers = {
-            **_EVAL_HEADERS_BASE,
-            'Host': self.url,
-            'Content-Length': '235',
-            'Origin': self.url,
-            'Referer': listWj_url,
-        }
-        response = self._request('GET', listWj_url, params={'oper': 'listWj', 'yzxh': self.account},
-                              headers=headers, verify=False)
+        response = self._request(
+            'GET', f'{self.url}jxpgXsAction.do',
+            params={'oper': 'listWj', 'yzxh': self.account},
+            headers={'Referer': f'{self.url}menu/menu.jsp'}, verify=False,
+        )
         pg_lists = _response_text(response)
 
         closed_markers = (

@@ -82,8 +82,9 @@ class OfflineLoginTests(unittest.TestCase):
 
     def configure_pool(self, *, enabled=True):
         self.current_url.return_value = DIRECT_LINES[0] if enabled else ''
+        self.get.return_value.url = DIRECT_LINES[0]
         config = {'urp_routing': {
-            'mode': 'direct', 'vpn_url': '',
+            'transport': 'zerotier',
             'direct_urls': [{'url': url, 'enabled': enabled} for url in DIRECT_LINES],
         }}
         self.enterContext(patch('services.config_service.get_config', return_value=config))

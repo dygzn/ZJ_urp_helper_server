@@ -7,7 +7,7 @@ import logging
 import requests
 from flask import Blueprint, request, jsonify
 from auth import require_login, require_binding, require_member, require_grade_login, require_member_login
-from urp.login import URPSessionExpiredError, VPNUnavailableError
+from urp.login import URPSessionExpiredError
 from urp.query import GradeAccessDeniedError, GradeEvaluationRequiredError, GradePageError
 from database import get_db
 from services.config_service import get_config
@@ -127,7 +127,7 @@ def api_update_exams(user):
 
 
 def _grade_query_error(error):
-    if isinstance(error, (GradeAccessDeniedError, GradePageError, requests.RequestException, VPNUnavailableError)):
+    if isinstance(error, (GradeAccessDeniedError, GradePageError, requests.RequestException)):
         raise error
     if isinstance(error, GradeEvaluationRequiredError):
         return jsonify(success=False, code=error.code, message=str(error))
@@ -293,8 +293,6 @@ def _course_selection_error_response(action_label, exc, *, request_id='', is_sub
         request_id or '-',
         type(exc).__name__,
     )
-    if isinstance(exc, VPNUnavailableError):
-        return jsonify({'success': False, 'message': str(exc)})
     if isinstance(exc, requests.Timeout):
         if is_submit:
             message = '选课提交响应超时，请先切换到已选课程核对结果，避免重复提交。'

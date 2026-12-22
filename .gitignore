@@ -45,7 +45,8 @@ Thumbs.db
 !/tests/test_urp_routing.py
 !/tests/test_urp_routing_store.py
 !/tests/test_urp_route_probe.py
-!/tests/test_vpn_routing.py
+!/tests/test_urp_transport.py
+!/tests/test_urp_requests.py
 !/tests/browser_admin_urp_routing.cjs
 !/tests/browser_install.cjs
 !/tests/test_site_stats.py
@@ -85,6 +86,7 @@ Thumbs.db
 !/DESIGN.md
 README.md
 !/README.md
+!/deploy/urp-v5vpn/README.md
 !/static/css/README.md
 !/static/icons/README.md
 *[Rr][Ee][Vv][Ii][Ee][Ww]*.md

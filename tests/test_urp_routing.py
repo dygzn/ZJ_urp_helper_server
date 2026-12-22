@@ -20,23 +20,22 @@ from urp.session_store import load_user_cookies
 
 
 DIRECT = [f'http://192.168.16.207:{port}/' for port in range(9001, 9005)]
-VPN = 'https://223.112.21.198:6443/7b68f983/'
+GATEWAY = 'https://223.112.21.198:6443/7b68f983/'
 
 
 class RoutingConfigurationTests(unittest.TestCase):
-    def test_legacy_campus_routes_expand_and_keep_vpn_separate(self):
-        legacy = {'urp_urls': [DIRECT[0], VPN], 'current_url_index': 1}
+    def test_legacy_campus_routes_expand_and_exclude_gateway(self):
+        legacy = {'urp_urls': [DIRECT[0], GATEWAY], 'current_url_index': 1}
 
         settings = config_service.get_urp_routing(legacy)
 
         self.assertEqual([row['url'] for row in settings['direct_urls']], DIRECT)
-        self.assertEqual(settings['vpn_url'], VPN)
-        self.assertEqual(settings['mode'], 'vpn')
+        self.assertEqual(settings['transport'], 'zerotier')
 
-    def test_vpn_cannot_also_be_configured_as_a_direct_origin(self):
+    def test_gateway_cannot_also_be_configured_as_a_direct_origin(self):
         with self.assertRaises(ValueError):
             config_service.validate_urp_routing({
-                'mode': 'direct', 'vpn_url': VPN,
+                'transport': 'zerotier',
                 'direct_urls': [{'url': 'https://223.112.21.198:6443/', 'enabled': True}],
             })
 
@@ -47,7 +46,7 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {'URP_ROUTING_DB_PATH': str(self.root / 'routing.db')}))
         self.enterContext(patch('urp.session_store.USER_DATA_DIR', self.root / 'users'))
         self.config = {'urp_routing': {
-            'mode': 'direct', 'direct_urls': [{'url': url, 'enabled': True} for url in DIRECT], 'vpn_url': VPN,
+            'transport': 'zerotier', 'direct_urls': [{'url': url, 'enabled': True} for url in DIRECT],
         }}
         self.enterContext(patch('services.config_service.get_config', return_value=self.config))
         self.app = Flask(__name__)
@@ -126,12 +125,14 @@ class URPRoutingIntegrationTests(unittest.TestCase):
 
         self.assertEqual(response.json['url'], actual_url)
 
-    def test_vpn_mode_only_uses_the_vpn_entry(self):
-        self.config['urp_routing']['mode'] = 'vpn'
-        with self.app.test_request_context(), patch('urp.URP_login') as gateway:
-            gateway.return_value.login.return_value = (True, '登录成功', {'JSESSIONID': 'upstream'})
-            self.assertTrue(urp_service.urp_login('student', 'pw')[0])
-            self.assertEqual(gateway.call_args.args[0], VPN)
+    def test_retired_mode_cannot_be_saved(self):
+        self.app.register_blueprint(admin_bp)
+        with patch.dict(os.environ, {'ADMIN_KEY': 'test-only'}):
+            client = self.app.test_client()
+            r = client.post('/api/admin/urp-routing', headers={'X-Admin-Key': 'test-only'},
+                            json={'mode': 'vpn', 'direct_urls': [], 'vpn_url': GATEWAY})
+            self.assertEqual(r.status_code, 400)
+            self.assertEqual(client.get('/api/admin/vpn-credentials').status_code, 404)
 
     def test_automatic_login_selects_another_line_and_exposes_it_to_the_query(self):
         occupied = urp_routing_store.reserve_login(DIRECT, source='web')
@@ -201,7 +202,7 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         self.assertEqual(sum(row['success_15m'] for row in rows), 0)
         self.assertIsNone(urp_routing_store.get_affinity('student'))
 
-    def test_admin_saves_and_reads_distinct_direct_and_vpn_settings(self):
+    def test_admin_saves_and_reads_transport_and_lines(self):
         self.app.register_blueprint(admin_bp)
         client = self.app.test_client()
         self.assertEqual(client.get('/api/admin/urp-routing').status_code, 403)
@@ -215,7 +216,7 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         self.assertEqual(snapshot.json['settings'], settings)
         self.assertEqual(snapshot.json['routes'][0]['status'], 'disabled')
-        self.assertEqual(snapshot.json['routes'][-1]['status'], 'standby')
+        self.assertEqual(len(snapshot.json['routes']), len(DIRECT))
         self.assertEqual(json.loads((self.root / 'config.json').read_text())['urp_routing'], settings)
 
     def recovery_client(self, *, configured=False):
@@ -264,13 +265,10 @@ class URPRoutingIntegrationTests(unittest.TestCase):
     def test_recovery_rejects_ineligible_routes_and_credentials(self):
         client = self.recovery_client(configured=True)
         settings = self.config['urp_routing']
-        for data in ([], {}, {'url': VPN}, {'url': DIRECT[1]}, {'url': 'https://unknown.example/'},
+        for data in ([], {}, {'url': GATEWAY}, {'url': DIRECT[1]}, {'url': 'https://unknown.example/'},
                      {'url': DIRECT[0], 'account': {}}):
             self.assertFalse(client.post(self.endpoint, headers=self.headers, json=data).json['success'])
-        settings['mode'] = 'vpn'
         data = {'url': DIRECT[0]}
-        self.assertFalse(client.post(self.endpoint, headers=self.headers, json=data).json['success'])
-        settings['mode'] = 'direct'
         settings['direct_urls'][0]['enabled'] = False
         self.assertFalse(client.post(self.endpoint, headers=self.headers, json=data).json['success'])
         self.sign_in.assert_not_called()

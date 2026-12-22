@@ -20,7 +20,7 @@ _REQUEST_URL_KEY = '_urp_url_snapshot'
 _BACKGROUND_CONFIG = ContextVar('urp_background_config', default=None)
 _CAMPUS_HOST = '192.168.16.207'
 _CAMPUS_PORTS = (9001, 9002, 9003, 9004)
-_LEGACY_VPN_ORIGIN = ('223.112.21.198', 6443)
+_RESERVED_GATEWAY = ('223.112.21.198', 6443)
 
 
 def normalize_urp_url(url):
@@ -47,7 +47,7 @@ def is_valid_urp_url(url):
     return parsed.scheme in {'http', 'https'} and bool(hostname)
 
 
-def _routing_url(value, *, vpn=False):
+def _routing_url(value):
     if not is_valid_urp_url(value):
         raise ValueError('请输入完整的 HTTP 或 HTTPS 教务网址。')
     value = value.strip()
@@ -55,8 +55,6 @@ def _routing_url(value, *, vpn=False):
     if (parsed.username is not None or parsed.params or parsed.query or parsed.fragment
             or parsed.port == 0 or any(char.isspace() or char == '\\' for char in value)):
         raise ValueError('教务网址不能包含凭据、查询参数或片段。')
-    if vpn and parsed.scheme != 'https':
-        raise ValueError('教务 VPN 入口必须使用 HTTPS。')
     return normalize_urp_url(f'{parsed.scheme}://{parsed.netloc.lower()}{parsed.path}')
 
 
@@ -65,10 +63,17 @@ def _url_origin(url):
     return parsed.hostname, parsed.port or (443 if parsed.scheme == 'https' else 80)
 
 
+def campus_transport_port(url):
+    for port in _CAMPUS_PORTS:
+        if normalize_urp_url(url) == f'http://{_CAMPUS_HOST}:{port}/':
+            return port
+    return None
+
+
 def validate_urp_routing(value):
     """校验并规范化管理员提交的线路配置。"""
-    if not isinstance(value, dict) or value.get('mode') not in ('direct', 'vpn'):
-        raise ValueError('请选择直连或 VPN 模式。')
+    if not isinstance(value, dict):
+        raise ValueError('教务线路配置无效。')
     direct = value.get('direct_urls')
     if not isinstance(direct, list) or len(direct) > 16:
         raise ValueError('直连线路最多可配置 16 条。')
@@ -78,20 +83,19 @@ def validate_urp_routing(value):
             raise ValueError('直连线路配置无效。')
         url = _routing_url(row.get('url'))
         origin = _url_origin(url)
-        if origin in origins or origin == _LEGACY_VPN_ORIGIN:
-            raise ValueError('同一端口只能配置一次，VPN 请填在独立设置中。')
+        if origin in origins or origin == _RESERVED_GATEWAY:
+            raise ValueError('请使用不重复的教务地址，不能填写网关地址。')
         origins.add(origin)
         lines.append({'url': url, 'enabled': row['enabled']})
 
-    vpn_value = value.get('vpn_url', '')
-    if not isinstance(vpn_value, str):
-        raise ValueError('VPN 网址格式无效。')
-    vpn_url = _routing_url(vpn_value, vpn=True) if vpn_value.strip() else ''
-    if vpn_url and _url_origin(vpn_url) in origins:
-        raise ValueError('VPN 和直连线路必须使用不同入口。')
-    if value['mode'] == 'vpn' and not vpn_url:
-        raise ValueError('启用 VPN 模式前请填写 VPN 入口网址。')
-    return {'mode': value['mode'], 'direct_urls': lines, 'vpn_url': vpn_url}
+    transport = value.get('transport', 'zerotier')
+    if transport not in ('zerotier', 'auto', 'v5vpn'):
+        raise ValueError('请选择 ZeroTier、V5VPN 或自动切换。')
+    if transport == 'v5vpn':
+        enabled = [row['url'] for row in lines if row['enabled']]
+        if not enabled or not all(campus_transport_port(url) for url in enabled):
+            raise ValueError('V5VPN 仅支持 http://192.168.16.207:9001/ 至 9004/，请至少启用一个有效端口。')
+    return {'transport': transport, 'direct_urls': lines}
 
 
 def _legacy_urp_url(config):
@@ -110,18 +114,18 @@ def _is_campus_line(url):
 
 
 def get_urp_routing(config=None):
-    """兼容旧 URL 列表，按已知网关识别 VPN，不依赖数组位置。"""
+    """兼容旧 URL 列表，仅选取教务地址。"""
     config = get_config() if config is None else config
     if 'urp_routing' in config:
         try:
             return validate_urp_routing(config['urp_routing'])
         except ValueError:
-            return {'mode': 'direct', 'direct_urls': [], 'vpn_url': ''}
+            return {'transport': 'zerotier', 'direct_urls': []}
 
     current = _legacy_urp_url(config)
     urls = config.get('urp_urls')
     urls = urls if isinstance(urls, list) and urls else [current]
-    lines, origins, vpn_url = [], set(), ''
+    lines, origins = [], set()
     for value in urls:
         try:
             url = _routing_url(value)
@@ -130,9 +134,7 @@ def get_urp_routing(config=None):
         parsed = urlparse(url)
         if parsed.hostname.startswith('your-urp-url'):
             continue
-        if _url_origin(url) == _LEGACY_VPN_ORIGIN:
-            if not vpn_url or normalize_urp_url(value) == current:
-                vpn_url = 'https://' + url.split('://', 1)[1]
+        if _url_origin(url) == _RESERVED_GATEWAY:
             continue
         candidates = [url]
         if _is_campus_line(url):
@@ -143,13 +145,10 @@ def get_urp_routing(config=None):
                 origins.add(origin)
                 lines.append({'url': candidate, 'enabled': True})
 
-    vpn_selected = vpn_url and is_valid_urp_url(current) and _url_origin(current) == _LEGACY_VPN_ORIGIN
-    return {'mode': 'vpn' if vpn_selected else 'direct', 'direct_urls': lines, 'vpn_url': vpn_url}
+    return {'transport': 'zerotier', 'direct_urls': lines}
 
 
 def _active_urp_urls(settings):
-    if settings['mode'] == 'vpn':
-        return [settings['vpn_url']] if settings['vpn_url'] else []
     return [row['url'] for row in settings['direct_urls'] if row['enabled']]
 
 
@@ -159,14 +158,10 @@ def urp_login_candidates(preferred):
     settings = get_urp_routing(config)
     direct = settings['direct_urls']
     preferred = normalize_urp_url(preferred)
-    vpn = settings['vpn_url']
-    legacy_vpn = ('urp_routing' not in config and is_valid_urp_url(preferred)
-                  and _url_origin(preferred) == _LEGACY_VPN_ORIGIN)
-    if (vpn and preferred == vpn) or legacy_vpn:
-        # 明确指定的 VPN 会话优先留在原网关；普通请求的入口由当前模式决定。
-        return [settings['vpn_url'] or preferred], bool(settings['vpn_url'])
     managed = 'urp_routing' in config or any(_is_campus_line(row['url']) for row in direct)
-    configured = {row['url'] for row in direct} | {settings['vpn_url']}
+    configured = {row['url'] for row in direct}
+    if is_valid_urp_url(preferred) and _url_origin(preferred) == _RESERVED_GATEWAY:
+        return _active_urp_urls(settings), True
     if not preferred or (managed and preferred in configured | {_legacy_urp_url(config)}):
         return _active_urp_urls(settings), True
     return [preferred], preferred in configured
@@ -312,7 +307,7 @@ def set_request_urp_url(url):
 
 @contextmanager
 def use_config_snapshot(config):
-    """让登录线程沿用请求发起时的模式与网关配置。"""
+    """让登录线程沿用请求发起时的连接模式与地址。"""
     token = _BACKGROUND_CONFIG.set(config)
     try:
         yield
@@ -330,8 +325,8 @@ def get_current_urp_url():
     if 'urp_routing' in config:
         candidates = _active_urp_urls(get_urp_routing(config))
         current = candidates[0] if candidates else ''
-    elif is_valid_urp_url(current) and _url_origin(current) == _LEGACY_VPN_ORIGIN:
-        current = get_urp_routing(config)['vpn_url'] or current
+    elif is_valid_urp_url(current) and _url_origin(current) == _RESERVED_GATEWAY:
+        current = next(iter(_active_urp_urls(get_urp_routing(config))), '')
     set_request_urp_url(current)
     return current
 

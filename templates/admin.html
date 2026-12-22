@@ -274,21 +274,23 @@
                     <div class="config-container">
                         <section class="config-section" aria-labelledby="urp-routing-title">
                             <h3 id="urp-routing-title">教务登录线路</h3>
+                            <div role="status" class="config-desc">
+                                <strong id="urp-routing-effective"></strong>
+                                <div id="urp-routing-health"></div>
+                            </div>
                             <form id="urp-routing-form" class="admin-form">
                                 <fieldset class="urp-routing-fields" disabled>
                                     <div class="urp-routing-mode">
                                         <div class="database-field">
                                             <label for="urp-routing-mode">登录模式</label>
-                                            <select id="urp-routing-mode" name="mode" aria-describedby="urp-routing-mode-hint">
-                                                <option value="direct">直连</option>
-                                                <option value="vpn">VPN</option>
+                                            <select id="urp-routing-mode" name="transport" aria-describedby="urp-routing-mode-hint" required>
+                                                <option value="zerotier">ZeroTier 直连</option>
+                                                <option value="v5vpn">V5VPN 客户端</option>
+                                                <option value="auto">自动切换</option>
                                             </select>
                                         </div>
-                                        <div class="database-field">
-                                            <label for="urp-routing-vpn">VPN 地址</label>
-                                            <input type="url" id="urp-routing-vpn" name="vpn_url" spellcheck="false" autocomplete="off">
-                                        </div>
-                                        <p id="urp-routing-mode-hint" class="config-desc">直连模式在启用的直连线路间分配登录请求。VPN 模式使用单独配置的 VPN 地址。</p>
+                                        <p id="urp-routing-mode-hint" class="config-desc">模式和地址保存后对全站后续登录生效。三种模式共用已启用的直连地址。</p>
+                                        <p class="config-desc">自动模式先连 ZeroTier，连接失败时尝试 V5VPN。V5VPN 仅支持教务内网端口 9001 至 9004。</p>
                                     </div>
                                     <div id="urp-routing-direct-lines"></div>
                                     <p id="urp-routing-direct-empty" class="config-desc" hidden>尚未添加直连地址。</p>

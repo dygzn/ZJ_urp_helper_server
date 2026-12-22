@@ -114,14 +114,12 @@ def _status(health, now):
     return 'ready'
 
 
-def verification_enabled(mode=None, *, urls=()):
+def verification_enabled(*, urls=()):
     """Configured direct routes use health-based routing by default."""
-    if mode is not None:
-        return mode == 'direct'
     from services.config_service import get_urp_routing
     settings = get_urp_routing()
     direct = {line['url'] for line in settings['direct_urls']}
-    return settings['mode'] == 'direct' and bool(urls) and set(urls) <= direct
+    return bool(urls) and set(urls) <= direct
 
 
 def probe_credentials_configured():
@@ -427,17 +425,13 @@ def get_login_metrics(settings, *, now=None, require_verified=None):
     now = time.time() if now is None else now
     today = datetime.fromtimestamp(now, _SHANGHAI_TIME).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     routes = [(item['url'], 'direct', item['enabled']) for item in settings['direct_urls']]
-    if settings['vpn_url']:
-        routes.append((settings['vpn_url'], 'vpn', True))
 
-    require_verified = verification_enabled(settings['mode']) if require_verified is None else require_verified
+    require_verified = True if require_verified is None else require_verified
     rows = []
     with _transaction() as connection:
         for url, kind, enabled in routes:
             if not enabled:
                 status = 'disabled'
-            elif settings['mode'] != kind:
-                status = 'standby'
             elif require_verified:
                 status = _verified_status(connection, url, now=now)
             else:

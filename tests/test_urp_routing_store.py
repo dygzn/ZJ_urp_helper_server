@@ -14,7 +14,7 @@ from services import urp_routing_store as routing
 
 
 URLS = tuple(f'http://urp-{index}.example/' for index in range(4))
-VPN_URL = 'http://vpn.example/urp/'
+UNMANAGED = 'http://standalone.example/urp/'
 NOW = datetime(2026, 1, 5, 0, 5, tzinfo=timezone(timedelta(hours=8))).timestamp()
 
 
@@ -34,9 +34,8 @@ class RoutingStoreTests(unittest.TestCase):
         self.path = Path(directory) / 'routing.db'
         self.enterContext(patch.dict(os.environ, {'URP_ROUTING_DB_PATH': str(self.path)}))
         self.settings = {
-            'mode': 'direct',
+            'transport': 'zerotier',
             'direct_urls': [{'url': url, 'enabled': True} for url in URLS],
-            'vpn_url': VPN_URL,
         }
 
     def reserve(self, now=NOW, urls=URLS[:1]):
@@ -85,7 +84,7 @@ class RoutingStoreTests(unittest.TestCase):
             failed = self.reserve(now=NOW + 2)
             routing.settle_login(failed, 'unavailable', now=NOW + 3)
             self.assertIsNone(self.reserve(now=NOW + 50))
-            self.assertIsNotNone(self.reserve(now=NOW + 50, urls=[VPN_URL]))
+            self.assertIsNotNone(self.reserve(now=NOW + 50, urls=[UNMANAGED]))
 
     def test_due_probe_rotates_across_workers(self):
         first = routing.claim_due_probe(URLS[:2], now=NOW)
@@ -249,12 +248,7 @@ class RoutingStoreTests(unittest.TestCase):
             'timeouts_15m': 1, 'failures_15m': 1, 'rejections_15m': 1, 'p95_ms': 2000,
         })
         self.assertEqual(rows[URLS[1]]['status'], 'disabled')
-        self.assertEqual(rows[VPN_URL]['status'], 'standby')
-        self.settings['mode'] = 'vpn'
-        rows = self.metrics(NOW + 20)
-        self.assertEqual(rows[URLS[0]]['status'], 'standby')
-        self.assertEqual(rows[VPN_URL]['status'], 'ready')
-        self.assertIsNone(rows[VPN_URL]['p95_ms'])
+        self.assertEqual(set(rows), set(URLS))
 
     def test_reservation_prunes_old_attempts_and_records_only_source_categories(self):
         routing.reserve_login(URLS[:1], source='automatic', now=NOW - 2 * 86400 - 1)

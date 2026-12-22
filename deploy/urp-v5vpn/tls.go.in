@@ -1,0 +1,29 @@
+// Replaces upstream tls.go. Only the pinned school gateway is trusted.
+package protocol
+
+import (
+	"crypto/sha256"
+	"crypto/tls"
+	"errors"
+	"time"
+)
+
+// Assigned at startup, before any goroutine is launched.
+var Pin [sha256.Size]byte
+
+func GatewayTLSConfig() *tls.Config {
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true, // A private issuer and an IP endpoint require exact verification below.
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) > 0 {
+				leaf := cs.PeerCertificates[0]
+				now := time.Now()
+				if sha256.Sum256(leaf.Raw) == Pin && !now.Before(leaf.NotBefore) && !now.After(leaf.NotAfter) {
+					return nil
+				}
+			}
+			return errors.New("untrusted V5VPN gateway")
+		},
+	}
+}

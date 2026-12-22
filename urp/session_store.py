@@ -9,7 +9,8 @@ from services.config_service import urp_url_fingerprint
 
 
 USER_DATA_DIR = Path('user_data')
-VPN_COOKIE_PREFIX = 'VSG_'
+# 旧缓存可能夹带网关 Cookie，禁止随教务请求发出。
+_LEGACY_COOKIE_PREFIX = 'VSG_'
 
 
 def _filter_user_cookies(cookies):
@@ -18,7 +19,7 @@ def _filter_user_cookies(cookies):
     return {
         str(name): value
         for name, value in cookies.items()
-        if not str(name).upper().startswith(VPN_COOKIE_PREFIX)
+        if not str(name).upper().startswith(_LEGACY_COOKIE_PREFIX)
     }
 
 

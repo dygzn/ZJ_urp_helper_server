@@ -10,7 +10,7 @@ from services import urp_routing_store as routing
 from services.config_service import get_urp_routing, normalize_urp_url
 from urp.login import (
     URP_login, UpstreamUnavailableMessage, _LOGIN_FAILURE_MESSAGES,
-    _http_origin, _limit_login_deadline, _request_with_origin_guard,
+    _limit_login_deadline,
 )
 
 _logger = logging.getLogger(__name__)
@@ -24,18 +24,10 @@ class ProbeError(Exception):
     pass
 
 
-class _DirectLineLogin(URP_login):
-    def _request(self, send, url, **kwargs):
-        # Protect the synthetic credentials even on forms and 307/308 redirects.
-        return _request_with_origin_guard(send, _http_origin(self.url), url, **kwargs)
-
-
 def _sign_in(url, username, password):
     with _limit_login_deadline(time.monotonic() + 15):
-        helper = _DirectLineLogin(url, username, password, persist_cookies=False)
+        helper = URP_login(url, username, password, persist_cookies=False)
         try:
-            if helper._requires_vpn_auth():
-                return None
             helper.x.verify = True
             helper.x.trust_env = False
             success, message, _ = helper.login()
@@ -53,8 +45,7 @@ def _sign_in(url, username, password):
 def probe_direct(url):
     url = normalize_urp_url(url)
     settings = get_urp_routing()
-    if (url == settings['vpn_url']
-            or not any(item['url'] == url for item in settings['direct_urls'])):
+    if not any(item['url'] == url for item in settings['direct_urls']):
         raise ProbeError('只能测试后台已配置的直连线路。')
     if url.startswith('http://') and os.environ.get('URP_PROBE_ALLOW_HTTP') != '1':
         raise ProbeError('该线路使用明文 HTTP。未明确允许，不会提交测试账号。')
@@ -71,8 +62,7 @@ def probe_direct(url):
 def recover_direct(url, account=None):
     """复测已启用的隔离线路。临时账号的授权仅在本次请求内有效。"""
     settings = get_urp_routing()
-    if (settings['mode'] != 'direct' or url == settings['vpn_url']
-            or not any(line['enabled'] and line['url'] == url for line in settings['direct_urls'])):
+    if not any(line['enabled'] and line['url'] == url for line in settings['direct_urls']):
         raise ProbeError('只能恢复当前已启用的直连线路，请刷新线路用量。')
 
     if routing.can_probe_url(url):
@@ -122,10 +112,8 @@ def run_due_probe():
     if not username or not password:
         return None
     settings = get_urp_routing()
-    if settings['mode'] != 'direct':
-        return None
     urls = [item['url'] for item in settings['direct_urls']
-            if item['enabled'] and item['url'] != settings['vpn_url'] and routing.can_probe_url(item['url'])]
+            if item['enabled'] and routing.can_probe_url(item['url'])]
     claim = routing.claim_due_probe(urls)
     return _execute_probe(claim, username, password) if claim is not None else None
 
