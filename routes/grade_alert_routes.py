@@ -1,7 +1,7 @@
 """出成绩邮件提醒 API 路由与一键退订入口。
 
 前后端契约：
-- GET  /api/grade-alerts           -> {ok, state, masked_email, last_checked_at, include_scores, message}
+- GET  /api/grade-alerts           -> {ok, state, masked_email, can_disable, last_checked_at, include_scores, message}
 - POST /api/grade-alerts/send-code -> {email} -> {ok, message}
 - POST /api/grade-alerts/enable    -> {email, code, consent, include_scores} -> {ok, message}
 - POST /api/grade-alerts/disable   -> {} -> {ok, message}
@@ -103,6 +103,7 @@ def api_grade_alerts_status():
             'ok': False,
             'state': 'unavailable',
             'masked_email': '',
+            'can_disable': False,
             'last_checked_at': None,
             'include_scores': False,
             'message': '读取提醒状态失败，请稍后重试。',

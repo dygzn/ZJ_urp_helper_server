@@ -450,7 +450,14 @@
                     <div class="grades-dashboard-main">
                         <header class="grades-dashboard-header">
                             <h2 id="grades-page-title">成绩查询</h2>
-                            <button type="button" class="btn-secondary grade-exam-quick" data-grade-query="exam" onclick="gradesShowExamPicker()">按考试场次查询</button>
+                            <div class="grades-dashboard-actions">
+                                <button id="grade-alerts-trigger" type="button" class="btn-secondary grade-alerts-trigger" data-grade-alerts-root data-state="loading" data-indicator="neutral" aria-haspopup="dialog" aria-expanded="false" aria-controls="grade-alerts-modal">
+                                    <span id="grade-alerts-trigger-dot" class="grade-alerts-trigger-dot" aria-hidden="true" hidden></span>
+                                    <span id="grade-alerts-trigger-label" class="grade-alerts-trigger-label">出分提醒</span>
+                                    <span id="grade-alerts-trigger-status" class="grade-alerts-trigger-status" hidden></span>
+                                </button>
+                                <button type="button" class="btn-secondary grade-exam-quick" data-grade-query="exam" onclick="gradesShowExamPicker()">按考试场次查询</button>
+                            </div>
                         </header>
                         {% if not (grades_require_member | default(true)) %}
                         <p id="grades-holiday-notice" class="grades-holiday-notice" role="note" hidden>当前查成绩仍可免费使用。放假查分高峰期为保障会员体验，查成绩将临时仅限会员开放，开学后恢复免费。</p>
@@ -470,81 +477,6 @@
                                 </div>
                             </details>
                         </div>
-                        <section id="grade-alerts-entry" class="grade-alerts-entry" data-grade-alerts-root data-state="loading" aria-labelledby="grade-alerts-heading">
-                            <div class="grade-alerts-summary">
-                                <div class="grade-alerts-main">
-                                    <div class="grade-alerts-title-row">
-                                        <h3 id="grade-alerts-heading" class="grade-alerts-heading">出分邮箱提醒</h3>
-                                        <span id="grade-alerts-badge" class="grade-alerts-badge" data-tone="neutral">读取中</span>
-                                    </div>
-                                    <p id="grade-alerts-desc" class="grade-alerts-desc">正在获取出分提醒状态…</p>
-                                    <div id="grade-alerts-meta" class="grade-alerts-meta" hidden></div>
-                                </div>
-                                <div id="grade-alerts-summary-actions" class="grade-alerts-summary-actions">
-                                    <button id="grade-alerts-toggle" type="button" class="btn-secondary grade-alerts-action" aria-expanded="false" aria-controls="grade-alerts-panel" disabled>读取中</button>
-                                </div>
-                            </div>
-                            <p id="grade-alerts-feedback" class="grade-alerts-feedback" role="status" aria-live="polite" hidden></p>
-                            <div id="grade-alerts-panel" class="grade-alerts-panel" hidden>
-                                <div class="grade-alerts-panel-head">
-                                    <h4 id="grade-alerts-panel-title" class="grade-alerts-panel-title">开启出分邮箱提醒</h4>
-                                    <p id="grade-alerts-panel-note" class="grade-alerts-panel-note" hidden></p>
-                                </div>
-                                <form id="grade-alerts-form" class="grade-alerts-form" novalidate>
-                                    <div class="grade-alerts-field">
-                                        <label for="grade-alerts-email">接收邮箱</label>
-                                        <div class="grade-alerts-email-row">
-                                            <input id="grade-alerts-email" name="email" type="email" inputmode="email" autocomplete="email" placeholder="例如 name@example.com" required>
-                                            <button id="grade-alerts-send-code" type="button" class="btn-secondary grade-alerts-code-btn">发送验证码</button>
-                                        </div>
-                                        <p id="grade-alerts-email-error" class="grade-alerts-field-error" role="alert" hidden></p>
-                                    </div>
-                                    <div class="grade-alerts-field">
-                                        <label for="grade-alerts-code">邮箱验证码</label>
-                                        <input id="grade-alerts-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="16" placeholder="输入邮件中收到的验证码" required>
-                                        <p id="grade-alerts-code-error" class="grade-alerts-field-error" role="alert" hidden></p>
-                                    </div>
-                                    <div class="grade-alerts-options">
-                                        <label class="grade-alerts-check" for="grade-alerts-include-scores">
-                                            <input id="grade-alerts-include-scores" name="include_scores" type="checkbox">
-                                            <span class="grade-alerts-check-copy">
-                                                <strong>在邮件中附带具体分数（可选）</strong>
-                                                <span>默认仅提示有新成绩发布，不含具体分数；勾选后邮件正文将包含课程成绩。</span>
-                                            </span>
-                                        </label>
-                                        <label class="grade-alerts-check grade-alerts-consent" for="grade-alerts-consent">
-                                            <input id="grade-alerts-consent" name="consent" type="checkbox">
-                                            <span class="grade-alerts-check-copy">
-                                                <strong>我已阅读并同意开启出分邮件提醒</strong>
-                                                <span>授权系统定期自动查询教务成绩，并在检测到新成绩时发送通知邮件，您可随时在此关闭。</span>
-                                            </span>
-                                        </label>
-                                        <p id="grade-alerts-consent-error" class="grade-alerts-field-error" role="alert" hidden></p>
-                                    </div>
-                                    <p id="grade-alerts-form-error" class="grade-alerts-form-error" role="alert" hidden></p>
-                                    <div class="grade-alerts-form-actions">
-                                        <button id="grade-alerts-submit" type="submit" class="btn-primary">验证并开启提醒</button>
-                                        <button id="grade-alerts-cancel" type="button" class="btn-secondary">取消</button>
-                                    </div>
-                                </form>
-                                <div id="grade-alerts-disable-zone" class="grade-alerts-disable-zone" hidden>
-                                    <div id="grade-alerts-disable-row" class="grade-alerts-disable-row">
-                                        <div class="grade-alerts-disable-copy">
-                                            <strong>关闭出分提醒</strong>
-                                            <p>关闭后将停止自动查分和邮件通知，可随时重新验证邮箱开启。</p>
-                                        </div>
-                                        <button id="grade-alerts-disable-trigger" type="button" class="btn-secondary grade-alerts-danger-outline">关闭提醒</button>
-                                    </div>
-                                    <div id="grade-alerts-disable-confirm-box" class="grade-alerts-disable-confirm" hidden>
-                                        <p>确认关闭出分邮箱提醒？关闭后将停止自动检查和邮件通知，重新开启需要再次验证邮箱。</p>
-                                        <div class="grade-alerts-disable-confirm-actions">
-                                            <button id="grade-alerts-disable-confirm" type="button" class="btn-primary btn-danger">确认关闭提醒</button>
-                                            <button id="grade-alerts-disable-cancel" type="button" class="btn-secondary">暂不关闭</button>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </section>
                         <section id="grades-overview" aria-labelledby="grades-kpi-semester" hidden>
                             <h3 id="grades-kpi-semester">最新成绩学期</h3>
                             <div class="grades-kpi-strip">
@@ -1027,6 +959,86 @@
     <div id="semester-picker-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="semester-picker-title"><div class="modal-content"><button class="modal-close" type="button" onclick="closeSemesterPicker()" aria-label="关闭">关闭</button><h2 id="semester-picker-title">选择学期查看及格成绩</h2><div id="semester-picker-list" class="semester-picker-list"></div></div></div>
 
     <div id="exam-picker-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="exam-picker-title"><div class="modal-content"><button class="modal-close" type="button" onclick="closeExamPicker()" aria-label="关闭">关闭</button><h2 id="exam-picker-title">选择学期</h2><div id="exam-picker-body" class="exam-picker-body"></div></div></div>
+
+    <div id="grade-alerts-modal" class="modal grade-alerts-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="grade-alerts-heading" data-state="loading">
+        <div class="modal-content grade-alerts-modal-card">
+            <div class="grade-alerts-sheet-handle" aria-hidden="true"></div>
+            <div class="grade-alerts-modal-header">
+                <div class="grade-alerts-title-row">
+                    <h2 id="grade-alerts-heading" class="grade-alerts-heading">出分邮箱提醒</h2>
+                    <span id="grade-alerts-badge" class="grade-alerts-badge" data-tone="neutral">读取中</span>
+                </div>
+                <button id="grade-alerts-close" type="button" class="btn-secondary grade-alerts-close-btn" aria-label="关闭">关闭</button>
+            </div>
+            <div class="grade-alerts-modal-body">
+                <p id="grade-alerts-feedback" class="grade-alerts-feedback" role="status" aria-live="polite" hidden></p>
+                <div class="grade-alerts-status-block">
+                    <p id="grade-alerts-desc" class="grade-alerts-desc">正在获取出分提醒状态…</p>
+                    <dl id="grade-alerts-meta" class="grade-alerts-meta" hidden></dl>
+                    <div id="grade-alerts-summary-actions" class="grade-alerts-summary-actions" hidden></div>
+                </div>
+                <div id="grade-alerts-form-section" class="grade-alerts-form-section" hidden>
+                    <div id="grade-alerts-panel-head" class="grade-alerts-panel-head" hidden>
+                        <h3 id="grade-alerts-panel-title" class="grade-alerts-panel-title"></h3>
+                        <p id="grade-alerts-panel-note" class="grade-alerts-panel-note" hidden></p>
+                    </div>
+                    <form id="grade-alerts-form" class="grade-alerts-form" novalidate>
+                        <div class="grade-alerts-field">
+                            <label for="grade-alerts-email">接收邮箱</label>
+                            <div class="grade-alerts-email-row">
+                                <input id="grade-alerts-email" name="email" type="email" inputmode="email" autocomplete="email" placeholder="例如 name@example.com" required>
+                                <button id="grade-alerts-send-code" type="button" class="btn-secondary grade-alerts-code-btn">发送验证码</button>
+                            </div>
+                            <p id="grade-alerts-email-error" class="grade-alerts-field-error" role="alert" hidden></p>
+                        </div>
+                        <div class="grade-alerts-field">
+                            <label for="grade-alerts-code">邮箱验证码</label>
+                            <input id="grade-alerts-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="16" placeholder="输入邮件中收到的验证码" required>
+                            <p id="grade-alerts-code-error" class="grade-alerts-field-error" role="alert" hidden></p>
+                        </div>
+                        <div class="grade-alerts-options">
+                            <label class="grade-alerts-check" for="grade-alerts-include-scores">
+                                <input id="grade-alerts-include-scores" name="include_scores" type="checkbox">
+                                <span class="grade-alerts-check-copy">
+                                    <strong>在邮件中附带具体分数（可选）</strong>
+                                    <span>默认仅提示有新成绩发布，不含具体分数；勾选后邮件正文将包含课程成绩。</span>
+                                </span>
+                            </label>
+                            <label class="grade-alerts-check grade-alerts-consent" for="grade-alerts-consent">
+                                <input id="grade-alerts-consent" name="consent" type="checkbox">
+                                <span class="grade-alerts-check-copy">
+                                    <strong>我已阅读并同意开启出分邮件提醒</strong>
+                                    <span>授权系统定期自动查询教务成绩，并在检测到新成绩时发送通知邮件，可随时在此关闭。</span>
+                                </span>
+                            </label>
+                            <p id="grade-alerts-consent-error" class="grade-alerts-field-error" role="alert" hidden></p>
+                        </div>
+                        <p id="grade-alerts-form-error" class="grade-alerts-form-error" role="alert" hidden></p>
+                        <div class="grade-alerts-form-actions">
+                            <button id="grade-alerts-submit" type="submit" class="btn-primary">验证并开启提醒</button>
+                            <button id="grade-alerts-cancel" type="button" class="btn-secondary">取消</button>
+                        </div>
+                    </form>
+                </div>
+                <div id="grade-alerts-disable-zone" class="grade-alerts-disable-zone" hidden>
+                    <div id="grade-alerts-disable-row" class="grade-alerts-disable-row">
+                        <div class="grade-alerts-disable-copy">
+                            <strong>关闭出分提醒</strong>
+                            <p>关闭后将停止自动查分和邮件通知，可随时重新验证邮箱开启。</p>
+                        </div>
+                        <button id="grade-alerts-disable-trigger" type="button" class="btn-secondary grade-alerts-danger-outline">关闭提醒</button>
+                    </div>
+                    <div id="grade-alerts-disable-confirm-box" class="grade-alerts-disable-confirm" hidden>
+                        <p>确认关闭出分邮箱提醒？关闭后将停止自动检查和邮件通知，重新开启需要再次验证邮箱。</p>
+                        <div class="grade-alerts-disable-confirm-actions">
+                            <button id="grade-alerts-disable-confirm" type="button" class="btn-primary btn-danger">确认关闭提醒</button>
+                            <button id="grade-alerts-disable-cancel" type="button" class="btn-secondary">暂不关闭</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
 
     <div id="exams-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="exams-modal-title">
         <div class="modal-content exams-dialog">

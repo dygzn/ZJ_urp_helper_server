@@ -1,6 +1,6 @@
 import { pageResources } from './lifecycle.js';
 import { state } from './store.js';
-import { focusUiElement } from './ui.js';
+import { closeUiModal, focusUiElement, openUiModal, registerModalCleanup } from './ui.js';
 import { openHomeShortcut } from './router.js';
 import { showLoginModal } from './auth.js';
 
@@ -17,7 +17,7 @@ const GRADE_ALERTS_VALID_STATES = new Set([
     'nonmember',
     'unavailable',
 ]);
-const GRADE_ALERTS_EDITABLE_STATES = new Set(['off', 'active', 'paused', 'expired']);
+const GRADE_ALERTS_EDITABLE_STATES = new Set(['off', 'active', 'paused', 'expired', 'relogin']);
 const GRADE_ALERTS_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const GRADE_ALERTS_DEFAULT_COOLDOWN_SECONDS = 60;
 
@@ -25,31 +25,36 @@ const GRADE_ALERTS_STATE_META = {
     loading: {
         badge: '读取中',
         tone: 'neutral',
+        triggerIndicator: 'neutral',
+        triggerStatus: '',
         defaultDesc: '正在获取出分提醒状态…',
     },
     off: {
         badge: '未开启',
         tone: 'neutral',
+        triggerIndicator: 'neutral',
+        triggerStatus: '',
         defaultDesc: '有新成绩发布时发送邮件通知，默认仅提示出分。',
-        toggleLabel: '开启提醒',
-        panelTitle: '开启出分邮箱提醒',
+        panelTitle: '',
         submitLabel: '验证并开启提醒',
         submittingLabel: '正在开启…',
     },
     active: {
         badge: '已开启',
         tone: 'success',
+        triggerIndicator: 'success',
+        triggerStatus: '已开启',
         defaultDesc: '新成绩发布后将自动邮件通知。',
-        toggleLabel: '管理设置',
-        panelTitle: '更换接收邮箱或调整通知内容',
+        panelTitle: '更换邮箱或调整通知内容',
         submitLabel: '验证并更新设置',
         submittingLabel: '正在更新…',
     },
     paused: {
         badge: '已暂停',
         tone: 'warning',
+        triggerIndicator: 'warning',
+        triggerStatus: '需处理',
         defaultDesc: '出分提醒已暂停，可重新验证邮箱恢复或关闭提醒。',
-        toggleLabel: '管理设置',
         panelTitle: '重新验证并恢复提醒',
         submitLabel: '验证并恢复提醒',
         submittingLabel: '正在恢复…',
@@ -57,8 +62,9 @@ const GRADE_ALERTS_STATE_META = {
     expired: {
         badge: '已到期',
         tone: 'warning',
+        triggerIndicator: 'warning',
+        triggerStatus: '需处理',
         defaultDesc: '出分提醒已到期，请续费会员或重新验证邮箱开启。',
-        toggleLabel: '重新开启',
         panelTitle: '重新验证并开启提醒',
         submitLabel: '验证并重新开启',
         submittingLabel: '正在开启…',
@@ -66,26 +72,39 @@ const GRADE_ALERTS_STATE_META = {
     relogin: {
         badge: '需重新登录',
         tone: 'danger',
-        defaultDesc: '教务登录状态已失效，重新登录后可继续使用出分提醒。',
+        triggerIndicator: 'warning',
+        triggerStatus: '需处理',
+        defaultDesc: '请先重新登录教务账号，再验证邮箱恢复提醒。',
+        panelTitle: '重新验证并恢复提醒',
+        submitLabel: '验证并恢复提醒',
+        submittingLabel: '正在恢复…',
     },
     unbound: {
         badge: '未绑定账号',
         tone: 'warning',
+        triggerIndicator: 'neutral',
+        triggerStatus: '',
         defaultDesc: '临时登录无法后台检查成绩，请先绑定教务账号。',
     },
     nonmember: {
         badge: '会员专享',
         tone: 'accent',
-        defaultDesc: '出分邮箱提醒仅对会员开放，开通后可自动检查并发送邮件通知。',
+        triggerIndicator: 'neutral',
+        triggerStatus: '',
+        defaultDesc: '出分邮箱提醒仅限有效会员使用，开通后可在新成绩发布时自动邮件通知。',
     },
     unavailable: {
         badge: '暂不可用',
         tone: 'danger',
+        triggerIndicator: 'muted',
+        triggerStatus: '',
         defaultDesc: '出分提醒服务暂时不可用，请稍后重试。',
     },
     load_error: {
         badge: '获取失败',
         tone: 'danger',
+        triggerIndicator: 'warning',
+        triggerStatus: '需处理',
         defaultDesc: '未能获取出分提醒状态，请稍后重试。',
     },
 };
@@ -94,12 +113,14 @@ const gradeAlertsStore = {
     status: 'idle',
     state: 'loading',
     masked_email: '',
+    canDisable: false,
     last_checked_at: null,
     include_scores: false,
     message: '',
     errorMessage: '',
     authError: false,
-    panelOpen: false,
+    modalOpen: false,
+    editFormOpen: false,
     disableConfirmOpen: false,
     busyAction: null,
     feedbackText: '',
@@ -109,9 +130,14 @@ const gradeAlertsStore = {
     sentCodeOnce: false,
 };
 
-function gradeAlertsGetRoot() {
+function gradeAlertsGetTrigger() {
     if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
     return document.querySelector('[data-grade-alerts-root]');
+}
+
+function gradeAlertsGetModal() {
+    if (!gradeAlertsGetTrigger()) return null;
+    return typeof document !== 'undefined' ? document.getElementById('grade-alerts-modal') : null;
 }
 
 function gradeAlertsGetEl(id) {
@@ -192,15 +218,6 @@ function gradeAlertsRequestHeaders(method) {
 
 function gradeAlertsHasMemberPage() {
     return Boolean(gradeAlertsGetEl('page-member'));
-}
-
-function gradeAlertsScrollEntryIntoView() {
-    const root = gradeAlertsGetRoot();
-    if (!root || typeof root.getBoundingClientRect !== 'function' || typeof root.scrollIntoView !== 'function') return;
-    const rect = root.getBoundingClientRect();
-    if (rect.top < 12) {
-        root.scrollIntoView({ block: 'start', behavior: 'auto' });
-    }
 }
 
 function gradeAlertsRemainingCooldownSeconds() {
@@ -312,12 +329,12 @@ function gradeAlertsSetFeedback(message = '', tone = 'info') {
 }
 
 function gradeAlertsBuildMetaItem(label, value) {
-    const item = document.createElement('span');
+    const item = document.createElement('div');
     item.className = 'grade-alerts-meta-item';
-    const labelEl = document.createElement('span');
+    const labelEl = document.createElement('dt');
     labelEl.className = 'grade-alerts-meta-label';
     labelEl.textContent = label;
-    const valueEl = document.createElement('span');
+    const valueEl = document.createElement('dd');
     valueEl.className = 'grade-alerts-meta-value';
     valueEl.textContent = value;
     item.append(labelEl, valueEl);
@@ -337,17 +354,57 @@ function gradeAlertsCreateActionButton({ id = '', label, className = 'btn-second
     return button;
 }
 
+function gradeAlertsCurrentState() {
+    if (gradeAlertsStore.status === 'error') return 'load_error';
+    if (gradeAlertsStore.status === 'loading') return 'loading';
+    return gradeAlertsStore.state;
+}
+
 function gradeAlertsCanDisable() {
-    return gradeAlertsStore.state === 'active'
-        || gradeAlertsStore.state === 'paused'
-        || (gradeAlertsStore.state === 'expired' && Boolean(gradeAlertsStore.masked_email));
+    const currentState = gradeAlertsCurrentState();
+    if (currentState === 'loading' || currentState === 'load_error') return false;
+    return gradeAlertsStore.canDisable;
+}
+
+function gradeAlertsIsFormVisible(currentState) {
+    if (!GRADE_ALERTS_EDITABLE_STATES.has(currentState)) return false;
+    if (currentState === 'active') return gradeAlertsStore.editFormOpen;
+    return true;
+}
+
+function gradeAlertsSyncCheckboxDefaults() {
+    const includeScoresInput = gradeAlertsGetEl('grade-alerts-include-scores');
+    if (includeScoresInput) {
+        includeScoresInput.checked = gradeAlertsStore.state === 'off'
+            ? false
+            : gradeAlertsStore.include_scores === true;
+    }
+    const consentInput = gradeAlertsGetEl('grade-alerts-consent');
+    if (consentInput) {
+        // Explicit consent must never be pre-selected.
+        consentInput.checked = false;
+    }
+}
+
+function gradeAlertsClearDraftInputs() {
+    const emailInput = gradeAlertsGetEl('grade-alerts-email');
+    const codeInput = gradeAlertsGetEl('grade-alerts-code');
+    const includeScoresInput = gradeAlertsGetEl('grade-alerts-include-scores');
+    const consentInput = gradeAlertsGetEl('grade-alerts-consent');
+    if (emailInput) emailInput.value = '';
+    if (codeInput) codeInput.value = '';
+    if (includeScoresInput) includeScoresInput.checked = false;
+    if (consentInput) consentInput.checked = false;
 }
 
 function gradeAlertsSyncFormControls() {
-    const stateKey = gradeAlertsStore.state;
-    const meta = GRADE_ALERTS_STATE_META[stateKey] || GRADE_ALERTS_STATE_META.off;
+    const currentState = gradeAlertsCurrentState();
+    const meta = GRADE_ALERTS_STATE_META[currentState] || GRADE_ALERTS_STATE_META.off;
+    const formSection = gradeAlertsGetEl('grade-alerts-form-section');
+    const panelHead = gradeAlertsGetEl('grade-alerts-panel-head');
     const titleEl = gradeAlertsGetEl('grade-alerts-panel-title');
     const noteEl = gradeAlertsGetEl('grade-alerts-panel-note');
+    const form = gradeAlertsGetEl('grade-alerts-form');
     const submitBtn = gradeAlertsGetEl('grade-alerts-submit');
     const cancelBtn = gradeAlertsGetEl('grade-alerts-cancel');
     const disableZone = gradeAlertsGetEl('grade-alerts-disable-zone');
@@ -357,19 +414,32 @@ function gradeAlertsSyncFormControls() {
     const disableConfirmBtn = gradeAlertsGetEl('grade-alerts-disable-confirm');
     const disableCancelBtn = gradeAlertsGetEl('grade-alerts-disable-cancel');
 
-    if (titleEl) titleEl.textContent = meta.panelTitle || '出分邮箱提醒设置';
-    if (noteEl) {
-        if (gradeAlertsStore.masked_email && stateKey === 'active') {
-            const contentLabel = gradeAlertsStore.include_scores ? '包含具体分数' : '仅提示出分';
-            noteEl.textContent = `当前接收邮箱 ${gradeAlertsStore.masked_email}，当前邮件内容为${contentLabel}。验证新邮箱并提交即可完成换绑或更新设置。`;
-            noteEl.hidden = false;
-        } else if (gradeAlertsStore.masked_email && (stateKey === 'paused' || stateKey === 'expired')) {
-            noteEl.textContent = `原接收邮箱 ${gradeAlertsStore.masked_email}，验证邮箱后可重新开启提醒。`;
-            noteEl.hidden = false;
-        } else {
-            noteEl.textContent = '';
-            noteEl.hidden = true;
+    const showForm = gradeAlertsIsFormVisible(currentState);
+    if (formSection) formSection.hidden = !showForm;
+    if (form) form.hidden = !showForm;
+
+    let noteText = '';
+    if (showForm) {
+        if (currentState === 'relogin') {
+            noteText = '重新登录时请勾选保存密码并长期登录。登录后需再次验证邮箱并授权，也可直接关闭提醒。';
+        } else if (gradeAlertsStore.masked_email && currentState === 'active') {
+            const contentLabel = gradeAlertsStore.include_scores ? '含具体分数' : '仅提示出分';
+            noteText = `当前接收邮箱 ${gradeAlertsStore.masked_email}，当前通知内容为${contentLabel}。验证邮箱并提交即可换绑或调整附带分数。`;
+        } else if (gradeAlertsStore.masked_email && (currentState === 'paused' || currentState === 'expired')) {
+            noteText = `原接收邮箱 ${gradeAlertsStore.masked_email}，验证邮箱后可重新开启提醒。`;
         }
+    }
+    const titleText = showForm ? (meta.panelTitle || '') : '';
+    if (titleEl) {
+        titleEl.textContent = titleText;
+        titleEl.hidden = !titleText;
+    }
+    if (noteEl) {
+        noteEl.textContent = noteText;
+        noteEl.hidden = !noteText;
+    }
+    if (panelHead) {
+        panelHead.hidden = !(titleText || noteText);
     }
 
     const isBusy = gradeAlertsStore.busyAction !== null;
@@ -379,7 +449,10 @@ function gradeAlertsSyncFormControls() {
             ? (meta.submittingLabel || '正在保存…')
             : (meta.submitLabel || '验证并开启提醒');
     }
-    if (cancelBtn) cancelBtn.disabled = isBusy;
+    if (cancelBtn) {
+        cancelBtn.disabled = isBusy;
+        cancelBtn.textContent = currentState === 'active' ? '收起表单' : '取消';
+    }
 
     const showDisable = gradeAlertsCanDisable();
     if (disableZone) disableZone.hidden = !showDisable;
@@ -396,16 +469,41 @@ function gradeAlertsSyncFormControls() {
 }
 
 export function renderGradeAlerts() {
-    const root = gradeAlertsGetRoot();
-    if (!root) return;
+    const trigger = gradeAlertsGetTrigger();
+    const modal = gradeAlertsGetModal();
+    if (!trigger && !modal) return;
 
-    const currentState = gradeAlertsStore.status === 'error'
-        ? 'load_error'
-        : gradeAlertsStore.status === 'loading'
-            ? 'loading'
-            : gradeAlertsStore.state;
+    const currentState = gradeAlertsCurrentState();
     const meta = GRADE_ALERTS_STATE_META[currentState] || GRADE_ALERTS_STATE_META.unavailable;
-    root.dataset.state = currentState;
+    const canDisable = gradeAlertsCanDisable();
+
+    // Update lightweight header trigger button
+    if (trigger) {
+        if (trigger.dataset) trigger.dataset.state = currentState;
+        trigger.setAttribute?.('aria-expanded', String(Boolean(gradeAlertsStore.modalOpen)));
+
+        let indicator = meta.triggerIndicator || 'neutral';
+        let statusText = meta.triggerStatus || '';
+        if (currentState === 'unavailable' && canDisable) {
+            indicator = 'warning';
+            statusText = '需处理';
+        }
+        if (trigger.dataset) trigger.dataset.indicator = indicator;
+
+        const dotEl = gradeAlertsGetEl('grade-alerts-trigger-dot');
+        const labelEl = gradeAlertsGetEl('grade-alerts-trigger-label');
+        const statusEl = gradeAlertsGetEl('grade-alerts-trigger-status');
+        if (dotEl) dotEl.hidden = !(indicator === 'success' || indicator === 'warning');
+        if (labelEl) labelEl.textContent = '出分提醒';
+        if (statusEl) {
+            statusEl.textContent = statusText;
+            statusEl.hidden = !statusText;
+        }
+    }
+
+    if (modal && modal.dataset) {
+        modal.dataset.state = currentState;
+    }
 
     const badge = gradeAlertsGetEl('grade-alerts-badge');
     if (badge) {
@@ -428,7 +526,8 @@ export function renderGradeAlerts() {
             if (gradeAlertsStore.masked_email) {
                 items.push(gradeAlertsBuildMetaItem('接收邮箱', gradeAlertsCleanText(gradeAlertsStore.masked_email)));
             }
-            if (currentState === 'active' || ((currentState === 'paused' || currentState === 'expired') && gradeAlertsStore.masked_email)) {
+            if (currentState === 'active'
+                || ((currentState === 'paused' || currentState === 'expired' || currentState === 'relogin') && gradeAlertsStore.masked_email)) {
                 items.push(gradeAlertsBuildMetaItem('通知内容', gradeAlertsStore.include_scores ? '含具体分数' : '仅提示出分'));
             }
             const formattedTime = gradeAlertsFormatCheckedAt(gradeAlertsStore.last_checked_at);
@@ -442,24 +541,17 @@ export function renderGradeAlerts() {
         metaContainer.hidden = items.length === 0;
     }
 
-    const actionsContainer = gradeAlertsGetEl('grade-alerts-summary-actions');
-    const isEditable = GRADE_ALERTS_EDITABLE_STATES.has(currentState);
-    if (!isEditable) {
-        gradeAlertsStore.panelOpen = false;
+    if (!GRADE_ALERTS_EDITABLE_STATES.has(currentState)) {
+        gradeAlertsStore.editFormOpen = false;
+    }
+    if (!canDisable) {
         gradeAlertsStore.disableConfirmOpen = false;
     }
 
+    const actionsContainer = gradeAlertsGetEl('grade-alerts-summary-actions');
     if (actionsContainer) {
         const buttons = [];
-        if (currentState === 'loading') {
-            buttons.push(gradeAlertsCreateActionButton({
-                id: 'grade-alerts-toggle',
-                label: '读取中',
-                disabled: true,
-                expanded: false,
-                controls: 'grade-alerts-panel',
-            }));
-        } else if (currentState === 'load_error') {
+        if (currentState === 'load_error') {
             if (gradeAlertsStore.authError) {
                 buttons.push(gradeAlertsCreateActionButton({
                     label: '重新登录',
@@ -487,6 +579,7 @@ export function renderGradeAlerts() {
                 }));
             }
             buttons.push(gradeAlertsCreateActionButton({
+                id: 'grade-alerts-retry',
                 label: '刷新状态',
                 action: 'retry',
             }));
@@ -497,6 +590,7 @@ export function renderGradeAlerts() {
                 action: 'login',
             }));
             buttons.push(gradeAlertsCreateActionButton({
+                id: 'grade-alerts-retry',
                 label: '刷新状态',
                 action: 'retry',
             }));
@@ -507,25 +601,34 @@ export function renderGradeAlerts() {
                 action: 'login',
             }));
             buttons.push(gradeAlertsCreateActionButton({
+                id: 'grade-alerts-retry',
                 label: '刷新状态',
                 action: 'retry',
             }));
-        } else if (isEditable) {
-            if (currentState === 'expired' && gradeAlertsHasMemberPage()) {
+        } else if (currentState === 'expired') {
+            if (gradeAlertsHasMemberPage()) {
                 buttons.push(gradeAlertsCreateActionButton({
                     label: '前往会员页',
+                    className: 'btn-primary grade-alerts-action',
                     action: 'member',
                 }));
             }
             buttons.push(gradeAlertsCreateActionButton({
-                id: 'grade-alerts-toggle',
-                label: gradeAlertsStore.panelOpen ? '收起设置' : (meta.toggleLabel || '管理设置'),
-                action: 'toggle',
-                expanded: gradeAlertsStore.panelOpen,
-                controls: 'grade-alerts-panel',
+                id: 'grade-alerts-retry',
+                label: '刷新状态',
+                action: 'retry',
+            }));
+        } else if (currentState === 'active') {
+            buttons.push(gradeAlertsCreateActionButton({
+                id: 'grade-alerts-edit-toggle',
+                label: gradeAlertsStore.editFormOpen ? '收起修改表单' : '更换邮箱或调整内容',
+                action: 'toggle-edit',
+                expanded: gradeAlertsStore.editFormOpen,
+                controls: 'grade-alerts-form-section',
             }));
         }
         actionsContainer.replaceChildren(...buttons);
+        actionsContainer.hidden = buttons.length === 0;
     }
 
     const feedbackNode = gradeAlertsGetEl('grade-alerts-feedback');
@@ -536,56 +639,73 @@ export function renderGradeAlerts() {
         feedbackNode.hidden = !gradeAlertsStore.feedbackText;
     }
 
-    const panel = gradeAlertsGetEl('grade-alerts-panel');
-    if (panel) {
-        panel.hidden = !(isEditable && gradeAlertsStore.panelOpen);
-    }
-
     gradeAlertsSyncFormControls();
 }
 
-function gradeAlertsOpenPanel() {
-    if (!GRADE_ALERTS_EDITABLE_STATES.has(gradeAlertsStore.state)) return;
-    gradeAlertsStore.panelOpen = true;
-    gradeAlertsStore.disableConfirmOpen = false;
-    gradeAlertsClearFormErrors();
-    gradeAlertsSetFeedback('');
-
-    const includeScoresInput = gradeAlertsGetEl('grade-alerts-include-scores');
-    if (includeScoresInput) {
-        includeScoresInput.checked = gradeAlertsStore.state === 'off'
-            ? false
-            : gradeAlertsStore.include_scores === true;
-    }
-    const consentInput = gradeAlertsGetEl('grade-alerts-consent');
-    if (consentInput) {
-        // Explicit consent must never be pre-selected.
-        consentInput.checked = false;
-    }
-    renderGradeAlerts();
-    focusUiElement(gradeAlertsGetEl('grade-alerts-email'));
-}
-
-function gradeAlertsClosePanel({ restoreFocus = true, clearDraft = false } = {}) {
-    gradeAlertsStore.panelOpen = false;
+function gradeAlertsCleanupModalState({ clearDraft = false } = {}) {
+    gradeAlertsStore.modalOpen = false;
+    gradeAlertsStore.editFormOpen = false;
     gradeAlertsStore.disableConfirmOpen = false;
     gradeAlertsClearFormErrors();
     if (clearDraft) {
-        const emailInput = gradeAlertsGetEl('grade-alerts-email');
-        const codeInput = gradeAlertsGetEl('grade-alerts-code');
-        const includeScoresInput = gradeAlertsGetEl('grade-alerts-include-scores');
-        const consentInput = gradeAlertsGetEl('grade-alerts-consent');
-        if (emailInput) emailInput.value = '';
-        if (codeInput) codeInput.value = '';
-        if (includeScoresInput) includeScoresInput.checked = false;
-        if (consentInput) consentInput.checked = false;
+        gradeAlertsClearDraftInputs();
     } else {
         const consentInput = gradeAlertsGetEl('grade-alerts-consent');
         if (consentInput) consentInput.checked = false;
     }
     renderGradeAlerts();
-    if (restoreFocus) {
-        focusUiElement(gradeAlertsGetEl('grade-alerts-toggle'));
+}
+
+export function openGradeAlertsModal() {
+    const modal = gradeAlertsGetModal();
+    if (!modal) return;
+
+    gradeAlertsStore.modalOpen = true;
+    gradeAlertsStore.editFormOpen = false;
+    gradeAlertsStore.disableConfirmOpen = false;
+    gradeAlertsClearFormErrors();
+    gradeAlertsSetFeedback('');
+    gradeAlertsSyncCheckboxDefaults();
+    renderGradeAlerts();
+
+    const currentState = gradeAlertsCurrentState();
+    const initialFocusSelector = gradeAlertsIsFormVisible(currentState)
+        ? '#grade-alerts-email'
+        : currentState === 'active'
+            ? '#grade-alerts-edit-toggle'
+            : currentState === 'unavailable' && gradeAlertsCanDisable()
+                ? '#grade-alerts-disable-trigger'
+                : '#grade-alerts-close';
+
+    openUiModal(modal, { initialFocusSelector });
+    if (currentState === 'loading' || currentState === 'load_error') {
+        void refreshGradeAlerts({ silent: currentState === 'loading', preserveForm: true });
+    }
+}
+
+export function closeGradeAlertsModal({ restoreFocus = true, clearDraft = false } = {}) {
+    const modal = gradeAlertsGetModal();
+    const wasOpen = gradeAlertsStore.modalOpen || Boolean(modal?.classList?.contains?.('active'));
+    if (modal && wasOpen) {
+        closeUiModal(modal, { restoreFocus });
+    }
+    gradeAlertsCleanupModalState({ clearDraft });
+    if (restoreFocus && !wasOpen) {
+        focusUiElement(gradeAlertsGetTrigger());
+    }
+}
+
+function gradeAlertsToggleEditForm() {
+    if (gradeAlertsCurrentState() !== 'active') return;
+    gradeAlertsStore.editFormOpen = !gradeAlertsStore.editFormOpen;
+    gradeAlertsStore.disableConfirmOpen = false;
+    gradeAlertsClearFormErrors();
+    gradeAlertsSyncCheckboxDefaults();
+    renderGradeAlerts();
+    if (gradeAlertsStore.editFormOpen) {
+        focusUiElement(gradeAlertsGetEl('grade-alerts-email'));
+    } else {
+        focusUiElement(gradeAlertsGetEl('grade-alerts-edit-toggle'));
     }
 }
 
@@ -612,8 +732,8 @@ async function gradeAlertsFetchJson(path, { method = 'GET', body = null, signal,
 }
 
 export async function refreshGradeAlerts({ silent = false, preserveForm = false, keepFeedback = false } = {}) {
-    const root = gradeAlertsGetRoot();
-    if (!root || state.isGuestMode || !state.currentUsername) return null;
+    const trigger = gradeAlertsGetTrigger();
+    if (!trigger || state.isGuestMode || !state.currentUsername) return null;
 
     const generation = state.academicCacheGeneration;
     const username = state.currentUsername;
@@ -651,14 +771,25 @@ export async function refreshGradeAlerts({ silent = false, preserveForm = false,
             gradeAlertsStore.status = 'ready';
             gradeAlertsStore.state = data.state;
             gradeAlertsStore.masked_email = String(data.masked_email || '').trim();
+            // Older servers expose a masked address without an explicit can_disable flag.
+            const defaultCanDisable = data.state === 'active'
+                || data.state === 'paused'
+                || data.state === 'relogin'
+                || ((data.state === 'unavailable' || data.state === 'expired') && Boolean(gradeAlertsStore.masked_email));
+            gradeAlertsStore.canDisable = typeof data.can_disable === 'boolean'
+                ? data.can_disable
+                : defaultCanDisable;
             gradeAlertsStore.last_checked_at = data.last_checked_at ?? null;
             gradeAlertsStore.include_scores = data.include_scores === true;
             gradeAlertsStore.message = String(data.message || '').trim();
             gradeAlertsStore.errorMessage = '';
             gradeAlertsStore.authError = false;
             if (!preserveForm || !GRADE_ALERTS_EDITABLE_STATES.has(data.state)) {
-                gradeAlertsStore.panelOpen = false;
+                gradeAlertsStore.editFormOpen = false;
                 gradeAlertsStore.disableConfirmOpen = false;
+            }
+            if (!preserveForm) {
+                gradeAlertsSyncCheckboxDefaults();
             }
             if (!keepFeedback) gradeAlertsSetFeedback('');
             renderGradeAlerts();
@@ -671,7 +802,7 @@ export async function refreshGradeAlerts({ silent = false, preserveForm = false,
                 ? '登录状态已失效，请重新登录。'
                 : '未能获取出分提醒状态，请稍后重试。');
         gradeAlertsStore.authError = response.status === 401;
-        gradeAlertsStore.panelOpen = false;
+        gradeAlertsStore.editFormOpen = false;
         gradeAlertsStore.disableConfirmOpen = false;
         renderGradeAlerts();
         return null;
@@ -680,7 +811,7 @@ export async function refreshGradeAlerts({ silent = false, preserveForm = false,
         gradeAlertsStore.status = 'error';
         gradeAlertsStore.errorMessage = gradeAlertsCleanText(error?.message) || '网络连接失败，请检查网络后重试。';
         gradeAlertsStore.authError = false;
-        gradeAlertsStore.panelOpen = false;
+        gradeAlertsStore.editFormOpen = false;
         gradeAlertsStore.disableConfirmOpen = false;
         renderGradeAlerts();
         return null;
@@ -823,12 +954,14 @@ export async function gradeAlertsSubmitEnable(event) {
         const ok = Boolean(response.ok && data && data.ok === true);
         if (ok) {
             const successMessage = data.message || '出分邮箱提醒设置已生效。';
+            gradeAlertsStore.editFormOpen = false;
+            gradeAlertsStore.disableConfirmOpen = false;
+            gradeAlertsClearDraftInputs();
+            gradeAlertsClearFormErrors();
             gradeAlertsSetFeedback(successMessage, 'success');
-            gradeAlertsClosePanel({ restoreFocus: false, clearDraft: true });
             await refreshGradeAlerts({ silent: true, preserveForm: false, keepFeedback: true });
-            if (isCurrent()) {
-                gradeAlertsScrollEntryIntoView();
-                focusUiElement(gradeAlertsGetEl('grade-alerts-toggle') || gradeAlertsGetEl('grade-alerts-heading'));
+            if (isCurrent() && gradeAlertsStore.modalOpen) {
+                focusUiElement(gradeAlertsGetEl('grade-alerts-edit-toggle') || gradeAlertsGetEl('grade-alerts-close'));
             }
             return;
         }
@@ -855,6 +988,7 @@ export async function gradeAlertsConfirmDisable() {
         && username === state.currentUsername;
 
     gradeAlertsStore.busyAction = 'disable';
+    gradeAlertsSetFeedback('');
     gradeAlertsSetFormError('');
     gradeAlertsSyncFormControls();
 
@@ -863,7 +997,7 @@ export async function gradeAlertsConfirmDisable() {
             method: 'POST',
             body: {},
             signal: request.signal,
-            timeout: 15000,
+            timeout: 30000,
         });
         if (!isCurrent()) return;
 
@@ -871,22 +1005,24 @@ export async function gradeAlertsConfirmDisable() {
         const ok = Boolean(response.ok && data && data.ok === true);
         if (ok) {
             const successMessage = data.message || '已关闭出分邮箱提醒。';
+            gradeAlertsStore.editFormOpen = false;
+            gradeAlertsStore.disableConfirmOpen = false;
+            gradeAlertsClearDraftInputs();
+            gradeAlertsClearFormErrors();
             gradeAlertsSetFeedback(successMessage, 'success');
-            gradeAlertsClosePanel({ restoreFocus: false, clearDraft: true });
             await refreshGradeAlerts({ silent: true, preserveForm: false, keepFeedback: true });
-            if (isCurrent()) {
-                gradeAlertsScrollEntryIntoView();
-                focusUiElement(gradeAlertsGetEl('grade-alerts-toggle') || gradeAlertsGetEl('grade-alerts-heading'));
+            if (isCurrent() && gradeAlertsStore.modalOpen) {
+                focusUiElement(gradeAlertsGetEl('grade-alerts-close'));
             }
             return;
         }
 
-        gradeAlertsSetFormError(data?.message || '关闭提醒失败，请稍后重试。');
+        gradeAlertsSetFeedback(data?.message || '关闭提醒失败，请稍后重试。', 'error');
         gradeAlertsSyncFormControls();
     } catch (error) {
         if (error?.name === 'AbortError' || !isCurrent()) return;
         gradeAlertsStore.busyAction = null;
-        gradeAlertsSetFormError(error?.message || '网络异常，关闭提醒失败，请稍后重试。');
+        gradeAlertsSetFeedback('未能确认关闭结果，请刷新状态后重试。', 'error');
         gradeAlertsSyncFormControls();
     }
 }
@@ -894,6 +1030,7 @@ export async function gradeAlertsConfirmDisable() {
 function gradeAlertsGoToMember() {
     resources.api.cancelRequest('grade-alerts');
     resources.api.cancelRequest('grade-alerts-action');
+    closeGradeAlertsModal({ restoreFocus: false });
     if (typeof openHomeShortcut === 'function') {
         openHomeShortcut('member');
         return;
@@ -904,6 +1041,7 @@ function gradeAlertsGoToMember() {
 function gradeAlertsGoToLogin() {
     resources.api.cancelRequest('grade-alerts');
     resources.api.cancelRequest('grade-alerts-action');
+    closeGradeAlertsModal({ restoreFocus: false });
     if (typeof showLoginModal === 'function') {
         showLoginModal();
         return;
@@ -915,15 +1053,23 @@ export function resetGradeAlertsForAccountSwitch() {
     resources.api.cancelRequest('grade-alerts');
     resources.api.cancelRequest('grade-alerts-action');
     gradeAlertsStopCooldownInterval();
+
+    const modal = gradeAlertsGetModal();
+    if (modal && (gradeAlertsStore.modalOpen || modal.classList?.contains?.('active'))) {
+        closeUiModal(modal, { restoreFocus: false });
+    }
+
     gradeAlertsStore.status = 'idle';
     gradeAlertsStore.state = 'loading';
     gradeAlertsStore.masked_email = '';
+    gradeAlertsStore.canDisable = false;
     gradeAlertsStore.last_checked_at = null;
     gradeAlertsStore.include_scores = false;
     gradeAlertsStore.message = '';
     gradeAlertsStore.errorMessage = '';
     gradeAlertsStore.authError = false;
-    gradeAlertsStore.panelOpen = false;
+    gradeAlertsStore.modalOpen = false;
+    gradeAlertsStore.editFormOpen = false;
     gradeAlertsStore.disableConfirmOpen = false;
     gradeAlertsStore.busyAction = null;
     gradeAlertsStore.feedbackText = '';
@@ -931,39 +1077,54 @@ export function resetGradeAlertsForAccountSwitch() {
     gradeAlertsStore.cooldownUntil = 0;
     gradeAlertsStore.sentCodeOnce = false;
 
-    const emailInput = gradeAlertsGetEl('grade-alerts-email');
-    const codeInput = gradeAlertsGetEl('grade-alerts-code');
-    const includeScoresInput = gradeAlertsGetEl('grade-alerts-include-scores');
-    const consentInput = gradeAlertsGetEl('grade-alerts-consent');
-    if (emailInput) emailInput.value = '';
-    if (codeInput) codeInput.value = '';
-    if (includeScoresInput) includeScoresInput.checked = false;
-    if (consentInput) consentInput.checked = false;
+    gradeAlertsClearDraftInputs();
     gradeAlertsClearFormErrors();
     renderGradeAlerts();
 }
 
 export function mountGradeAlerts() {
-    const root = gradeAlertsGetRoot();
-    if (!root) return;
+    const trigger = gradeAlertsGetTrigger();
+    const modal = gradeAlertsGetModal();
+    if (!trigger && !modal) return;
 
     resources.activate();
     gradeAlertsStore.busyAction = null;
-    gradeAlertsStore.panelOpen = false;
+    gradeAlertsStore.modalOpen = false;
+    gradeAlertsStore.editFormOpen = false;
     gradeAlertsStore.disableConfirmOpen = false;
     gradeAlertsClearFormErrors();
 
     const consentInput = gradeAlertsGetEl('grade-alerts-consent');
     if (consentInput) consentInput.checked = false;
 
+    registerModalCleanup('grade-alerts-modal', () => {
+        if (gradeAlertsStore.modalOpen) {
+            gradeAlertsCleanupModalState({ clearDraft: false });
+        }
+    });
+
+    resources.listen(trigger, 'click', () => {
+        if (gradeAlertsStore.modalOpen) closeGradeAlertsModal({ restoreFocus: false });
+        else openGradeAlertsModal();
+    });
+
+    resources.listen(gradeAlertsGetEl('grade-alerts-close'), 'click', () => {
+        closeGradeAlertsModal({ restoreFocus: true });
+    });
+
+    resources.listen(modal, 'click', event => {
+        if (event.target === modal && gradeAlertsStore.modalOpen) {
+            closeGradeAlertsModal({ restoreFocus: true });
+        }
+    });
+
     const actionsContainer = gradeAlertsGetEl('grade-alerts-summary-actions');
     resources.listen(actionsContainer, 'click', event => {
         const button = event.target?.closest?.('[data-grade-alerts-action]');
         if (!button || button.disabled) return;
         const action = button.dataset.gradeAlertsAction;
-        if (action === 'toggle') {
-            if (gradeAlertsStore.panelOpen) gradeAlertsClosePanel({ restoreFocus: false });
-            else gradeAlertsOpenPanel();
+        if (action === 'toggle-edit') {
+            gradeAlertsToggleEditForm();
         } else if (action === 'retry') {
             void refreshGradeAlerts();
         } else if (action === 'member') {
@@ -980,7 +1141,11 @@ export function mountGradeAlerts() {
         void gradeAlertsSubmitEnable(event);
     });
     resources.listen(gradeAlertsGetEl('grade-alerts-cancel'), 'click', () => {
-        gradeAlertsClosePanel({ restoreFocus: true });
+        if (gradeAlertsCurrentState() === 'active' && gradeAlertsStore.editFormOpen) {
+            gradeAlertsToggleEditForm();
+            return;
+        }
+        closeGradeAlertsModal({ restoreFocus: true });
     });
     resources.listen(gradeAlertsGetEl('grade-alerts-disable-trigger'), 'click', () => {
         gradeAlertsStore.disableConfirmOpen = true;
@@ -1011,9 +1176,8 @@ export function mountGradeAlerts() {
         gradeAlertsSetFormError('');
     });
 
-    const panel = gradeAlertsGetEl('grade-alerts-panel');
-    resources.listen(panel, 'keydown', event => {
-        if (event.key === 'Escape' && gradeAlertsStore.panelOpen) {
+    resources.listen(modal, 'keydown', event => {
+        if (event.key === 'Escape' && gradeAlertsStore.modalOpen) {
             event.preventDefault();
             event.stopPropagation();
             if (gradeAlertsStore.disableConfirmOpen) {
@@ -1022,27 +1186,16 @@ export function mountGradeAlerts() {
                 focusUiElement(gradeAlertsGetEl('grade-alerts-disable-trigger'));
                 return;
             }
-            gradeAlertsClosePanel({ restoreFocus: true });
+            closeGradeAlertsModal({ restoreFocus: true });
         }
     });
-
-    if (gradeAlertsRemainingCooldownSeconds() > 0) {
-        gradeAlertsStopCooldownInterval();
-        gradeAlertsStore.cooldownIntervalId = resources.setInterval(() => {
-            gradeAlertsSyncSendCodeButton();
-        }, 500);
-    }
 
     renderGradeAlerts();
     void refreshGradeAlerts();
 }
 
 export function unmountGradeAlerts() {
-    gradeAlertsStopCooldownInterval();
+    // Grades no longer observes identity changes once its page scope is disposed.
+    resetGradeAlertsForAccountSwitch();
     resources.dispose();
-    resources.api.cancelRequest('grade-alerts');
-    resources.api.cancelRequest('grade-alerts-action');
-    gradeAlertsStore.busyAction = null;
-    gradeAlertsStore.panelOpen = false;
-    gradeAlertsStore.disableConfirmOpen = false;
 }

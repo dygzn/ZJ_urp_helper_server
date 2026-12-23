@@ -171,9 +171,10 @@ class GradeAlertBackendTest(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.headers.get('Cache-Control'), 'private, no-store')
         data = res.get_json()
-        self.assertEqual(set(data.keys()), {'ok', 'state', 'masked_email', 'last_checked_at', 'include_scores', 'message'})
+        self.assertEqual(set(data.keys()), {'ok', 'state', 'masked_email', 'can_disable', 'last_checked_at', 'include_scores', 'message'})
         self.assertTrue(data['ok'])
         self.assertEqual(data['state'], 'unbound')
+        self.assertIs(data['can_disable'], False)
 
         # 2) 临时登录 -> unbound 且禁止发码/开启
         save_temporary_session('dev-temp', '2415108001', {'JSESSIONID': 'abc'}, url='http://192.168.16.207:9001/')
@@ -207,6 +208,7 @@ class GradeAlertBackendTest(unittest.TestCase):
         with patch.dict(os.environ, {'GRADE_ALERT_ENABLED': '0'}):
             res = self.client.get('/api/grade-alerts', headers={'X-Device-ID': 'dev-mem'})
             self.assertEqual(res.get_json()['state'], 'unavailable')
+            self.assertIs(res.get_json()['can_disable'], False)
             send_res = self.client.post(
                 '/api/grade-alerts/send-code',
                 headers=self._headers('dev-mem'),
@@ -1844,6 +1846,69 @@ class GradeAlertBackendTest(unittest.TestCase):
             smtp.return_value.send_message.assert_not_called()
         self.assertTrue(result['lease_lost'])
         self.assertEqual(self._row('deliveries')['handoff_stage'],'claimed')
+
+    def test_status_can_disable_across_all_states_and_outage_disable_transition(self):
+        # Unauthenticated / temporary / never-subscribed -> can_disable is False
+        self.assertIs(self.client.get('/api/grade-alerts').get_json()['can_disable'], False)
+        self._bind_member('dev-cd-none', '2415108901', days=30)
+        res = self.client.get('/api/grade-alerts', headers={'X-Device-ID': 'dev-cd-none'}).get_json()
+        self.assertEqual((res['state'], res['can_disable']), ('off', False))
+        with patch.dict(os.environ, {'GRADE_ALERT_ENABLED': '0'}):
+            res = self.client.get('/api/grade-alerts', headers={'X-Device-ID': 'dev-cd-none'}).get_json()
+            self.assertEqual((res['state'], res['can_disable']), ('unavailable', False))
+
+        # Active subscription -> can_disable is True across active / relogin / paused / expired / unavailable
+        user = self._activate('cduser')
+        for expected_state, mutate in (
+            ('active', lambda: None),
+            ('relogin', lambda: self._set_sub_state('cduser', 'relogin')),
+            ('paused', lambda: self._set_sub_state('cduser', 'paused')),
+        ):
+            mutate()
+            status = self.client.get('/api/grade-alerts', headers={'X-Device-ID': 'cduser'}).get_json()
+            self.assertEqual((status['state'], status['can_disable']), (expected_state, True))
+            with patch.dict(os.environ, {'GRADE_ALERT_ENABLED': '0'}):
+                outage = self.client.get('/api/grade-alerts', headers={'X-Device-ID': 'cduser'}).get_json()
+                self.assertEqual((outage['state'], outage['can_disable']), ('unavailable', True))
+                self.assertTrue(outage['masked_email'])
+
+        # Expired membership with existing subscription -> expired & can_disable=True
+        with database.get_db() as conn:
+            conn.execute('DELETE FROM memberships WHERE username = ?', ('cduser',))
+        expired = self.client.get('/api/grade-alerts', headers={'X-Device-ID': 'cduser'}).get_json()
+        self.assertEqual((expired['state'], expired['can_disable']), ('expired', True))
+        with patch.dict(os.environ, {'GRADE_ALERT_ENABLED': '0'}):
+            outage_exp = self.client.get('/api/grade-alerts', headers={'X-Device-ID': 'cduser'}).get_json()
+            self.assertEqual((outage_exp['state'], outage_exp['can_disable']), ('unavailable', True))
+
+        # Disable during outage -> masked_email remains, but can_disable flips to False immediately
+        with patch.dict(os.environ, {'GRADE_ALERT_ENABLED': '0'}):
+            dis = self.client.post('/api/grade-alerts/disable', headers=self._headers('cduser'), json={})
+            self.assertEqual(dis.status_code, 200)
+            outage_off = self.client.get('/api/grade-alerts', headers={'X-Device-ID': 'cduser'}).get_json()
+            self.assertEqual((outage_off['state'], outage_off['can_disable']), ('unavailable', False))
+            self.assertTrue(outage_off['masked_email'])
+
+        # After outage ends and membership restored -> off & can_disable=False
+        self._bind_member('cduser', 'cduser', days=30)
+        off_status = self.client.get('/api/grade-alerts', headers={'X-Device-ID': 'cduser'}).get_json()
+        self.assertEqual((off_status['state'], off_status['can_disable']), ('off', False))
+
+        # Temporary session even during outage -> unavailable & can_disable=False
+        save_temporary_session('dev-cd-temp', 'cduser', {'JSESSIONID': 't1'})
+        with patch.dict(os.environ, {'GRADE_ALERT_ENABLED': '0'}):
+            temp_outage = self.client.get('/api/grade-alerts', headers={'X-Device-ID': 'dev-cd-temp'}).get_json()
+            self.assertEqual((temp_outage['state'], temp_outage['can_disable']), ('unavailable', False))
+
+        # Unbound device on active subscription -> can_disable=False
+        self._activate('cduser2')
+        with patch.dict(os.environ, {'GRADE_ALERT_ENABLED': '0'}):
+            stale_device_status = grade_alert_service.get_alert_status({'username': 'cduser2', 'device_id': 'nonexistent-dev'})
+            self.assertEqual((stale_device_status['state'], stale_device_status['can_disable']), ('unavailable', False))
+
+    def _set_sub_state(self, username, state):
+        with database.get_db() as conn:
+            conn.execute('UPDATE grade_alert_subscriptions SET state = ? WHERE username = ?', (state, username))
 
 
 if __name__ == '__main__':

@@ -101,6 +101,7 @@ _RELOGIN_MAX_PER_WINDOW = 2
 VALID_API_STATES = frozenset({
     'off', 'active', 'paused', 'expired', 'relogin', 'unbound', 'nonmember', 'unavailable',
 })
+_DISABLEABLE_SUBSCRIPTION_STATES = frozenset({'active', 'paused', 'expired', 'relogin'})
 
 _CANONICAL_SEMESTER_RE = re.compile(r'^(?:19|20)\d{2}-(?:19|20)\d{2}-[1-4]$')
 _SCORE_PLACEHOLDERS = frozenset({
@@ -565,13 +566,14 @@ def handle_account_unbound(username, *, conn=None, now_ts=None):
         return _apply(owned)
 
 
-def _format_status_response(state, *, sub=None, message=None):
+def _format_status_response(state, *, sub=None, message=None, can_disable=False):
     assert state in VALID_API_STATES
     email = sub['email'] if sub else ''
     return {
         'ok': True,
         'state': state,
         'masked_email': mask_email(email) if email else '',
+        'can_disable': bool(can_disable),
         'last_checked_at': (sub['last_checked_at'] if sub else None) or None,
         'include_scores': bool(sub['include_scores']) if sub else False,
         'message': message if message is not None else _DEFAULT_STATE_MESSAGES[state],
@@ -583,13 +585,13 @@ def get_alert_status(user, *, smtp_config=None, now_ts=None):
     available = is_grade_alert_service_available(smtp_config)
     if not user or user.get('temporary'):
         if not available:
-            return _format_status_response('unavailable')
+            return _format_status_response('unavailable', can_disable=False)
         msg = (
             '临时登录不保存密码，无法使用后台出成绩提醒，请重新登录并勾选保存账号。'
             if user and user.get('temporary')
             else _DEFAULT_STATE_MESSAGES['unbound']
         )
-        return _format_status_response('unbound', message=msg)
+        return _format_status_response('unbound', message=msg, can_disable=False)
 
     username = user['username']
     ts = _now_epoch(now_ts)
@@ -600,8 +602,10 @@ def get_alert_status(user, *, smtp_config=None, now_ts=None):
             'SELECT * FROM grade_alert_subscriptions WHERE username = ?' + _for_update_clause(conn),
             (username,),
         ).fetchone()
+        origin_bound = _origin_device_still_bound(conn, user)
         if not available:
-            return _format_status_response('unavailable', sub=sub)
+            can_disable = bool(sub and sub['state'] in _DISABLEABLE_SUBSCRIPTION_STATES and origin_bound)
+            return _format_status_response('unavailable', sub=sub, can_disable=can_disable)
 
         bound, _ = has_persistent_binding(conn, username, locking=True)
         if not bound:
@@ -612,11 +616,11 @@ def get_alert_status(user, *, smtp_config=None, now_ts=None):
                     (_DEFAULT_STATE_MESSAGES['unbound'], iso, username),
                 )
                 _cancel_user_pending_work(conn, username, reason='account_unbound', now_iso=iso, now_ts=ts)
-            return _format_status_response('unbound', sub=sub)
+            return _format_status_response('unbound', sub=sub, can_disable=False)
 
         member_ok, member_reason, _ = check_grade_alert_membership(conn, username)
         if not member_ok:
-            if sub and sub['state'] in ('active', 'paused', 'expired', 'relogin'):
+            if sub and sub['state'] in _DISABLEABLE_SUBSCRIPTION_STATES:
                 if sub['state'] in ('active', 'paused'):
                     conn.execute(
                         "UPDATE grade_alert_subscriptions SET state = 'expired', "
@@ -625,7 +629,7 @@ def get_alert_status(user, *, smtp_config=None, now_ts=None):
                         (_DEFAULT_STATE_MESSAGES['expired'], iso, username),
                     )
                     _cancel_user_pending_work(conn, username, reason='membership_expired', now_iso=iso, now_ts=ts)
-                return _format_status_response('expired', sub=sub)
+                return _format_status_response('expired', sub=sub, can_disable=origin_bound)
             msg = (
                 '会员到期时间异常，请联系管理员核对。'
                 if member_reason == 'invalid_expiry'
@@ -633,19 +637,21 @@ def get_alert_status(user, *, smtp_config=None, now_ts=None):
                 if member_reason == 'level_insufficient'
                 else _DEFAULT_STATE_MESSAGES['nonmember']
             )
-            return _format_status_response('nonmember', sub=sub, message=msg)
+            return _format_status_response('nonmember', sub=sub, message=msg, can_disable=False)
 
         if not sub or sub['state'] in ('off', 'unbound'):
-            return _format_status_response('off', sub=sub)
+            return _format_status_response('off', sub=sub, can_disable=False)
         if sub['state'] == 'expired':
             return _format_status_response(
                 'paused',
                 sub=sub,
                 message='会员已恢复有效，请重新开启提醒以核对登录态并刷新基线。',
+                can_disable=origin_bound,
             )
         state = sub['state'] if sub['state'] in VALID_API_STATES else 'paused'
         msg = sub['status_message'] or _DEFAULT_STATE_MESSAGES[state]
-        return _format_status_response(state, sub=sub, message=msg)
+        can_disable = state in _DISABLEABLE_SUBSCRIPTION_STATES and origin_bound
+        return _format_status_response(state, sub=sub, message=msg, can_disable=can_disable)
 
 
 def _require_eligible_member_user(conn, user, *, check_origin_device=True):

@@ -48,10 +48,43 @@ function maskEmail(email) {
     return `${head}***@${parts[1]}`;
 }
 
-async function assertEntryLayoutAndA11y(page, viewportWidth, label) {
-    const metrics = await page.locator('#grade-alerts-entry').evaluate(el => {
-        const text = el.innerText || '';
-        const controls = Array.from(el.querySelectorAll('button, input[type="email"], input[type="text"], label.grade-alerts-check'))
+async function assertTriggerLayoutAndA11y(page, viewportWidth, label) {
+    const metrics = await page.evaluate(() => {
+        const trigger = document.getElementById('grade-alerts-trigger');
+        const overview = document.getElementById('grades-overview');
+        const result = document.getElementById('grades-result');
+        const triggerRect = trigger.getBoundingClientRect();
+        const overviewRect = overview.getBoundingClientRect();
+        const resultRect = result.getBoundingClientRect();
+        return {
+            overflow: document.documentElement.scrollWidth > innerWidth + 1,
+            hasMiddot: /\u00b7/.test(trigger.innerText || ''),
+            hasLegacyBox: Boolean(document.getElementById('grade-alerts-entry')),
+            triggerHeight: Math.round(triggerRect.height * 10) / 10,
+            triggerRight: Math.round(triggerRect.right * 10) / 10,
+            overviewTop: Math.round(overviewRect.top),
+            resultTop: Math.round(resultRect.top),
+            viewportHeight: innerHeight,
+        };
+    });
+
+    assert.equal(metrics.hasLegacyBox, false, `${label}: legacy big box removed`);
+    assert.equal(metrics.overflow, false, `${label}: no horizontal overflow`);
+    assert.equal(metrics.hasMiddot, false, `${label}: zero middots in trigger`);
+    assert.ok(metrics.triggerHeight >= 44, `${label}: trigger height >= 44px (${metrics.triggerHeight})`);
+    assert.ok(metrics.triggerRight <= viewportWidth + 1, `${label}: trigger fits viewport (${metrics.triggerRight} <= ${viewportWidth})`);
+    assert.ok(metrics.overviewTop < metrics.viewportHeight * 0.55, `${label}: GPA overview sits cleanly in first screen (${metrics.overviewTop}px)`);
+    assert.ok(metrics.resultTop < metrics.viewportHeight * 0.85, `${label}: grades table starts in first screen (${metrics.resultTop}px)`);
+}
+
+async function assertModalLayoutAndA11y(page, viewportWidth, label) {
+    const metrics = await page.locator('#grade-alerts-modal').evaluate(modal => {
+        const card = modal.querySelector('.grade-alerts-modal-card');
+        const text = card.innerText || '';
+        const modalZ = Number(getComputedStyle(modal).zIndex) || 0;
+        const nav = document.getElementById('mobile-bottom-nav');
+        const navZ = nav ? (Number(getComputedStyle(nav).zIndex) || 0) : 0;
+        const controls = Array.from(card.querySelectorAll('button, input[type="email"], input[type="text"], label.grade-alerts-check'))
             .filter(node => {
                 const style = getComputedStyle(node);
                 const rect = node.getBoundingClientRect();
@@ -67,14 +100,21 @@ async function assertEntryLayoutAndA11y(page, viewportWidth, label) {
                 };
             });
         return {
+            role: modal.getAttribute('role'),
+            ariaModal: modal.getAttribute('aria-modal'),
             overflow: document.documentElement.scrollWidth > innerWidth + 1,
             hasMiddot: /\u00b7/.test(text),
+            modalZ,
+            navZ,
             controls,
         };
     });
 
+    assert.equal(metrics.role, 'dialog', `${label}: role="dialog"`);
+    assert.equal(metrics.ariaModal, 'true', `${label}: aria-modal="true"`);
     assert.equal(metrics.overflow, false, `${label}: no horizontal overflow`);
-    assert.equal(metrics.hasMiddot, false, `${label}: zero middots in rendered text`);
+    assert.equal(metrics.hasMiddot, false, `${label}: zero middots in modal`);
+    assert.ok(metrics.modalZ > metrics.navZ, `${label}: modal z-index (${metrics.modalZ}) > bottom nav (${metrics.navZ})`);
     for (const control of metrics.controls) {
         assert.ok(control.height >= 44, `${label}: ${control.tag}(${control.text}) height >= 44px (${control.height})`);
         assert.ok(control.right <= viewportWidth + 1, `${label}: ${control.tag}(${control.text}) fits viewport (${control.right} <= ${viewportWidth})`);
@@ -193,43 +233,42 @@ async function runFullFlow(browser, { width, height, tag, theme = 'workspace', d
     });
 
     try {
-        // 1. Initial collapsed off state + ordinary grades untouched
-        await page.locator('#grade-alerts-badge', { hasText: '未开启' }).waitFor({ state: 'visible' });
-        assert.equal(await page.locator('#grade-alerts-panel').isVisible(), false);
+        // 1. Default clean first-screen grades + compact header trigger
+        await page.waitForFunction(() => document.getElementById('grade-alerts-trigger')?.dataset.state === 'off');
+        assert.equal(await page.locator('#grade-alerts-modal').isVisible(), false);
         assert.equal(await page.locator('#grades-kpi-gpa').innerText(), '3.82');
-        await assertEntryLayoutAndA11y(page, width, `${tag}-off`);
+        await assertTriggerLayoutAndA11y(page, width, `${tag}-off`);
         if (takeScreenshots) {
             await page.screenshot({ path: path.join(output, `${tag}-01-off.png`), fullPage: false, animations: 'disabled' });
         }
 
-        // 2. Expand settings -> check defaults (consent unchecked, include_scores unchecked) -> Escape closes & restores focus
-        await page.locator('#grade-alerts-toggle').click();
-        await page.locator('#grade-alerts-panel').waitFor({ state: 'visible' });
+        // 2. Open modal -> defaults unchecked -> Escape closes & restores focus to trigger
+        await page.locator('#grade-alerts-trigger').click();
+        await page.locator('#grade-alerts-modal.active').waitFor({ state: 'visible' });
         assert.equal(await page.locator('#grade-alerts-consent').isChecked(), false);
         assert.equal(await page.locator('#grade-alerts-include-scores').isChecked(), false);
         assert.equal(await page.evaluate(() => document.activeElement?.id), 'grade-alerts-email');
 
         await page.keyboard.press('Escape');
-        assert.equal(await page.locator('#grade-alerts-panel').isVisible(), false);
-        assert.equal(await page.evaluate(() => document.activeElement?.id), 'grade-alerts-toggle');
+        await page.locator('#grade-alerts-modal').waitFor({ state: 'hidden' });
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'grade-alerts-trigger');
 
         // Re-open for full setup
-        await page.locator('#grade-alerts-toggle').click();
-        await page.locator('#grade-alerts-panel').waitFor({ state: 'visible' });
+        await page.locator('#grade-alerts-trigger').click();
+        await page.locator('#grade-alerts-modal.active').waitFor({ state: 'visible' });
 
         // 3. Send code + cooldown + CSRF header
         await page.locator('#grade-alerts-email').fill('alice@example.edu.cn');
         await page.locator('#grade-alerts-send-code').click();
         await page.locator('#grade-alerts-feedback').getByText(/验证码已发送/).waitFor({ state: 'visible' });
-        const sendBtnText = await page.locator('#grade-alerts-send-code').innerText();
-        assert.match(sendBtnText, /秒后重发/);
+        assert.match(await page.locator('#grade-alerts-send-code').innerText(), /秒后重发/);
         assert.equal(await page.locator('#grade-alerts-send-code').isDisabled(), true);
         const sendCall = server.log.find(item => item.pathname === '/api/grade-alerts/send-code');
         assert.equal(sendCall.headers['x-device-id'], 'offline-grade-alerts-device');
         assert.equal(sendCall.headers['x-csrf-token'], 'mock-csrf-token-2026');
-        await assertEntryLayoutAndA11y(page, width, `${tag}-setup`);
+        await assertModalLayoutAndA11y(page, width, `${tag}-setup`);
         if (takeScreenshots) {
-            await page.locator('#grade-alerts-entry').screenshot({ path: path.join(output, `${tag}-02-setup-cooldown.png`), animations: 'disabled' });
+            await page.screenshot({ path: path.join(output, `${tag}-02-setup-cooldown.png`), fullPage: false, animations: 'disabled' });
         }
 
         // 4. Consent guard prevents submit without checking consent
@@ -248,21 +287,28 @@ async function runFullFlow(browser, { width, height, tag, theme = 'workspace', d
 
         await page.locator('#grade-alerts-submit').click();
         await page.locator('#grade-alerts-badge', { hasText: '已开启' }).waitFor({ state: 'visible' });
-        assert.equal(await page.locator('#grade-alerts-panel').isVisible(), false);
+        assert.equal(await page.locator('#grade-alerts-form-section').isVisible(), false);
         const activeMeta = await page.locator('#grade-alerts-meta').innerText();
         assert.match(activeMeta, /al\*\*\*@example\.edu\.cn/);
         assert.match(activeMeta, /仅提示出分/);
         assert.match(activeMeta, /2026-12-23 14:35/);
-        await assertEntryLayoutAndA11y(page, width, `${tag}-active`);
-        const activeTop = await page.locator('#grade-alerts-entry').evaluate(el => el.getBoundingClientRect().top);
-        assert.ok(activeTop >= -2, `${tag}-active: entry scrolled back into view (${activeTop})`);
+        await assertModalLayoutAndA11y(page, width, `${tag}-active-modal`);
         if (takeScreenshots) {
-            await page.screenshot({ path: path.join(output, `${tag}-03-active.png`), fullPage: false, animations: 'disabled' });
+            await page.screenshot({ path: path.join(output, `${tag}-03-active-modal.png`), fullPage: false, animations: 'disabled' });
         }
 
+        // Close modal and verify trigger shows green active status
+        await page.locator('#grade-alerts-close').click();
+        await page.locator('#grade-alerts-modal').waitFor({ state: 'hidden' });
+        assert.equal(await page.locator('#grade-alerts-trigger').getAttribute('data-indicator'), 'success');
+        assert.equal(await page.locator('#grade-alerts-trigger-status').innerText(), '已开启');
+        await assertTriggerLayoutAndA11y(page, width, `${tag}-active-trigger`);
+
         // 6. Rebind with include_scores = true, then inspect disable confirm & disable
-        await page.locator('#grade-alerts-toggle').click();
-        await page.locator('#grade-alerts-panel').waitFor({ state: 'visible' });
+        await page.locator('#grade-alerts-trigger').click();
+        await page.locator('#grade-alerts-modal.active').waitFor({ state: 'visible' });
+        await page.locator('#grade-alerts-edit-toggle').click();
+        await page.locator('#grade-alerts-form-section').waitFor({ state: 'visible' });
         assert.equal(await page.locator('#grade-alerts-consent').isChecked(), false);
         await page.locator('#grade-alerts-email').fill('bob.chen@campus.edu.cn');
         await page.locator('#grade-alerts-code').fill('901234');
@@ -272,32 +318,34 @@ async function runFullFlow(browser, { width, height, tag, theme = 'workspace', d
         await page.locator('#grade-alerts-meta').getByText(/bo\*\*\*@campus\.edu\.cn/).waitFor({ state: 'visible' });
         assert.match(await page.locator('#grade-alerts-meta').innerText(), /含具体分数/);
 
-        // Open panel, click disable trigger -> confirm box screenshot -> confirm disable -> returns to off
-        await page.locator('#grade-alerts-toggle').click();
+        // Disable trigger -> confirm box -> Escape cancels confirm without closing modal -> click trigger again -> confirm disable
         await page.locator('#grade-alerts-disable-trigger').click();
         await page.locator('#grade-alerts-disable-confirm-box').waitFor({ state: 'visible' });
-        await assertEntryLayoutAndA11y(page, width, `${tag}-disable-confirm`);
+        await assertModalLayoutAndA11y(page, width, `${tag}-disable-confirm`);
         if (takeScreenshots) {
-            await page.locator('#grade-alerts-entry').screenshot({ path: path.join(output, `${tag}-04-manage-disable.png`), animations: 'disabled' });
+            await page.screenshot({ path: path.join(output, `${tag}-04-disable-confirm.png`), fullPage: false, animations: 'disabled' });
         }
+        await page.keyboard.press('Escape');
+        await page.locator('#grade-alerts-disable-confirm-box').waitFor({ state: 'hidden' });
+        assert.equal(await page.locator('#grade-alerts-modal.active').isVisible(), true);
+
+        await page.locator('#grade-alerts-disable-trigger').click();
         await page.locator('#grade-alerts-disable-confirm').click();
         await page.locator('#grade-alerts-badge', { hasText: '未开启' }).waitFor({ state: 'visible' });
-        assert.equal(await page.locator('#grade-alerts-panel').isVisible(), false);
+        await page.locator('#grade-alerts-close').click();
+        await page.locator('#grade-alerts-modal').waitFor({ state: 'hidden' });
 
-        // 7. Verify ordinary grade query toolbar still works normally (GPA view & back to summary)
+        // 7. Verify ordinary grade query toolbar still works normally
         await page.locator('#grades-gpa-quick').click();
         await page.locator('#grades-content').getByText('总体绩点').waitFor({ state: 'visible' });
         await page.locator('#grades-result-back').click();
         await page.locator('#grades-content').getByText('数据结构与算法').waitFor({ state: 'visible' });
 
-        // 8. Verify error -> retry -> recovery + nonmember / unbound / relogin guidance
+        // 8. Verify error -> retry -> recovery + nonmember / unbound guidance
         server.failNextGet = true;
         await page.evaluate(() => switchPage('grades'));
-        await page.locator('#grade-alerts-badge', { hasText: '获取失败' }).waitFor({ state: 'visible' });
+        await page.waitForFunction(() => document.getElementById('grade-alerts-trigger')?.dataset.state === 'load_error');
         assert.equal(await page.locator('#grades-kpi-gpa').innerText(), '3.82');
-        if (takeScreenshots) {
-            await page.screenshot({ path: path.join(output, `${tag}-05-error-retry.png`), fullPage: false, animations: 'disabled' });
-        }
 
         server.alertState = {
             ok: true,
@@ -305,13 +353,14 @@ async function runFullFlow(browser, { width, height, tag, theme = 'workspace', d
             masked_email: '',
             last_checked_at: null,
             include_scores: false,
-            message: '出分邮箱提醒仅对会员开放，开通会员后即可自动检查并发送提醒。',
+            message: '出分邮箱提醒仅限有效会员使用，开通后可在新成绩发布时自动邮件通知。',
         };
-        await page.locator('#grade-alerts-retry').click();
+        await page.locator('#grade-alerts-trigger').click();
+        await page.locator('#grade-alerts-modal.active').waitFor({ state: 'visible' });
         await page.locator('#grade-alerts-badge', { hasText: '会员专享' }).waitFor({ state: 'visible' });
-        await assertEntryLayoutAndA11y(page, width, `${tag}-nonmember`);
+        await assertModalLayoutAndA11y(page, width, `${tag}-nonmember`);
         if (takeScreenshots) {
-            await page.screenshot({ path: path.join(output, `${tag}-06-nonmember.png`), fullPage: false, animations: 'disabled' });
+            await page.screenshot({ path: path.join(output, `${tag}-05-nonmember.png`), fullPage: false, animations: 'disabled' });
         }
         await page.locator('#grade-alerts-summary-actions [data-grade-alerts-action="member"]').click();
         await page.waitForFunction(() => document.getElementById('page-member')?.classList.contains('active'));
@@ -326,11 +375,10 @@ async function runFullFlow(browser, { width, height, tag, theme = 'workspace', d
             message: '当前为临时登录，请先绑定教务账号后再开启出分提醒。',
         };
         await page.evaluate(() => switchPage('grades'));
+        await page.waitForFunction(() => document.getElementById('grade-alerts-trigger')?.dataset.state === 'unbound');
+        await page.locator('#grade-alerts-trigger').click();
         await page.locator('#grade-alerts-badge', { hasText: '未绑定账号' }).waitFor({ state: 'visible' });
-        await assertEntryLayoutAndA11y(page, width, `${tag}-unbound`);
-        if (takeScreenshots && tag === 'mobile-390-light') {
-            await page.screenshot({ path: path.join(output, `${tag}-07-unbound.png`), fullPage: false, animations: 'disabled' });
-        }
+        await assertModalLayoutAndA11y(page, width, `${tag}-unbound`);
         await page.locator('#grade-alerts-summary-actions [data-grade-alerts-action="login"]').click();
         await page.locator('#login-modal.active').waitFor({ state: 'visible' });
 

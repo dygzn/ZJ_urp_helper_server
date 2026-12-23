@@ -9,6 +9,7 @@ const { installApi } = require('./helpers/browser-api');
 function createMockElement(tag, id = '') {
     const listeners = new Map();
     const attrs = new Map();
+    const classes = new Set();
     const el = {
         tagName: tag.toUpperCase(),
         id,
@@ -27,10 +28,19 @@ function createMockElement(tag, id = '') {
         parentElement: null,
         isConnected: true,
         classList: {
-            add() {},
-            remove() {},
-            toggle() {},
-            contains() { return false; },
+            add(...names) { names.forEach(n => classes.add(n)); },
+            remove(...names) { names.forEach(n => classes.delete(n)); },
+            toggle(name, force) {
+                if (arguments.length >= 2) {
+                    if (force) classes.add(name);
+                    else classes.delete(name);
+                    return Boolean(force);
+                }
+                if (classes.has(name)) { classes.delete(name); return false; }
+                classes.add(name);
+                return true;
+            },
+            contains(name) { return classes.has(name); },
         },
         setAttribute(name, val) {
             attrs.set(name, String(val));
@@ -83,6 +93,19 @@ function createMockElement(tag, id = '') {
             }
             return null;
         },
+        querySelector(selector) {
+            if (selector?.startsWith('#')) {
+                const targetId = selector.slice(1);
+                const queue = [...el.children];
+                while (queue.length) {
+                    const node = queue.shift();
+                    if (node.id === targetId) return node;
+                    queue.push(...(node.children || []));
+                }
+            }
+            return null;
+        },
+        querySelectorAll() { return []; },
         focus() {
             el._focusedCount = (el._focusedCount || 0) + 1;
         },
@@ -105,15 +128,21 @@ function collectText(node) {
 function createGradeAlertsHarness({ withMemberPage = true, csrfMeta = 'csrf-meta-token-123' } = {}) {
     const nodes = new Map();
     const ids = [
-        'grade-alerts-entry',
+        'overlay',
+        'grade-alerts-trigger',
+        'grade-alerts-trigger-dot',
+        'grade-alerts-trigger-label',
+        'grade-alerts-trigger-status',
+        'grade-alerts-modal',
+        'grade-alerts-close',
         'grade-alerts-heading',
         'grade-alerts-badge',
         'grade-alerts-desc',
         'grade-alerts-meta',
         'grade-alerts-summary-actions',
-        'grade-alerts-toggle',
         'grade-alerts-feedback',
-        'grade-alerts-panel',
+        'grade-alerts-form-section',
+        'grade-alerts-panel-head',
         'grade-alerts-panel-title',
         'grade-alerts-panel-note',
         'grade-alerts-form',
@@ -149,14 +178,31 @@ function createGradeAlertsHarness({ withMemberPage = true, csrfMeta = 'csrf-meta
     for (const id of ids) {
         const tag = id.includes('email') || id.includes('code') || id.includes('include') || id.includes('consent')
             ? 'input'
-            : id.includes('form') ? 'form' : 'div';
+            : id === 'grade-alerts-form' ? 'form' : id.includes('trigger') || id.includes('close') || id.includes('submit') || id.includes('cancel') ? 'button' : 'div';
         nodes.set(id, createMockElement(tag, id));
     }
     if (withMemberPage) nodes.set('page-member', createMockElement('div', 'page-member'));
-    nodes.get('grade-alerts-entry').dataset.gradeAlertsRoot = '';
-    nodes.get('grade-alerts-panel').hidden = true;
+
+    const trigger = nodes.get('grade-alerts-trigger');
+    trigger.dataset.gradeAlertsRoot = '';
+    nodes.get('grade-alerts-trigger-dot').hidden = true;
+    nodes.get('grade-alerts-trigger-status').hidden = true;
+
+    const modal = nodes.get('grade-alerts-modal');
+    modal.classList.add('modal');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-hidden', 'true');
+    modal.querySelector = selector => {
+        if (selector?.startsWith('#')) return nodes.get(selector.slice(1)) || null;
+        return null;
+    };
+
+    nodes.get('grade-alerts-form-section').hidden = true;
+    nodes.get('grade-alerts-panel-head').hidden = true;
     nodes.get('grade-alerts-feedback').hidden = true;
     nodes.get('grade-alerts-meta').hidden = true;
+    nodes.get('grade-alerts-summary-actions').hidden = true;
     nodes.get('grade-alerts-disable-zone').hidden = true;
     nodes.get('grade-alerts-disable-confirm-box').hidden = true;
 
@@ -164,17 +210,29 @@ function createGradeAlertsHarness({ withMemberPage = true, csrfMeta = 'csrf-meta
         ? { getAttribute: name => (name === 'content' ? csrfMeta : null) }
         : null;
 
+    const bodyEl = createMockElement('body');
+    const docListeners = new Map();
     const document = {
         activeElement: null,
+        body: bodyEl,
         cookie: '',
-        addEventListener() {},
+        addEventListener(type, fn) {
+            if (!docListeners.has(type)) docListeners.set(type, new Set());
+            docListeners.get(type).add(fn);
+        },
+        dispatchEvent(evt) {
+            evt.preventDefault ||= () => { evt.defaultPrevented = true; };
+            evt.stopPropagation ||= () => { evt.stopped = true; };
+            for (const fn of [...(docListeners.get(evt.type) || [])]) fn(evt);
+        },
         createElement: tag => createMockElement(tag),
         getElementById(id) {
             if (id === 'page-member' && !withMemberPage) return null;
             return nodes.get(id) || null;
         },
         querySelector(selector) {
-            if (selector === '[data-grade-alerts-root]') return nodes.get('grade-alerts-entry');
+            if (selector === '[data-grade-alerts-root]') return nodes.get('grade-alerts-trigger');
+            if (selector === '.modal.active') return modal.classList.contains('active') ? modal : null;
             if (selector.includes('csrf-token')) return csrfNode;
             return null;
         },
@@ -213,6 +271,15 @@ function createGradeAlertsHarness({ withMemberPage = true, csrfMeta = 'csrf-meta
         nodes,
         shortcuts,
         getLoginOpens: () => loginOpens,
+        openModal() {
+            nodes.get('grade-alerts-trigger').dispatchEvent({ type: 'click' });
+        },
+        closeModal() {
+            nodes.get('grade-alerts-close').dispatchEvent({ type: 'click' });
+        },
+        isModalOpen() {
+            return nodes.get('grade-alerts-modal').classList.contains('active');
+        },
         clickSummaryAction(action) {
             const container = nodes.get('grade-alerts-summary-actions');
             const btn = container.children.find(child => child.dataset.gradeAlertsAction === action);
@@ -223,66 +290,126 @@ function createGradeAlertsHarness({ withMemberPage = true, csrfMeta = 'csrf-meta
     };
 }
 
-test('template and grade-alerts module contain zero middots and never pre-check consent or include_scores', () => {
+test('template removes main-area big box, uses compact trigger and accessible modal with zero middots', () => {
     const html = fs.readFileSync(path.join(__dirname, '../templates/index.html'), 'utf8');
     const js = fs.readFileSync(path.join(__dirname, '../static/js/modules/grade-alerts.js'), 'utf8');
     const css = fs.readFileSync(path.join(__dirname, '../static/css/grades.css'), 'utf8');
 
-    const sectionMatch = html.match(/<section id="grade-alerts-entry"[\s\S]*?<\/section>/);
-    assert.ok(sectionMatch, 'grade-alerts-entry section must exist in templates/index.html');
-    const sectionHtml = sectionMatch[0];
+    assert.doesNotMatch(html, /id="grade-alerts-entry"/, 'legacy main-area big card must be removed');
+    const headerMatch = html.match(/<header class="grades-dashboard-header">[\s\S]*?<\/header>/);
+    assert.ok(headerMatch, 'grades-dashboard-header must exist');
+    assert.match(headerMatch[0], /id="grade-alerts-trigger"/, 'compact trigger must live in grades header');
+    assert.match(headerMatch[0], /grade-exam-quick/, 'exam quick button must share header action bar');
 
-    assert.doesNotMatch(sectionHtml, /\u00b7/, 'grade alerts template must not contain middot');
+    const modalMatch = html.match(/<div id="grade-alerts-modal"[\s\S]*?<\/div>\s*\n\s*<div id="exams-modal"/);
+    assert.ok(modalMatch, 'grade-alerts-modal dialog must exist in templates/index.html');
+    const modalHtml = modalMatch[0];
+    assert.match(modalHtml, /role="dialog"/);
+    assert.match(modalHtml, /aria-modal="true"/);
+
+    assert.doesNotMatch(headerMatch[0], /\u00b7/, 'header trigger must not contain middot');
+    assert.doesNotMatch(modalHtml, /\u00b7/, 'grade alerts modal must not contain middot');
     assert.doesNotMatch(css, /\u00b7/, 'grades.css must not contain middot');
     assert.doesNotMatch(js, /['"`][^'"`]*\u00b7[^'"`]*['"`]/, 'grade-alerts.js copy must not contain middot');
-    assert.doesNotMatch(sectionHtml, /id="grade-alerts-consent"[^>]*checked/i, 'consent checkbox must not be pre-checked');
-    assert.doesNotMatch(sectionHtml, /id="grade-alerts-include-scores"[^>]*checked/i, 'include_scores checkbox must default unchecked');
+    assert.doesNotMatch(modalHtml, /id="grade-alerts-consent"[^>]*checked/i, 'consent checkbox must not be pre-checked');
+    assert.doesNotMatch(modalHtml, /id="grade-alerts-include-scores"[^>]*checked/i, 'include_scores checkbox must default unchecked');
 });
 
-test('all eight backend states and load error render status-first copy, masked email, last checked time and actions', async () => {
+test('all eight backend states render compact header trigger indicators and clean modal actions', async () => {
     const cases = [
         {
             payload: { ok: true, state: 'off', masked_email: null, last_checked_at: null, include_scores: false, message: '' },
+            indicator: 'neutral',
+            triggerStatus: '',
             badge: '未开启',
-            actions: ['toggle'],
+            actions: [],
+            formVisibleOnOpen: true,
         },
         {
             payload: { ok: true, state: 'active', masked_email: 'ab***@example.com', last_checked_at: '2026-12-23T06:30:00Z', include_scores: false, message: '' },
+            indicator: 'success',
+            triggerStatus: '已开启',
             badge: '已开启',
-            actions: ['toggle'],
+            actions: ['toggle-edit'],
+            formVisibleOnOpen: false,
             expectMeta: ['ab***@example.com', '仅提示出分', '2026-12-23 14:30'],
         },
         {
             payload: { ok: true, state: 'paused', masked_email: 'ab***@example.com', last_checked_at: '2026-12-23 09:05:00', include_scores: true, message: '连续登录失败已暂停' },
+            indicator: 'warning',
+            triggerStatus: '需处理',
             badge: '已暂停',
-            actions: ['toggle'],
+            actions: [],
+            formVisibleOnOpen: true,
             expectMeta: ['ab***@example.com', '含具体分数', '2026-12-23 09:05'],
         },
         {
             payload: { ok: true, state: 'expired', masked_email: 'ab***@example.com', last_checked_at: null, include_scores: false, message: '会员已到期' },
+            indicator: 'warning',
+            triggerStatus: '需处理',
             badge: '已到期',
-            actions: ['member', 'toggle'],
+            actions: ['member', 'retry'],
+            formVisibleOnOpen: true,
             expectMeta: ['ab***@example.com'],
         },
         {
             payload: { ok: true, state: 'relogin', masked_email: 'ab***@example.com', last_checked_at: null, include_scores: false, message: '教务会话失效' },
+            indicator: 'warning',
+            triggerStatus: '需处理',
             badge: '需重新登录',
             actions: ['login', 'retry'],
+            formVisibleOnOpen: true,
         },
         {
             payload: { ok: true, state: 'unbound', masked_email: null, last_checked_at: null, include_scores: false, message: '请先绑定账号' },
+            indicator: 'neutral',
+            triggerStatus: '',
             badge: '未绑定账号',
             actions: ['login', 'retry'],
+            formVisibleOnOpen: false,
         },
         {
             payload: { ok: true, state: 'nonmember', masked_email: null, last_checked_at: null, include_scores: false, message: '需要会员' },
+            indicator: 'neutral',
+            triggerStatus: '',
             badge: '会员专享',
             actions: ['member', 'retry'],
+            formVisibleOnOpen: false,
         },
         {
             payload: { ok: false, state: 'unavailable', masked_email: null, last_checked_at: null, include_scores: false, message: '邮件服务维护中' },
+            indicator: 'muted',
+            triggerStatus: '',
             badge: '暂不可用',
             actions: ['retry'],
+            formVisibleOnOpen: false,
+        },
+        {
+            payload: { ok: true, state: 'unavailable', masked_email: 'ab***@example.com', can_disable: true, last_checked_at: null, include_scores: false, message: '邮件服务维护中' },
+            indicator: 'warning',
+            triggerStatus: '需处理',
+            badge: '暂不可用',
+            actions: ['retry'],
+            formVisibleOnOpen: false,
+            canDisable: true,
+        },
+        {
+            payload: { ok: true, state: 'unavailable', masked_email: 'ab***@example.com', can_disable: false, last_checked_at: null, include_scores: false, message: '邮件服务维护中' },
+            indicator: 'muted',
+            triggerStatus: '',
+            badge: '暂不可用',
+            actions: ['retry'],
+            formVisibleOnOpen: false,
+            canDisable: false,
+        },
+        {
+            payload: { ok: true, state: 'expired', masked_email: 'ab***@example.com', can_disable: false, last_checked_at: null, include_scores: false, message: '会员已到期' },
+            indicator: 'warning',
+            triggerStatus: '需处理',
+            badge: '已到期',
+            actions: ['member', 'retry'],
+            formVisibleOnOpen: true,
+            canDisable: false,
         },
     ];
 
@@ -295,8 +422,17 @@ test('all eight backend states and load error render status-first copy, masked e
         harness.context.mountGradeAlerts();
         await new Promise(resolve => setTimeout(resolve, 15));
 
+        assert.equal(harness.isModalOpen(), false, `${item.payload.state} modal starts closed`);
+        assert.equal(harness.nodes.get('grade-alerts-trigger').dataset.indicator, item.indicator, `indicator for ${item.payload.state}`);
+        assert.equal(harness.nodes.get('grade-alerts-trigger-status').textContent, item.triggerStatus, `trigger status for ${item.payload.state}`);
+
+        harness.openModal();
+        assert.equal(harness.isModalOpen(), true);
         assert.equal(harness.nodes.get('grade-alerts-badge').textContent, item.badge);
-        assert.equal(harness.nodes.get('grade-alerts-panel').hidden, true, `${item.payload.state} should stay collapsed initially`);
+        assert.equal(harness.nodes.get('grade-alerts-form-section').hidden, !item.formVisibleOnOpen);
+        if (typeof item.canDisable === 'boolean') {
+            assert.equal(harness.nodes.get('grade-alerts-disable-zone').hidden, !item.canDisable, `disable zone for ${item.payload.state}`);
+        }
         const renderedActions = harness.nodes.get('grade-alerts-summary-actions').children
             .map(child => child.dataset.gradeAlertsAction);
         assert.deepEqual(renderedActions, item.actions, `actions for ${item.payload.state}`);
@@ -361,11 +497,12 @@ test('send-code cooldown, consent guard, enable, rebind, disable and re-GET cont
 
     harness.context.mountGradeAlerts();
     await new Promise(resolve => setTimeout(resolve, 15));
-    assert.equal(harness.nodes.get('grade-alerts-badge').textContent, '未开启');
+    assert.equal(harness.nodes.get('grade-alerts-trigger').dataset.indicator, 'neutral');
 
-    // Expand setup panel on demand
-    harness.clickSummaryAction('toggle');
-    assert.equal(harness.nodes.get('grade-alerts-panel').hidden, false);
+    // Open modal -> off state shows setup form directly
+    harness.openModal();
+    assert.equal(harness.isModalOpen(), true);
+    assert.equal(harness.nodes.get('grade-alerts-form-section').hidden, false);
     assert.equal(harness.nodes.get('grade-alerts-consent').checked, false);
     assert.equal(harness.nodes.get('grade-alerts-include-scores').checked, false);
 
@@ -387,7 +524,7 @@ test('send-code cooldown, consent guard, enable, rebind, disable and re-GET cont
     assert.equal(sendReq.headers['x-csrf-token'], 'test-csrf-abc');
     assert.equal(harness.nodes.get('grade-alerts-send-code').disabled, true);
     assert.match(harness.nodes.get('grade-alerts-send-code').textContent, /秒后重发/);
-    assert.equal(harness.nodes.get('grade-alerts-panel').hidden, false, 're-GET after send-code keeps panel open');
+    assert.equal(harness.isModalOpen(), true);
     assert.equal(harness.nodes.get('grade-alerts-email').value, 'student@example.com');
 
     // Submitting without explicit consent is blocked
@@ -409,13 +546,16 @@ test('send-code cooldown, consent guard, enable, rebind, disable and re-GET cont
         consent: true,
         include_scores: false,
     });
-    assert.equal(harness.nodes.get('grade-alerts-panel').hidden, true);
+    assert.equal(harness.nodes.get('grade-alerts-form-section').hidden, true, 'active summary collapses edit form after enable');
     assert.equal(harness.nodes.get('grade-alerts-badge').textContent, '已开启');
+    assert.equal(harness.nodes.get('grade-alerts-trigger').dataset.indicator, 'success');
+    assert.equal(harness.nodes.get('grade-alerts-trigger-status').textContent, '已开启');
     assert.match(collectText(harness.nodes.get('grade-alerts-meta')), /st\*\*\*@example\.com/);
     assert.match(collectText(harness.nodes.get('grade-alerts-meta')), /仅提示出分/);
 
-    // Rebind flow: open panel again -> consent MUST start unchecked again -> update email + include_scores: true
-    harness.clickSummaryAction('toggle');
+    // Rebind flow: toggle edit form -> consent MUST start unchecked again -> update email + include_scores: true
+    harness.clickSummaryAction('toggle-edit');
+    assert.equal(harness.nodes.get('grade-alerts-form-section').hidden, false);
     assert.equal(harness.nodes.get('grade-alerts-consent').checked, false, 'consent must reset unchecked on rebind');
     harness.nodes.get('grade-alerts-email').value = 'newmail@example.com';
     harness.nodes.get('grade-alerts-code').value = '654321';
@@ -434,8 +574,7 @@ test('send-code cooldown, consent guard, enable, rebind, disable and re-GET cont
     assert.match(collectText(harness.nodes.get('grade-alerts-meta')), /ne\*\*\*@example\.com/);
     assert.match(collectText(harness.nodes.get('grade-alerts-meta')), /含具体分数/);
 
-    // Disable flow: open panel -> confirm -> POST /disable {} -> re-GET -> off
-    harness.clickSummaryAction('toggle');
+    // Disable flow: confirm -> POST /disable {} -> re-GET -> off
     harness.nodes.get('grade-alerts-disable-trigger').dispatchEvent({ type: 'click' });
     assert.equal(harness.nodes.get('grade-alerts-disable-confirm-box').hidden, false);
     await harness.context.gradeAlertsConfirmDisable();
@@ -446,9 +585,17 @@ test('send-code cooldown, consent guard, enable, rebind, disable and re-GET cont
     assert.deepEqual(disableReq.body, {});
     assert.equal(disableReq.headers['x-csrf-token'], 'test-csrf-abc');
     assert.equal(harness.nodes.get('grade-alerts-badge').textContent, '未开启');
-    assert.equal(harness.nodes.get('grade-alerts-panel').hidden, true);
+    assert.equal(harness.nodes.get('grade-alerts-trigger').dataset.indicator, 'neutral');
     assert.equal(requests[requests.length - 1].method, 'GET');
     assert.equal(requests[requests.length - 1].url, '/api/grade-alerts');
+
+    // Close modal via close button & backdrop click
+    harness.closeModal();
+    assert.equal(harness.isModalOpen(), false);
+    harness.openModal();
+    assert.equal(harness.isModalOpen(), true);
+    harness.nodes.get('grade-alerts-modal').dispatchEvent({ type: 'click', target: harness.nodes.get('grade-alerts-modal') });
+    assert.equal(harness.isModalOpen(), false);
 
     harness.context.unmountGradeAlerts();
 });
@@ -483,31 +630,35 @@ test('error recovery, guidance navigation, and failure isolation from ordinary g
     await new Promise(resolve => setTimeout(resolve, 25));
 
     // Grade alerts failed, but ordinary grades dashboard loaded normally!
+    assert.equal(harness.nodes.get('grade-alerts-trigger').dataset.indicator, 'warning');
     assert.equal(harness.nodes.get('grade-alerts-badge').textContent, '获取失败');
     assert.match(harness.nodes.get('grade-alerts-desc').textContent, /提醒服务暂时繁忙/);
     assert.match(harness.nodes.get('grades-content').innerHTML, /编译原理/);
     assert.equal(harness.nodes.get('grades-kpi-gpa').textContent, '3.88');
 
-    // Retry recovers grade alerts to nonmember and member CTA navigates cleanly
+    // Retry recovers grade alerts to nonmember and member CTA closes modal and navigates cleanly
     failAlerts = false;
-    harness.clickSummaryAction('retry');
+    harness.openModal();
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(harness.nodes.get('grade-alerts-badge').textContent, '会员专享');
     harness.clickSummaryAction('member');
+    assert.equal(harness.isModalOpen(), false);
     assert.deepEqual(harness.shortcuts, ['member']);
 
-    // Unbound / relogin CTA invokes login modal
+    // Unbound / relogin CTA closes modal and invokes login modal
     harness.context.fetch = async () => ({
         json: async () => ({ ok: true, state: 'unbound', masked_email: '', last_checked_at: null, include_scores: false, message: '需先绑定账号' }),
     });
     await harness.context.refreshGradeAlerts();
+    harness.openModal();
     harness.clickSummaryAction('login');
+    assert.equal(harness.isModalOpen(), false);
     assert.equal(harness.getLoginOpens(), 1);
 
     harness.context.unmountGrades();
 });
 
-test('enable error preserves user input and account switch clears form and cooldown', async () => {
+test('enable error preserves user input and account switch clears modal, draft and cooldown', async () => {
     const harness = createGradeAlertsHarness();
     harness.context.fetch = async (url, options = {}) => {
         if (url === '/api/grade-alerts') {
@@ -524,7 +675,7 @@ test('enable error preserves user input and account switch clears form and coold
 
     harness.context.mountGradeAlerts();
     await new Promise(resolve => setTimeout(resolve, 15));
-    harness.clickSummaryAction('toggle');
+    harness.openModal();
 
     harness.nodes.get('grade-alerts-email').value = 'keepme@example.com';
     await harness.context.gradeAlertsSendCode();
@@ -539,12 +690,133 @@ test('enable error preserves user input and account switch clears form and coold
     assert.equal(harness.nodes.get('grade-alerts-code').value, '999999');
     assert.equal(harness.nodes.get('grade-alerts-include-scores').checked, true);
 
-    // Account switch resets draft and cooldown
+    // Account switch closes modal and resets draft and cooldown
     harness.context.resetGradeAlertsForAccountSwitch();
+    assert.equal(harness.isModalOpen(), false);
     assert.equal(harness.nodes.get('grade-alerts-email').value, '');
     assert.equal(harness.nodes.get('grade-alerts-code').value, '');
     assert.equal(harness.nodes.get('grade-alerts-consent').checked, false);
     assert.equal(harness.nodes.get('grade-alerts-send-code').disabled, false);
 
     harness.context.unmountGradeAlerts();
+});
+
+const settleAlerts = () => new Promise(resolve => setImmediate(resolve));
+
+test('relogin can verify again or disable, and mail outage hides form and duplicate title while permitting confirmed disable', async () => {
+    for (const state of ['relogin', 'unavailable']) {
+        const h = createGradeAlertsHarness();
+        const calls = [];
+        h.context.fetch = async url => {
+            calls.push(url);
+            return { json: async () => ({ ok: true, state, masked_email: 'al***@example.com' }) };
+        };
+        h.context.mountGradeAlerts();
+        await settleAlerts();
+        h.openModal();
+        assert.equal(h.isModalOpen(), true);
+        assert.equal(h.nodes.get('grade-alerts-form-section').hidden, state === 'unavailable');
+        assert.equal(h.nodes.get('grade-alerts-panel-head').hidden, state === 'unavailable');
+        assert.equal(h.nodes.get('grade-alerts-consent').checked, false);
+        assert.equal(h.nodes.get('grade-alerts-disable-zone').hidden, false);
+        h.nodes.get('grade-alerts-disable-trigger').dispatchEvent({ type: 'click' });
+        assert.equal(h.nodes.get('grade-alerts-disable-confirm-box').hidden, false);
+        assert.deepEqual(calls, ['/api/grade-alerts']);
+        await h.context.gradeAlertsConfirmDisable();
+        assert.deepEqual(calls, ['/api/grade-alerts', '/api/grade-alerts/disable', '/api/grade-alerts']);
+        h.context.unmountGradeAlerts();
+    }
+});
+
+test('disabling during unavailable outage immediately hides disable zone when backend flips can_disable to false', async t => {
+    const h = createGradeAlertsHarness();
+    t.after(() => h.context.unmountGradeAlerts());
+    let canDisable = true;
+    h.context.fetch = async (url, options = {}) => {
+        if (url === '/api/grade-alerts/disable' && options.method === 'POST') {
+            canDisable = false;
+            return { ok: true, status: 200, json: async () => ({ ok: true, message: '已关闭出成绩邮件提醒。' }) };
+        }
+        return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+                ok: true,
+                state: 'unavailable',
+                masked_email: 'al***@example.com',
+                can_disable: canDisable,
+                last_checked_at: null,
+                include_scores: false,
+                message: '邮件服务维护中',
+            }),
+        };
+    };
+    h.context.mountGradeAlerts();
+    await settleAlerts();
+    assert.equal(h.nodes.get('grade-alerts-trigger').dataset.indicator, 'warning');
+    assert.equal(h.nodes.get('grade-alerts-trigger-status').textContent, '需处理');
+
+    h.openModal();
+    assert.equal(h.nodes.get('grade-alerts-disable-zone').hidden, false);
+    h.nodes.get('grade-alerts-disable-trigger').dispatchEvent({ type: 'click' });
+    await h.context.gradeAlertsConfirmDisable();
+    await settleAlerts();
+
+    assert.equal(h.nodes.get('grade-alerts-disable-zone').hidden, true);
+    assert.equal(h.nodes.get('grade-alerts-trigger').dataset.indicator, 'muted');
+    assert.equal(h.nodes.get('grade-alerts-trigger-status').textContent, '');
+});
+
+test('unmounted grades cannot retain the previous account draft, consent, feedback or cooldown', async t => {
+    const h = createGradeAlertsHarness();
+    t.after(() => h.context.unmountGradeAlerts());
+    h.context.fetch = async url => ({ json: async () => url.endsWith('/send-code')
+        ? { ok: true, message: 'sent to a@example.com', cooldown_seconds: 60 }
+        : { ok: true, state: 'off' } });
+    h.context.mountGradeAlerts();
+    await settleAlerts();
+    h.openModal();
+    h.nodes.get('grade-alerts-email').value = 'a@example.com';
+    await h.context.gradeAlertsSendCode();
+    await settleAlerts();
+    h.nodes.get('grade-alerts-code').value = '123456';
+    h.nodes.get('grade-alerts-consent').checked = true;
+    h.nodes.get('grade-alerts-include-scores').checked = true;
+    assert.equal(h.nodes.get('grade-alerts-send-code').disabled, true);
+    h.context.unmountGradeAlerts();
+    h.context.currentUsername = '2415108119';
+    h.context.academicCacheGeneration++;
+    h.context.mountGradeAlerts();
+    await settleAlerts();
+    h.openModal();
+    assert.equal(h.nodes.get('grade-alerts-email').value, '');
+    assert.equal(h.nodes.get('grade-alerts-code').value, '');
+    assert.equal(h.nodes.get('grade-alerts-consent').checked, false);
+    assert.equal(h.nodes.get('grade-alerts-include-scores').checked, false);
+    assert.equal(h.nodes.get('grade-alerts-feedback').textContent, '');
+    assert.equal(h.nodes.get('grade-alerts-send-code').disabled, false);
+    assert.equal(vm.runInContext('gradeAlertsStore.cooldownIntervalId', h.context), null);
+});
+
+test('logout clears drafts immediately and ignores late JSON after same-user remount', async t => {
+    const h = createGradeAlertsHarness();
+    t.after(() => h.context.unmountGradeAlerts());
+    let release;
+    h.context.fetch = async url => ({ json: async () => url.endsWith('/send-code')
+        ? new Promise(resolve => { release = resolve; })
+        : { ok: true, state: 'off' } });
+    h.context.mountGradeAlerts();
+    await settleAlerts();
+    h.openModal();
+    h.nodes.get('grade-alerts-email').value = 'a@example.com';
+    const pending = h.context.gradeAlertsSendCode();
+    await settleAlerts();
+    h.context.unmountGradeAlerts();
+    assert.equal(h.nodes.get('grade-alerts-email').value, '');
+    h.context.mountGradeAlerts();
+    await settleAlerts();
+    release({ ok: true, message: 'old response', cooldown_seconds: 60 });
+    await pending;
+    assert.equal(h.nodes.get('grade-alerts-feedback').textContent, '');
+    assert.equal(h.nodes.get('grade-alerts-send-code').disabled, false);
 });

@@ -254,6 +254,25 @@ def _test_seed_user():
     return jsonify({'ok': True})
 
 
+@flask_app.post('/__test__/credentials-rejected')
+def _test_credentials_rejected():
+    # Seed the persisted scheduler failure, then exercise normal binding and alert routes.
+    with database.get_db() as conn:
+        result = conn.execute(
+            "UPDATE grade_alert_subscriptions SET state = 'relogin', pause_reason = 'credentials_rejected', "
+            "version = version + 1, status_message = '' WHERE username = ? AND state = 'active'",
+            (request.get_json()['username'],),
+        )
+        assert result.rowcount == 1
+    return jsonify(ok=True)
+
+
+@flask_app.post('/__test__/smtp-outage')
+def _test_smtp_outage():
+    os.environ['GRADE_ALERT_SMTP_PASSWORD'] = '' if request.get_json()['down'] else 'smtp-test-password-never-sent'
+    return jsonify(ok=True)
+
+
 @flask_app.post('/__test__/set-grades')
 def _test_set_grades():
     body = request.get_json(force=True)

@@ -13,36 +13,120 @@
     overflow-wrap: anywhere;
 }
 .grades-holiday-notice[hidden] { display: none; }
-.grade-alerts-entry {
-    margin: 0 0 20px;
-    padding: 16px 20px;
-    border: 1px solid var(--ui-line);
-    border-radius: var(--ui-radius);
-    background: var(--ui-surface);
+
+/* Lightweight header entry for grade alerts */
+.grades-dashboard-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    min-width: 0;
+}
+.grades-dashboard-actions :is(.grade-alerts-trigger, .grade-exam-quick) {
+    width: auto;
+    min-height: 44px;
+    padding: 8px 13px;
+    font-size: 14px;
+    white-space: nowrap;
+}
+.grade-alerts-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+.grade-alerts-trigger-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: 0 0 auto;
+    background: var(--ui-muted);
+}
+.grade-alerts-trigger-dot[hidden],
+.grade-alerts-trigger-status[hidden] { display: none; }
+.grade-alerts-trigger-label {
+    font-weight: 560;
+}
+.grade-alerts-trigger-status {
+    font-size: 12px;
+    font-weight: 560;
+    line-height: 1.2;
+}
+.grade-alerts-trigger[data-indicator="success"] {
+    border-color: color-mix(in srgb, var(--ui-success) 34%, var(--ui-line));
+    background: color-mix(in srgb, var(--ui-success) 7%, var(--ui-surface));
+}
+.grade-alerts-trigger[data-indicator="success"] .grade-alerts-trigger-dot {
+    background: var(--ui-success);
+}
+.grade-alerts-trigger[data-indicator="success"] .grade-alerts-trigger-status {
+    color: var(--ui-success);
+}
+.grade-alerts-trigger[data-indicator="warning"] {
+    border-color: color-mix(in srgb, var(--ui-warning) 38%, var(--ui-line));
+    background: color-mix(in srgb, var(--ui-warning) 8%, var(--ui-surface));
+}
+.grade-alerts-trigger[data-indicator="warning"] .grade-alerts-trigger-dot {
+    background: var(--ui-warning);
+}
+.grade-alerts-trigger[data-indicator="warning"] .grade-alerts-trigger-status {
+    color: var(--ui-warning);
+}
+.grade-alerts-trigger[data-indicator="muted"] {
+    color: var(--ui-muted);
+}
+
+/* Grade alerts modal (desktop centered dialog / mobile bottom sheet) */
+.grade-alerts-modal {
+    z-index: 2050;
+    padding: 20px;
+}
+.grade-alerts-modal-card {
+    display: flex;
+    flex-direction: column;
+    width: min(calc(100vw - 32px), 480px);
+    max-width: 480px;
+    max-height: min(86dvh, 720px);
+    padding: 0;
+    overflow: hidden;
     color: var(--ui-ink);
 }
-.grade-alerts-summary {
+.grade-alerts-sheet-handle {
+    display: none;
+}
+.grade-alerts-modal-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px 20px;
-}
-.grade-alerts-main {
-    min-width: 0;
-    flex: 1 1 auto;
+    gap: 12px;
+    padding: 16px 20px 14px;
+    border-bottom: 1px solid var(--ui-line);
+    flex: 0 0 auto;
 }
 .grade-alerts-title-row {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
+    min-width: 0;
 }
-.grade-alerts-heading {
+.grade-alerts-modal-card .grade-alerts-heading {
     margin: 0;
-    font-size: 15px;
-    font-weight: 620;
-    line-height: 1.4;
+    font-size: 17px;
+    font-weight: 640;
+    line-height: 1.35;
     color: var(--ui-ink);
+}
+.grade-alerts-close-btn {
+    width: auto;
+    min-width: 56px;
+    min-height: 44px;
+    padding: 8px 12px;
+    font-size: 13px;
+    font-weight: 520;
+    color: var(--ui-muted);
+    flex: 0 0 auto;
 }
 .grade-alerts-badge {
     display: inline-flex;
@@ -77,60 +161,22 @@
     color: var(--ui-accent);
     border-color: color-mix(in srgb, var(--ui-accent) 34%, var(--ui-line));
 }
-.grade-alerts-desc {
-    margin: 4px 0 0;
-    color: var(--ui-muted);
-    font-size: 13px;
-    line-height: 1.6;
-    overflow-wrap: anywhere;
+.grade-alerts-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 16px 20px 20px;
 }
-.grade-alerts-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 6px 18px;
-    margin-top: 8px;
-    font-size: 13px;
-    line-height: 1.5;
-    font-variant-numeric: tabular-nums;
-}
-.grade-alerts-meta[hidden] { display: none; }
-.grade-alerts-meta-item {
-    display: inline-flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 6px;
-    min-width: 0;
-}
-.grade-alerts-meta-label {
-    color: var(--ui-subtle);
-    font-size: 12px;
-}
-.grade-alerts-meta-value {
-    color: var(--ui-ink);
-    font-weight: 520;
-    overflow-wrap: anywhere;
-}
-.grade-alerts-summary-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 8px;
-    flex: 0 0 auto;
-}
-.grade-alerts-entry :is(.btn-primary, .btn-secondary) {
+.grade-alerts-modal-body :is(.btn-primary, .btn-secondary) {
     width: auto;
     min-height: 44px;
     padding: 9px 14px;
     font-size: 14px;
     white-space: nowrap;
 }
-.grade-alerts-entry .grade-alerts-action {
-    min-width: 92px;
-}
 .grade-alerts-feedback {
-    margin: 12px 0 0;
+    margin: 0 0 14px;
     padding: 9px 12px;
     border-radius: var(--ui-radius-sm);
     border: 1px solid var(--ui-line);
@@ -151,15 +197,64 @@
     background: var(--ui-danger-soft);
     color: var(--ui-danger);
 }
-.grade-alerts-panel {
+.grade-alerts-desc {
+    margin: 0;
+    color: var(--ui-muted);
+    font-size: 14px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+.grade-alerts-meta {
+    margin: 14px 0 0;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-surface-soft);
+    overflow: hidden;
+    font-size: 13px;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+}
+.grade-alerts-meta[hidden] { display: none; }
+.grade-alerts-meta-item {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+}
+.grade-alerts-meta-item + .grade-alerts-meta-item {
+    border-top: 1px solid var(--ui-line);
+}
+.grade-alerts-meta-label {
+    color: var(--ui-subtle);
+    font-size: 13px;
+    flex: 0 0 auto;
+}
+.grade-alerts-meta-value {
+    margin: 0;
+    color: var(--ui-ink);
+    font-weight: 560;
+    text-align: right;
+    overflow-wrap: anywhere;
+}
+.grade-alerts-summary-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 14px;
+}
+.grade-alerts-summary-actions[hidden] { display: none; }
+.grade-alerts-form-section {
     margin-top: 16px;
     padding-top: 16px;
     border-top: 1px solid var(--ui-line);
 }
-.grade-alerts-panel[hidden] { display: none; }
+.grade-alerts-form-section[hidden],
+.grade-alerts-panel-head[hidden],
+.grade-alerts-form[hidden] { display: none; }
 .grade-alerts-panel-head {
-    margin-bottom: 14px;
-    max-width: 560px;
+    margin-bottom: 12px;
 }
 .grade-alerts-panel-title {
     margin: 0;
@@ -172,14 +267,13 @@
     margin: 4px 0 0;
     color: var(--ui-muted);
     font-size: 13px;
-    line-height: 1.6;
+    line-height: 1.55;
     overflow-wrap: anywhere;
 }
 .grade-alerts-panel-note[hidden] { display: none; }
 .grade-alerts-form {
     display: grid;
     gap: 14px;
-    max-width: 560px;
 }
 .grade-alerts-field {
     display: grid;
@@ -207,7 +301,7 @@
     align-items: stretch;
 }
 .grade-alerts-code-btn {
-    min-width: 112px;
+    min-width: 110px;
     font-variant-numeric: tabular-nums;
 }
 .grade-alerts-options {
@@ -286,10 +380,9 @@
     gap: 10px;
 }
 .grade-alerts-disable-zone {
-    margin-top: 18px;
+    margin-top: 16px;
     padding-top: 16px;
     border-top: 1px solid var(--ui-line);
-    max-width: 560px;
 }
 .grade-alerts-disable-zone[hidden],
 .grade-alerts-disable-row[hidden],
@@ -315,12 +408,12 @@
     color: var(--ui-muted);
     line-height: 1.55;
 }
-.grade-alerts-entry .grade-alerts-danger-outline {
+.grade-alerts-modal-body .grade-alerts-danger-outline {
     color: var(--ui-danger);
     border-color: var(--ui-danger-line);
     background: var(--ui-surface);
 }
-.grade-alerts-entry .grade-alerts-danger-outline:hover:not(:disabled) {
+.grade-alerts-modal-body .grade-alerts-danger-outline:hover:not(:disabled) {
     color: var(--ui-danger);
     background: var(--ui-danger-soft);
     border-color: var(--ui-danger);
@@ -346,7 +439,10 @@
 }
 @media (prefers-reduced-motion: reduce) {
     .grade-alerts-check,
-    .grade-alerts-entry :is(.btn-primary, .btn-secondary) {
+    .grade-alerts-trigger,
+    .grade-alerts-modal-card,
+    .grade-alerts-modal-body :is(.btn-primary, .btn-secondary) {
+        animation: none;
         transition: none;
     }
 }
@@ -390,10 +486,10 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 8px 12px;
     margin: 0 0 12px;
 }
-.grades-dashboard-header h2 { margin: 0; }
+.grades-dashboard-header h2 { margin: 0; flex: 0 0 auto; }
 .grades-dashboard-header .grade-exam-quick { font-size: 14px; padding-inline: 12px; }
 .grades-dashboard-main .grades-query-toolbar {
     display: grid;
@@ -467,6 +563,18 @@
 .grade-exam-status button { flex-shrink: 0; }
 @media (max-width: 768px) {
     .grades-holiday-notice { margin-bottom: 12px; padding: 9px 12px; }
+    .grades-dashboard-main .grades-dashboard-header {
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    .grades-dashboard-actions {
+        gap: 6px;
+        margin-left: auto;
+    }
+    .grades-dashboard-actions :is(.grade-alerts-trigger, .grade-exam-quick) {
+        font-size: 13px;
+        padding: 8px 10px;
+    }
     .grades-dashboard-main .grades-query-toolbar { grid-template-columns: 1.2fr 1fr 1.2fr 1fr; gap: 4px; margin-bottom: 16px; }
     .grades-query-toolbar > .btn-secondary, .grades-more-queries > summary { padding-inline: 2px; font-size: 14px; gap: 4px; }
     .grades-query-toolbar .grades-more-queries { position: static; }
@@ -517,17 +625,37 @@
     .grades-content .gpa-value { font-size: 19px; }
     .grades-content .gpa-detail-table td { padding: 6px 10px; }
     .grades-content .gpa-detail-table .gpa-cell-value { text-align: right; }
-    .grade-alerts-entry {
-        margin-bottom: 16px;
-        padding: 14px;
+
+    /* Mobile bottom sheet for grade alerts */
+    .grade-alerts-modal {
+        align-items: flex-end;
+        justify-content: center;
+        padding: 0;
     }
-    .grade-alerts-summary {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 12px;
+    .grade-alerts-modal-card {
+        width: 100%;
+        max-width: 100%;
+        max-height: min(88dvh, calc(100dvh - 32px));
+        border-radius: 18px 18px 0 0;
+        border-left: 0;
+        border-right: 0;
+        border-bottom: 0;
+        margin: 0;
     }
-    .grade-alerts-summary-actions {
-        justify-content: flex-start;
+    .grade-alerts-sheet-handle {
+        display: block;
+        width: 36px;
+        height: 4px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--ui-muted) 28%, transparent);
+        margin: 10px auto 2px;
+        flex: 0 0 auto;
+    }
+    .grade-alerts-modal-header {
+        padding: 10px 16px 12px;
+    }
+    .grade-alerts-modal-body {
+        padding: 14px 16px calc(22px + env(safe-area-inset-bottom));
     }
     .grade-alerts-summary-actions :is(.btn-primary, .btn-secondary) {
         flex: 1 1 auto;
@@ -541,7 +669,7 @@
         align-items: stretch;
     }
     .grade-alerts-disable-row .grade-alerts-danger-outline {
-        align-self: flex-start;
+        width: 100%;
     }
 }
 @media (max-width: 480px) {
@@ -554,6 +682,16 @@
         width: 100%;
     }
 }
+@media (max-width: 360px) {
+    .grades-dashboard-actions {
+        width: 100%;
+        margin-left: 0;
+        justify-content: flex-start;
+    }
+    .grades-dashboard-actions :is(.grade-alerts-trigger, .grade-exam-quick) {
+        flex: 1 1 auto;
+    }
+}
 }
 
 @layer components.appearance {
@@ -561,14 +699,23 @@
         color: var(--ui-on-accent);
         background: var(--ui-accent);
     }
-    :where(html[data-ui-template="glass"]) .grades-dashboard-main .grade-alerts-entry {
-        background: var(--glass-light), var(--glass-fill);
-        border: 1px solid var(--glass-edge);
+    :where(html[data-ui-template="glass"]) .grade-alerts-modal-card {
+        background: var(--glass-light), var(--glass-dialog-fill);
+        border-color: var(--glass-edge);
         box-shadow: var(--glass-shadow);
         -webkit-backdrop-filter: var(--glass-blur);
         backdrop-filter: var(--glass-blur);
     }
-    :where(html[data-ui-template="glass"]) .grades-dashboard-main .grade-alerts-check {
+    :where(html[data-ui-template="glass"]) .grade-alerts-modal-card :is(.grade-alerts-check, .grade-alerts-meta) {
         background: color-mix(in srgb, var(--ui-surface) 72%, transparent);
+    }
+    @media (prefers-reduced-motion: no-preference) and (max-width: 768px) {
+        :where(body.urp-app) .grade-alerts-modal.active > .grade-alerts-modal-card {
+            animation: grade-alerts-sheet-in 180ms var(--ui-ease);
+        }
+        @keyframes grade-alerts-sheet-in {
+            from { opacity: 0.7; transform: translateY(20px); }
+            to { opacity: 1; transform: none; }
+        }
     }
 }
