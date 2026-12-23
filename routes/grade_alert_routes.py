@@ -31,6 +31,7 @@ _MAX_JSON_BYTES = 4096
 @grade_alert_bp.after_request
 def _no_store(response):
     response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
     return response
 
 

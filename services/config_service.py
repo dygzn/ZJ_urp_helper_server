@@ -274,13 +274,13 @@ def configure_app_security(app):
     app.secret_key = secrets.token_hex(32) if debug and 'SECRET_KEY' in invalid else secret_key
 
 
-def get_config():
+def get_config(*, fresh=False):
     """获取系统配置"""
     background = _BACKGROUND_CONFIG.get()
-    if background is not None:
+    if not fresh and background is not None:
         return copy.deepcopy(background)
     cache_key = 'urp.config_snapshot'
-    if has_request_context() and cache_key in request.environ:
+    if not fresh and has_request_context() and cache_key in request.environ:
         return copy.deepcopy(request.environ[cache_key])
     default_config = {
         'urp_url': 'http://your-urp-url.com',
@@ -308,7 +308,7 @@ def get_config():
     if not isinstance(config, dict):
         return default_config
     config.setdefault('member_page_enabled', True)
-    if has_request_context():
+    if not fresh and has_request_context():
         request.environ[cache_key] = copy.deepcopy(config)
     return config
 

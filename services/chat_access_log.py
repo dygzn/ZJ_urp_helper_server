@@ -2,6 +2,9 @@
 
 import logging
 import re
+from urllib.parse import unquote
+
+UNSUBSCRIBE_PATH = '/api/grade-alerts/unsubscribe'
 
 _ANSI_ESCAPE = re.compile(r'\x1b\[[0-9;]*m')
 _WERKZEUG_REQUEST = re.compile(
@@ -15,6 +18,8 @@ def skip_chat_poll(method, path, status):
 
 
 def chat_admin_log_path(path):
+    if unquote(path.partition('?')[0]).rstrip('/') == UNSUBSCRIBE_PATH:
+        return UNSUBSCRIBE_PATH
     if not path.startswith('/api/admin/chat/'):
         return None
     if path.startswith('/api/admin/chat/mutes/'):
@@ -36,6 +41,10 @@ class _WerkzeugChatAccessFilter(logging.Filter):
         raw_target = match.group('target')
         status = match.group('status')
         path = raw_target.partition('?')[0]
+        if chat_admin_log_path(path) == UNSUBSCRIBE_PATH:
+            record.msg = f'{method} {UNSUBSCRIBE_PATH} {status}'
+            record.args = ()
+            return True
         if skip_chat_poll(method, path, status):
             return False
         admin_path = chat_admin_log_path(path)

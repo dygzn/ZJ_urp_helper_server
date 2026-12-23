@@ -23,6 +23,28 @@ MAX_CAPTCHA_ATTEMPTS = 8
 _LOGIN_DEADLINE = ContextVar('urp_login_deadline', default=None)
 
 
+_REQUEST_GUARD = ContextVar('urp_request_guard', default=None)
+
+
+class URPRequestCancelled(RuntimeError):
+    """调用方在一次新访问前撤销了许可。"""
+
+
+@contextmanager
+def guard_urp_requests(guard):
+    token = _REQUEST_GUARD.set(guard)
+    try:
+        yield
+    finally:
+        _REQUEST_GUARD.reset(token)
+
+
+def check_urp_request():
+    guard = _REQUEST_GUARD.get()
+    if guard is not None and not guard():
+        raise URPRequestCancelled('本次后台查询已取消。')
+
+
 class _LoginBudgetExhausted(requests.Timeout):
     pass
 
@@ -209,6 +231,7 @@ def _reject_cross_origin_redirect(response, **_):
     # Requests 在跟随跳转前调用响应钩子，因此 307/308 也无法重放密码。
     if not response.is_redirect:
         return
+    check_urp_request()
     try:
         # 与 Requests 解析 Location 的规则一致。
         location = response.headers['Location'].encode('latin-1').decode('utf-8')
@@ -222,6 +245,7 @@ def _reject_cross_origin_redirect(response, **_):
 
 
 def _request_with_origin_guard(send, origin, url, *args, **kwargs):
+    check_urp_request()
     if origin is not None:
         if _http_origin(url) != origin:
             raise requests.RequestException('请求地址与教务线路不一致。')
@@ -472,6 +496,8 @@ class URP_login:
                 _logger.warning('教务登录失败: reason=%s HTTP=%s', reason, last_response.status_code)
                 return False, _LOGIN_FAILURE_MESSAGES[reason], None
             return False, '登录验证码自动识别未成功，请重试。', None
+        except URPRequestCancelled:
+            raise
         except _LoginBudgetExhausted:
             message = '学校教务系统响应超时，请稍后重试。'
         except requests.Timeout:
@@ -511,6 +537,8 @@ class URP_login:
                 # 通过首页确认登录表单，不能把这种状态永久归为网络不可用。
                 response = self._request(self.x.get, self._url(), timeout=_request_timeout(5))
                 result = self._classify_login_probe(response, allow_home_frameset=True)
+        except URPRequestCancelled:
+            raise
         except Exception:
             self.login_check_uncertain = True
             self.probe_uncertain = True

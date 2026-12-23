@@ -242,6 +242,7 @@ def _create_grade_alert_schema(conn, db_type):
         schedule_mtime_ns BIGINT NOT NULL DEFAULT 0,
         schedule_semester VARCHAR(64) NOT NULL DEFAULT '',
         last_checked_at VARCHAR(32),
+        last_attempt_at VARCHAR(32),
         last_notified_at VARCHAR(32),
         last_sentinel_at VARCHAR(32),
         next_check_after VARCHAR(32),
@@ -252,6 +253,10 @@ def _create_grade_alert_schema(conn, db_type):
         version BIGINT NOT NULL DEFAULT 1,
         created_at VARCHAR(32) NOT NULL,
         updated_at VARCHAR(32) NOT NULL
+    ){suffix}''')
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_email_limits (
+        email_hash VARCHAR(64) PRIMARY KEY,
+        touched_at BIGINT NOT NULL
     ){suffix}''')
     conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_verification_codes (
         id {primary_id},
@@ -861,6 +866,7 @@ def _create_indexes(conn):
         'CREATE INDEX idx_grade_alert_codes_email_time ON grade_alert_verification_codes(email_hash, created_at)',
         'CREATE INDEX idx_grade_alert_codes_expires ON grade_alert_verification_codes(expires_at)',
         'CREATE INDEX idx_grade_alert_courses_group ON grade_alert_courses(semester_key, course_no, course_seq)',
+        'CREATE UNIQUE INDEX idx_grade_alert_delivery_uid ON grade_alert_deliveries(delivery_uid)',
         'CREATE INDEX idx_grade_alert_deliveries_status ON grade_alert_deliveries(status, next_retry_at)',
         'CREATE INDEX idx_grade_alert_deliveries_user ON grade_alert_deliveries(username, created_at)',
         'CREATE INDEX idx_grade_alert_deliveries_sending ON grade_alert_deliveries(status, sending_lease_until)',
@@ -1182,7 +1188,7 @@ MIGRATION_TABLES = {
     'grade_alert_subscriptions': [
         'username', 'state', 'email', 'email_hash', 'include_scores', 'consent_version', 'consent_at',
         'baseline_ready', 'baseline_semester', 'baseline_source', 'baseline_updated_at', 'schedule_mtime_ns', 'schedule_semester',
-        'last_checked_at', 'last_notified_at', 'last_sentinel_at', 'next_check_after', 'pause_reason',
+        'last_checked_at', 'last_attempt_at', 'last_notified_at', 'last_sentinel_at', 'next_check_after', 'pause_reason',
         'status_message', 'bounce_count', 'last_bounce_at', 'version', 'created_at', 'updated_at',
     ],
     'grade_alert_baselines': [
@@ -1221,6 +1227,7 @@ def _migrate_grade_alert_columns(conn, db_type):
         "ALTER TABLE grade_alert_subscriptions ADD COLUMN baseline_source VARCHAR(24) NOT NULL DEFAULT ''",
         "ALTER TABLE grade_alert_subscriptions ADD COLUMN schedule_semester VARCHAR(64) NOT NULL DEFAULT ''",
         'ALTER TABLE grade_alert_subscriptions ADD COLUMN schedule_mtime_ns BIGINT NOT NULL DEFAULT 0',
+        'ALTER TABLE grade_alert_subscriptions ADD COLUMN last_attempt_at VARCHAR(32)',
         'ALTER TABLE grade_alert_subscriptions ADD COLUMN version BIGINT NOT NULL DEFAULT 1',
         "ALTER TABLE grade_alert_deliveries ADD COLUMN delivery_uid VARCHAR(64) NOT NULL DEFAULT ''",
         'ALTER TABLE grade_alert_deliveries ADD COLUMN subscription_version BIGINT NOT NULL DEFAULT 0',
@@ -1231,21 +1238,64 @@ def _migrate_grade_alert_columns(conn, db_type):
     ]
     for sql in migrations:
         _exec_ignore(conn, sql)
+    for row in conn.execute("SELECT id FROM grade_alert_deliveries WHERE delivery_uid=''").fetchall():
+        conn.execute("UPDATE grade_alert_deliveries SET delivery_uid=? WHERE id=? AND delivery_uid=''",
+                     ('legacy-' + str(row['id']), row['id']))
+    _scrub_imported_alerts(conn)
+
+
+def _scrub_imported_alerts(conn):
     # 旧版本默认将成绩写入隐藏分数的基线与投递。升级时清除，保留正常去重指纹。
     conn.execute("UPDATE grade_alert_baselines SET score='' WHERE score<>'' AND username IN "
                  "(SELECT username FROM grade_alert_subscriptions WHERE include_scores=0)")
-    rows = conn.execute("SELECT id,payload_json FROM grade_alert_deliveries "
-                        "WHERE include_scores=0 AND payload_json LIKE ?", ('%"score"%',)).fetchall()
+    rows = conn.execute("SELECT id,payload_json,include_scores FROM grade_alert_deliveries "
+                        "WHERE (include_scores=0 AND payload_json LIKE ?) OR payload_json LIKE ?",
+                        ('%"score"%','%"score_hash"%')).fetchall()
     for row in rows:
         try:
             data = json.loads(row['payload_json'])
             for item in data['items']:
-                item.pop('score', None)
-                item.pop('credit', None)
+                item.pop('score_hash', None)
+                if not row['include_scores']:
+                    item.pop('score', None)
+                    item.pop('credit', None)
         except (KeyError, AttributeError, TypeError, ValueError):
             data = {}
         conn.execute('UPDATE grade_alert_deliveries SET payload_json=? WHERE id=? AND payload_json=?',
                      (json.dumps(data, ensure_ascii=False), row['id'], row['payload_json']))
+
+    # 将旧短摘要按账号、学期和课程加密钥转换，重放旧副本仍使用相同去重键。
+    for table in ('grade_alert_baselines', 'grade_alert_notified_items'):
+        legacy = conn.execute(f"SELECT username,semester,course_key,score_hash FROM {table} "
+                              "WHERE LENGTH(score_hash)=32").fetchall()
+        for row in legacy:
+            from services.grade_alert_service import scoped_score_hash
+            key = tuple(row[col] for col in ('username', 'semester', 'course_key', 'score_hash'))
+            conn.execute(f"UPDATE {table} SET score_hash=? WHERE username=? AND semester=? AND course_key=? AND score_hash=?",
+                         (scoped_score_hash(*key), *key))
+
+
+def _merge_alert_deliveries(target, columns, rows):
+    """只有同 ID、同 UID、同账号的重放可跳过。拒绝隐式改写关联投递 ID。"""
+    columns = list(columns)
+    if 'delivery_uid' not in columns:
+        columns.append('delivery_uid')
+    sql = f"INSERT INTO grade_alert_deliveries ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})"
+    suffix = '' if isinstance(target, sqlite3.Connection) else ' FOR UPDATE'
+    count = 0
+    for source in rows:
+        row = dict(source)
+        uid = row['delivery_uid'] = row.get('delivery_uid') or 'legacy-' + str(row['id'])
+        matches = target.execute('SELECT id,delivery_uid,username,email,created_at FROM grade_alert_deliveries '
+                                 'WHERE id=? OR delivery_uid=?' + suffix, (row['id'],uid)).fetchall()
+        if matches:
+            if len(matches) != 1 or any(matches[0][key] != row[key]
+                                       for key in ('id','delivery_uid','username','email','created_at')):
+                raise ValueError('成绩提醒投递 ID 或 UID 冲突，拒绝合并，请先核对来源和目标记录')
+            continue
+        target.execute(sql, tuple(row[col] for col in columns))
+        count += 1
+    return count
 
 
 CHAT_MIGRATION_TABLES = {
@@ -1414,8 +1464,19 @@ def migrate_sqlite_to_current_database(sqlite_path=None):
                                           for index, value in enumerate(row_values))
                                     for row_values in values
                                 ]
-                        target.executemany(insert_sql, values)
-                        result[table] = len(values)
+                        if table in ('grade_alert_baselines', 'grade_alert_notified_items') and 'score_hash' in usable_columns:
+                            from services.grade_alert_service import scoped_score_hash
+                            values = [
+                                tuple(scoped_score_hash(row['username'], row['semester'], row['course_key'], row[col])
+                                      if col == 'score_hash' and len(row[col] or '') == 32 else row[col]
+                                      for col in usable_columns)
+                                for row in rows
+                            ]
+                        if table == 'grade_alert_deliveries':
+                            result[table] = _merge_alert_deliveries(target, usable_columns, rows)
+                        else:
+                            inserted = target.executemany(insert_sql, values)
+                            result[table] = inserted.rowcount if table.startswith('grade_alert_') else len(values)
                         if account_rows is not None:
                             if account_rows:
                                 target.executemany(
@@ -1434,6 +1495,7 @@ def migrate_sqlite_to_current_database(sqlite_path=None):
                 # 时，必须在 users/user_account 已复制完成后再提升一次旧关系，
                 # 否则目标库只会有兼容表而新接口仍看不到绑定。
                 _migrate_legacy_wechat_bindings(target)
+                _scrub_imported_alerts(target)
         finally:
             source.close()
     except Exception as exc:

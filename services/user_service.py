@@ -182,6 +182,9 @@ def bind_user(device_id, username, password, invitation_token=None, *, verify_sa
             INSERT OR REPLACE INTO users (device_id, username, password, bind_time)
             VALUES (?, ?, ?, ?)
         ''', (device_id, username, '', now))
+        if not verify_saved:
+            from services.grade_alert_service import account_login_restored
+            account_login_restored(conn, username, now)
         if previous_username and previous_username != username:
             from services.grade_alert_service import handle_account_unbound
             handle_account_unbound(previous_username, conn=conn)

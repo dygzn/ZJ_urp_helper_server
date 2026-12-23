@@ -1,5 +1,8 @@
 """出成绩邮件提醒的 SMTP 安全配置、邮件构造、脱敏、HTTPS 域名校验与不透明退订令牌模块。"""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from email import policy
 from email.message import EmailMessage
 from email.utils import formataddr
 import hashlib
@@ -286,7 +289,7 @@ def build_grade_alert_email(
     recipient = normalize_email(to_email)
     items = list(new_items or ())
     count = len(items)
-    msg = EmailMessage()
+    msg = EmailMessage(policy=policy.SMTP.clone(max_line_length=512))
     msg['Subject'] = f'【URP 教务助手】您有 {count} 门课程发布新成绩'
     msg['From'] = formataddr((cfg.from_name, cfg.from_email))
     msg['To'] = recipient
@@ -348,45 +351,63 @@ def _classify_smtp_error(exc):
     return MailSystemError(f'邮件发送系统异常（{type(exc).__name__}）')
 
 
-def send_email(message, *, config=None, transport=None):
-    """通过安全 SMTP（或注入的测试替身）发送一封邮件。"""
-    cfg = validate_smtp_config(config)
-    if transport is not None:
-        try:
-            return transport(message, cfg)
-        except MailDeliveryError:
-            raise
-        except smtplib.SMTPServerDisconnected as exc:
-            raise MailOutcomeUnknown('SMTP 交接时断线，等待对账') from exc
-        except Exception as exc:
-            raise _classify_smtp_error(exc) from exc
+_HANDOFF = ContextVar('grade_alert_handoff', default=None)
 
-    tls_context = ssl.create_default_context()
+
+@contextmanager
+def before_smtp_handoff(callback):
+    """只约束当前发送流程，不改变验证码发送及可注入 transport 的调用约定。"""
+    token = _HANDOFF.set(callback)
+    try:
+        yield
+    finally:
+        _HANDOFF.reset(token)
+
+
+def send_email(message, *, config=None, transport=None):
+    """连接和认证完成后才提交交接意图。明确拒收优先于 OSError 判断。"""
+    cfg = validate_smtp_config(config)
     client = None
     try:
-        if cfg.security == 'ssl':
-            client = smtplib.SMTP_SSL(cfg.host, cfg.port, timeout=cfg.timeout, context=tls_context)
-        else:
-            client = smtplib.SMTP(cfg.host, cfg.port, timeout=cfg.timeout)
-            if cfg.security == 'starttls':
-                client.ehlo()
-                client.starttls(context=tls_context)
-                client.ehlo()
-        if cfg.username:
-            client.login(cfg.username, cfg.password)
+        if transport is None:
+            try:
+                tls_context = ssl.create_default_context()
+                if cfg.security == 'ssl':
+                    client = smtplib.SMTP_SSL(cfg.host, cfg.port, timeout=cfg.timeout, context=tls_context)
+                else:
+                    client = smtplib.SMTP(cfg.host, cfg.port, timeout=cfg.timeout)
+                    if cfg.security == 'starttls':
+                        client.ehlo()
+                        client.starttls(context=tls_context)
+                        client.ehlo()
+                if cfg.username:
+                    client.login(cfg.username, cfg.password)
+            except Exception as exc:
+                raise _classify_smtp_error(exc) from exc
+
+        handoff = _HANDOFF.get()
+        if handoff is not None and not handoff():
+            return False
         try:
+            if transport is not None:
+                return transport(message, cfg)
             client.send_message(message)
-        except (smtplib.SMTPServerDisconnected, OSError) as exc:
+        except MailDeliveryError:
+            raise
+        except (smtplib.SMTPRecipientsRefused, smtplib.SMTPResponseException) as exc:
+            raise _classify_smtp_error(exc) from exc
+        except smtplib.SMTPServerDisconnected as exc:
             raise MailOutcomeUnknown('SMTP 交接时断线，等待对账') from exc
-    except MailDeliveryError:
-        raise
-    except Exception as exc:
-        raise _classify_smtp_error(exc) from exc
+        except smtplib.SMTPException as exc:
+            raise _classify_smtp_error(exc) from exc
+        except OSError as exc:
+            raise MailOutcomeUnknown('SMTP 交接结果未知，等待对账') from exc
+        except Exception as exc:
+            raise _classify_smtp_error(exc) from exc
     finally:
         if client is not None:
-            # DATA 已明确成功时，QUIT 断线不应让业务重发。
             try:
                 client.quit()
-            except (smtplib.SMTPException, OSError):
+            except OSError:
                 client.close()
     return True

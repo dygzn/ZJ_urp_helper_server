@@ -50,6 +50,9 @@ def bind_account(openid, username, password, *, verify_saved=False):
             if 'unique' in str(exc).lower() or getattr(exc, 'args', [None])[0] == 1062:
                 raise BindingConflict('该学号已绑定其他微信，请先解绑') from exc
             raise
+        if not verify_saved:
+            from services.grade_alert_service import account_login_restored
+            account_login_restored(conn, username, now)
         if cursor.rowcount == 0:
             row = conn.execute('SELECT username FROM wechat_account_bindings WHERE openid = ?', (openid,)).fetchone()
             if not row or row['username'] != username:

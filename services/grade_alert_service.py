@@ -5,7 +5,8 @@
 教学班索引刷新、本人新增合并去重、SMTP 交接与撤权串行化、sending 宕机恢复与对账、
 不透明退订令牌、系统故障与收件人退信分离、以及前台主动查分复用。
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import wraps
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -32,6 +33,7 @@ from services.grade_alert_mail import (
     MailPermanentError,
     MailSoftBounceError,
     MailOutcomeUnknown,
+    before_smtp_handoff,
     build_grade_alert_email,
     build_unsubscribe_url,
     build_verification_email,
@@ -57,7 +59,7 @@ from services.urp_service import (
 )
 from urp.login import (
     URP_login,
-    URPSessionExpiredError,
+    URPSessionExpiredError, URPRequestCancelled, check_urp_request, guard_urp_requests,
     UpstreamUnavailableMessage,
     _LOGIN_FAILURE_MESSAGES,
     _limit_login_deadline,
@@ -155,7 +157,6 @@ class NormalizedGradeItem:
             'course_no': self.course_no,
             'course_seq': self.course_seq,
             'course_name': self.course_name,
-            'score_hash': self.score_hash,
             'source': self.source,
         }
         if include_scores:
@@ -199,6 +200,20 @@ def _begin_write(conn):
 
 def _for_update_clause(conn):
     return '' if isinstance(conn, sqlite3.Connection) else ' FOR UPDATE'
+
+
+def _retry_short_transaction(operation):
+    """仅重试已回滚、无网络副作用的事务，最多补试两次。"""
+    @wraps(operation)
+    def run(*args, **kwargs):
+        for attempt in range(3):
+            try:
+                return operation(*args, **kwargs)
+            except Exception as exc:
+                if not exc.args or exc.args[0] not in (1205, 1213) or attempt == 2:
+                    raise
+                time.sleep(.025 * (2 ** attempt))
+    return run
 
 
 def _lock_account_row(conn, username):
@@ -504,6 +519,14 @@ def _cancel_user_pending_work(conn, username, *, reason, now_iso, now_ts):
         )
 
 
+def account_login_restored(conn, username, now):
+    """仅已在线校验的新凭据解除熔断，重新授权之前保持停查。"""
+    conn.execute("DELETE FROM grade_alert_login_limits WHERE username=?", (username,))
+    conn.execute("UPDATE grade_alert_subscriptions SET state='paused',pause_reason='reauthorization_required',"
+                 "status_message='教务登录已恢复，请重新验证邮箱并授权开启。',version=version+1,updated_at=? "
+                 "WHERE username=? AND state='relogin'", (now, username))
+
+
 def handle_account_unbound(username, *, conn=None, now_ts=None):
     """当学号在 Web 与微信均无剩余持久绑定时，原子停用提醒、递增值版本并取消待发队列。异常绝不静默吞掉。"""
     if not username:
@@ -668,6 +691,24 @@ def send_verification_code(user, raw_email, *, mail_transport=None, smtp_config=
     except ValueError as exc:
         raise GradeAlertError(str(exc), status=400, code='INVALID_EMAIL') from exc
 
+    code_id, code, ts = _reserve_verification_code(user, normalized, now_ts)
+    try:
+        message = build_verification_email(normalized, code, ttl_minutes=CODE_TTL_SECONDS // 60, config=smtp_config)
+        send_email(message, config=smtp_config, transport=mail_transport)
+    except (MailConfigError, MailDeliveryError) as exc:
+        with get_db() as conn:
+            conn.execute(
+                'UPDATE grade_alert_verification_codes SET used_at = ? WHERE id = ? AND used_at IS NULL',
+                (ts, code_id),
+            )
+        _logger.warning('grade_alert_send_code_failed email=%s error=%s', mask_email(normalized), type(exc).__name__)
+        raise GradeAlertError(f'验证码邮件发送失败：{exc}', status=503, code='MAIL_SEND_FAILED') from exc
+
+    return {'ok': True, 'message': f'验证码已发送至 {mask_email(normalized)}，10 分钟内有效。'}
+
+
+@_retry_short_transaction
+def _reserve_verification_code(user, normalized, now_ts):
     ts = _now_epoch(now_ts)
     ehash = email_hash(normalized)
     code = f'{secrets.randbelow(1000000):06d}'
@@ -679,8 +720,9 @@ def send_verification_code(user, raw_email, *, mail_transport=None, smtp_config=
         username, _ = _require_eligible_member_user(conn, user)
         lock_suffix = _for_update_clause(conn)
 
-        conn.execute('DELETE FROM grade_alert_verification_codes WHERE created_at < ?', (ts - 86400 * 2,))
-
+        # 不依赖空区间间隙锁。先锁账号，再串行化所有账号对同一邮箱的限流读写。
+        conn.execute('INSERT OR IGNORE INTO grade_alert_email_limits (email_hash,touched_at) VALUES (?,?)', (ehash,ts))
+        conn.execute('UPDATE grade_alert_email_limits SET touched_at=? WHERE email_hash=?', (ts,ehash))
         # MySQL RR 下通过 FOR UPDATE 锁定读防止并发穿透冷却和小时/日限额
         recent_user = conn.execute(
             'SELECT created_at FROM grade_alert_verification_codes '
@@ -741,23 +783,10 @@ def send_verification_code(user, raw_email, *, mail_transport=None, smtp_config=
                VALUES (?, ?, ?, ?, 0, ?, ?, NULL, ?)''',
             (username, normalized, ehash, code_hash, CODE_MAX_ATTEMPTS, ts + CODE_TTL_SECONDS, ts),
         )
-        code_id = cursor.lastrowid
-
-    try:
-        message = build_verification_email(normalized, code, ttl_minutes=CODE_TTL_SECONDS // 60, config=smtp_config)
-        send_email(message, config=smtp_config, transport=mail_transport)
-    except (MailConfigError, MailDeliveryError) as exc:
-        with get_db() as conn:
-            conn.execute(
-                'UPDATE grade_alert_verification_codes SET used_at = ? WHERE id = ? AND used_at IS NULL',
-                (ts, code_id),
-            )
-        _logger.warning('grade_alert_send_code_failed email=%s error=%s', mask_email(normalized), type(exc).__name__)
-        raise GradeAlertError(f'验证码邮件发送失败：{exc}', status=503, code='MAIL_SEND_FAILED') from exc
-
-    return {'ok': True, 'message': f'验证码已发送至 {mask_email(normalized)}，10 分钟内有效。'}
+        return cursor.lastrowid, code, ts
 
 
+@_retry_short_transaction
 def _verify_code_or_persist_penalty(username, normalized_email, raw_code, now_ts):
     """核验最新有效验证码；错码、过期或超限均在独立提交中持久落库，绝不因抛错回滚扣次。"""
     code = str(raw_code or '').strip()
@@ -921,10 +950,36 @@ def refresh_user_schedule_index(username, *, now_ts=None):
         return 0
 
 
+def scoped_score_hash(username, semester, course_key, score_digest):
+    """对规范成绩的短摘要做分域 HMAC，也支持旧库无明文迁移。"""
+    value = json.dumps(['grade-score-v1', username, semester, course_key, score_digest], ensure_ascii=False)
+    return hmac.new(_verification_secret().encode(), value.encode(), hashlib.sha256).hexdigest()
+
+
+def _published_items(conn, username, snapshot):
+    """仅以本人的唯一教学班补齐序号。持久指纹按用户、学期和课程隔离。"""
+    classes = {}
+    for row in conn.execute("SELECT course_no,course_seq FROM grade_alert_courses "
+                            "WHERE username=? AND semester_key=? AND course_seq<>''",
+                            (username,snapshot.semester_key)).fetchall():
+        classes.setdefault(row['course_no'], set()).add(row['course_seq'])
+    published = {}
+    for item in snapshot.items:
+        if not item.score or item.semester != snapshot.semester_key:
+            continue
+        options = classes.get(item.course_no, ())
+        if not item.course_seq and len(options) == 1:
+            seq = next(iter(options))
+            item = replace(item, course_seq=seq, course_key=canonical_course_key(item.course_no,seq,item.course_name))
+        digest = scoped_score_hash(username, item.semester, item.course_key, score_fingerprint(item.score))
+        published.setdefault(item.course_key, replace(item, score_hash=digest))
+    return list(published.values())
+
+
 def _sync_courses_from_items(conn, username, semester_key, items, *, now_iso):
     rows = []
     for item in items:
-        if item.course_no:
+        if item.course_no and item.course_seq:
             rows.append((
                 username, semester_key, item.course_key, item.course_no, item.course_seq, item.course_name, now_iso,
             ))
@@ -937,6 +992,7 @@ def _sync_courses_from_items(conn, username, semester_key, items, *, now_iso):
         )
 
 
+@_retry_short_transaction
 def _acquire_account_relogin_slot(username, stored_password, deadline_seconds):
     """首开与调度进程共用同一账号限额。新绑定的凭据可解除旧密码熔断。"""
     owner = uuid.uuid4().hex
@@ -962,6 +1018,7 @@ def _acquire_account_relogin_slot(username, stored_password, deadline_seconds):
     return owner
 
 
+@_retry_short_transaction
 def _release_account_relogin_slot(username, owner, blocked):
     with get_db() as conn:
         conn.execute("UPDATE grade_alert_login_limits SET lease_until=0,owner_id='',blocked=? "
@@ -988,6 +1045,7 @@ def _ensure_background_urp_login(username, stored_password, *, config=None, forc
                 with _lease_transport_context(target_url, None, cfg):
                     probe = URP_login(target_url, username, stored_password, stored_password=True)
                     try:
+                        check_urp_request()
                         if probe.is_logined():
                             _record_session_verified(username, target_url)
                             return target_url
@@ -1003,10 +1061,12 @@ def _ensure_background_urp_login(username, stored_password, *, config=None, forc
             except CredentialError as exc:
                 raise GradeAlertFetchError('credentials', '已保存的教务密码无法解密，请重新登录绑定。') from exc
 
+            check_urp_request()
             owner = _acquire_account_relogin_slot(username, stored_password, deadline_seconds)
             blocked = ''
             try:
                 if not force_relogin and not uncertain:
+                    check_urp_request()
                     delete_user_cookies(username, target_url)
 
                 last_err = '暂时无法连接学校教务系统，请稍后重试。'
@@ -1014,6 +1074,7 @@ def _ensure_background_urp_login(username, stored_password, *, config=None, forc
                     with _lease_transport_context(line, None, cfg):
                         helper = URP_login(line, username, stored_password, stored_password=True)
                         try:
+                            check_urp_request()
                             success, message, _ = helper.login()
                         finally:
                             helper.x.close()
@@ -1041,6 +1102,7 @@ def fetch_trusted_grade_snapshot(username, stored_password, *, config=None, urp_
     """拉取可信完整当前学期成绩快照；切源时严格限定当前学期，绝不混入旧学期及历史挂科。"""
     cfg = config if config is not None else get_config()
     if urp_fetcher is not None:
+        check_urp_request()
         return urp_fetcher(username, stored_password, cfg)
 
     target_sem = current_semester_key(cfg)
@@ -1048,12 +1110,14 @@ def fetch_trusted_grade_snapshot(username, stored_password, *, config=None, urp_
         raise GradeAlertFetchError('transient', '无法识别当前学期')
     with isolate_background_urp_traffic(), use_config_snapshot(cfg):
         for attempt in range(2):
+            check_urp_request()
             url = _ensure_background_urp_login(
                 username, stored_password, config=cfg, force_relogin=(attempt > 0),
             )
             query = URP_query(url, username)
             try:
                 try:
+                    check_urp_request()
                     raw_current = query.score_current_semester()
                     items = normalize_grade_items(raw_current, semester_key=target_sem, source='current')
                     return GradeSnapshot(semester_key=target_sem, semester_label=target_sem, items=items, source='current')
@@ -1061,6 +1125,7 @@ def fetch_trusted_grade_snapshot(username, stored_password, *, config=None, urp_
                     if '本学期成绩查询未打开' not in str(exc):
                         raise
                     # 切源回退：仅当总览中存在明确对应当前学期的条目才读取及格成绩；绝不回退旧学期！
+                    check_urp_request()
                     semesters = [s for s in query.get_semesters() if s]
                     matched_label = next(
                         (s for s in semesters if normalize_semester_key(s, cfg, strict=True) == target_sem),
@@ -1068,8 +1133,10 @@ def fetch_trusted_grade_snapshot(username, stored_password, *, config=None, urp_
                     )
                     if not matched_label:
                         return GradeSnapshot(target_sem, '', (), 'unconfirmed')
+                    check_urp_request()
                     passed_raw = query.score_by_semester(matched_label)
                     # 仅纳入考试日期明确落在当前学期时间窗内的尚不及格记录，绝不混入全部历史挂科！
+                    check_urp_request()
                     raw_failed = (query.score_failed() or {}).get('current', [])
                     filtered_failed = [
                         row for row in raw_failed
@@ -1086,6 +1153,8 @@ def fetch_trusted_grade_snapshot(username, stored_password, *, config=None, urp_
                         items=tuple(merged.values()),
                         source='overview',
                     )
+            except URPRequestCancelled:
+                raise
             except URPSessionExpiredError:
                 if attempt == 0:
                     continue
@@ -1244,8 +1313,26 @@ def enable_grade_alert(
 
     # 释放数据库连接后访问 URP 拉取可信完整当前学期基线
     cfg = get_config()
+    def still_reserved():
+        if not is_grade_alert_service_available(smtp_config) or current_semester_key(get_config(fresh=True)) != current_semester_key(cfg):
+            return False
+        with get_db() as conn:
+            _lock_account_row(conn, username)
+            row = conn.execute('SELECT version FROM grade_alert_subscriptions WHERE username=?'
+                               + _for_update_clause(conn), (username,)).fetchone()
+            if not row or row['version'] != reserved_version:
+                return False
+            try:
+                return _require_eligible_member_user(conn, user)[1] == stored_password
+            except GradeAlertError:
+                return False
+
     try:
-        snapshot = fetch_trusted_grade_snapshot(username, stored_password, config=cfg, urp_fetcher=urp_fetcher)
+        with guard_urp_requests(still_reserved):
+            snapshot = fetch_trusted_grade_snapshot(username, stored_password, config=cfg, urp_fetcher=urp_fetcher)
+            check_urp_request()
+    except URPRequestCancelled as exc:
+        raise GradeAlertError('开启过程中授权或账号已变化，请刷新后重试。', status=409, code='CONCURRENT_MODIFICATION') from exc
     except GradeAlertFetchError as exc:
         _logger.warning('grade_alert_baseline_failed kind=%s', exc.kind)
         if exc.kind in ('credentials', 'locked'):
@@ -1278,7 +1365,8 @@ def enable_grade_alert(
         _consume_code_atomic(conn, code_id, username, ehash, now_ts)
 
         # 写入基线：过滤掉空占位成绩；隐藏分数时不持久化明文 score
-        published_items = [item for item in snapshot.items if item.score]
+        sync_user_courses_from_schedule(conn, username, config=cfg, now_ts=ts_end, force=True)
+        published_items = _published_items(conn, username, snapshot)
         conn.execute(
             'DELETE FROM grade_alert_baselines WHERE username = ? AND semester = ?',
             (username, snapshot.semester_key),
@@ -1327,12 +1415,12 @@ def enable_grade_alert(
         if cursor.rowcount != 1:
             raise GradeAlertError('开启过程中提醒状态已变化，请刷新核对。', status=409, code='CONCURRENT_MODIFICATION')
 
-        sync_user_courses_from_schedule(conn, username, config=cfg, now_ts=ts_end, force=True)
         _sync_courses_from_items(conn, username, snapshot.semester_key, published_items, now_iso=iso_end)
 
     return {'ok': True, 'message': f'出成绩邮件提醒已开启（已建立初始成绩基线，共 {len(published_items)} 门课程）。'}
 
 
+@_retry_short_transaction
 def disable_grade_alert(user, *, now_ts=None):
     """主动关闭出成绩提醒，与 SMTP 交接串行、递增版本号并取消待发队列。"""
     if not user or user.get('temporary'):
@@ -1346,7 +1434,12 @@ def disable_grade_alert(user, *, now_ts=None):
             'SELECT * FROM grade_alert_subscriptions WHERE username = ?' + _for_update_clause(conn),
             (username,),
         ).fetchone()
-        if sub:
+        if not _origin_device_still_bound(conn, user):
+            raise GradeAlertError('当前设备已解绑。', status=403, code='PERSISTENT_BINDING_REQUIRED')
+        if not sub:
+            conn.execute("INSERT INTO grade_alert_subscriptions (username,state,pause_reason,created_at,updated_at) "
+                         "VALUES (?,'off','user_disabled',?,?)", (username, iso, iso))
+        else:
             conn.execute(
                 "UPDATE grade_alert_subscriptions SET state = 'off', pause_reason = 'user_disabled', "
                 "status_message = ?, version = version + 1, updated_at = ? WHERE username = ?",
@@ -1392,6 +1485,7 @@ def lookup_unsubscribe_token(token, *, now_ts=None):
         return dict(row)
 
 
+@_retry_short_transaction
 def unsubscribe_by_token(token, *, now_ts=None):
     """通过不透明随机退订标识一键退订；条件更新防止旧邮箱令牌影响换绑后的新订阅。"""
     thash = unsubscribe_token_hash(token)
@@ -1502,7 +1596,7 @@ def diff_snapshot_and_queue_delivery(
     ).fetchall())
 
     # 过滤空占位成绩（'' / '--' / '暂未公布' 等），仅对已公布真实成绩做新增判定与基线更新
-    published_items = [item for item in snapshot.items if item.score]
+    published_items = _published_items(conn, username, snapshot)
 
     detected = []
     for item in published_items:
@@ -1558,17 +1652,15 @@ def diff_snapshot_and_queue_delivery(
                         username, item.semester, prev['course_key'],
                     ),
                 )
-            if prev['score_hash'] != item.score_hash:
-                detected.append(item)
+            # 已发布课程仅更新基线，改分或旧摘要校准不触发通知。
 
     _sync_courses_from_items(conn, username, snapshot.semester_key, published_items, now_iso=iso)
-    # 前台总览与分学期查询可能仅覆盖部分课程，不能更改后台完整快照的来源。
-    trusted_source = snapshot.source if notify_self else sub['baseline_source']
-    conn.execute(
-        'UPDATE grade_alert_subscriptions SET last_checked_at = ?, baseline_semester = ?, '
-        'baseline_source = ?, baseline_updated_at = ?, updated_at = ? WHERE username = ? AND version = ?',
-        (iso, snapshot.semester_key, trusted_source, iso, iso, username, sub_version),
-    )
+    if notify_self:
+        conn.execute(
+            'UPDATE grade_alert_subscriptions SET last_checked_at=?, baseline_semester=?, '
+            'baseline_source=?, baseline_updated_at=?, updated_at=? WHERE username=? AND version=?',
+            (iso, snapshot.semester_key, snapshot.source, iso, iso, username, sub_version),
+        )
 
     # 当前成绩与总览的覆盖范围不同。切换时先校准已有成绩，下一次同源变化才通知。
     if sub['baseline_source'] != snapshot.source or sub['baseline_semester'] != snapshot.semester_key:
@@ -1663,7 +1755,7 @@ def enqueue_fanout_for_detected(conn, source_username, semester_key, detected_it
         'SELECT username, course_no, course_seq FROM grade_alert_courses WHERE semester_key = ?',
         (semester_key,),
     ).fetchall()
-    users_with_courses = {row['username'] for row in course_rows}
+    users_with_courses = {row['username'] for row in course_rows if row['course_seq']}
     by_teaching_class = {}
     for row in course_rows:
         if row['username'] in active_users and row['course_no']:
@@ -1674,20 +1766,24 @@ def enqueue_fanout_for_detected(conn, source_username, semester_key, detected_it
         if not item.score:
             continue
         targets = set()
-        if item.course_no:
+        if item.course_no and item.course_seq:
             group_key = f'tc:{semester_key}:{item.course_no}:{item.course_seq}'
-            targets.update(by_teaching_class.get((item.course_no, item.course_seq), set()))
-            if not item.course_seq:
-                for (cno, _), members in by_teaching_class.items():
-                    if cno == item.course_no:
-                        targets.update(members)
+            targets.update(by_teaching_class.get((item.course_no,item.course_seq), set()))
         else:
             group_key = src_prefix or f'course:{semester_key}:{item.course_key}'
 
         if src_prefix:
-            for candidate in active_users - users_with_courses:
-                if verified_class_group(candidate) == src_prefix:
-                    targets.add(candidate)
+            # 仅缺序号的一侧可回退同前缀，已知不同教学班绝不跨班。
+            fallback = active_users - users_with_courses
+            if item.course_no:
+                known = {u for (number, seq), members in by_teaching_class.items()
+                         if number == item.course_no and seq for u in members}
+                fallback |= by_teaching_class.get((item.course_no, ''), set()) - known
+                if not item.course_seq:
+                    for (number, _), members in by_teaching_class.items():
+                        if number == item.course_no:
+                            fallback = fallback | members
+            targets.update(u for u in fallback if verified_class_group(u) == src_prefix)
 
         # 排除已在该学期基线中拥有此课程记录的用户（使用 score_hash 非空判断，兼容隐藏分数模式！）
         already_have = {
@@ -1713,7 +1809,7 @@ def enqueue_fanout_for_detected(conn, source_username, semester_key, detected_it
 
 def record_active_grade_observation(username, raw_items, *, semester='', source='current', failed_items=(), now_ts=None):
     """复用活跃订阅者在前台主动查分得到的实时结果，更新基线并触发同教学班免费哨兵扇出。"""
-    if not username or raw_items is None:
+    if not username or raw_items is None or not is_grade_alert_service_available():
         return {'observed': False, 'new_count': 0, 'fanout': 0}
     try:
         cfg = get_config()
@@ -1731,28 +1827,32 @@ def record_active_grade_observation(username, raw_items, *, semester='', source=
             source=source,
         )
         ts = _now_epoch(now_ts)
-        with get_db() as conn:
-            if not _table_exists(conn, 'grade_alert_subscriptions'):
-                return {'observed': False, 'new_count': 0, 'fanout': 0}
-            _begin_write(conn)
-            sub = conn.execute(
-                'SELECT state, baseline_ready FROM grade_alert_subscriptions WHERE username = ?' + _for_update_clause(conn),
-                (username,),
-            ).fetchone()
-            if not sub or sub['state'] != 'active' or int(sub['baseline_ready'] or 0) != 1:
-                return {'observed': False, 'new_count': 0, 'fanout': 0}
-            if not has_persistent_binding(conn, username, locking=True)[0] or not check_grade_alert_membership(conn, username)[0]:
-                return {'observed': False, 'new_count': 0, 'fanout': 0}
-            detected, _ = diff_snapshot_and_queue_delivery(
-                conn, username, snapshot, now_ts=ts, notify_self=False,
-            )
-            fanout = enqueue_fanout_for_detected(conn, username, sem_key, detected, now_ts=ts)
-            return {'observed': True, 'new_count': len(detected), 'fanout': fanout}
+        return _record_observation(username, snapshot, ts)
     except Exception as exc:
         message = str(exc).lower()
         if not any(marker in message for marker in ('no such table', "doesn't exist", 'does not exist')):
             _logger.warning('grade_alert_active_observation_skipped error=%s', type(exc).__name__)
         return {'observed': False, 'new_count': 0, 'fanout': 0}
+
+
+@_retry_short_transaction
+def _record_observation(username, snapshot, ts):
+    sem_key = snapshot.semester_key
+    with get_db() as conn:
+        _lock_account_row(conn, username)
+        sub = conn.execute(
+            'SELECT state, baseline_ready FROM grade_alert_subscriptions WHERE username = ?' + _for_update_clause(conn),
+            (username,),
+        ).fetchone()
+        if not sub or sub['state'] != 'active' or int(sub['baseline_ready'] or 0) != 1:
+            return {'observed': False, 'new_count': 0, 'fanout': 0}
+        if not has_persistent_binding(conn, username, locking=True)[0] or not check_grade_alert_membership(conn, username)[0]:
+            return {'observed': False, 'new_count': 0, 'fanout': 0}
+        detected, _ = diff_snapshot_and_queue_delivery(
+            conn, username, snapshot, now_ts=ts, notify_self=False,
+        )
+        fanout = enqueue_fanout_for_detected(conn, username, sem_key, detected, now_ts=ts)
+        return {'observed': True, 'new_count': len(detected), 'fanout': fanout}
 
 
 def _scrub_payload_scores(payload_json):
@@ -1855,6 +1955,13 @@ def _delivery_authorized(conn, row, now_ts):
     username = row['username']
     sub = conn.execute('SELECT * FROM grade_alert_subscriptions WHERE username=?' + _for_update_clause(conn),
                        (username,)).fetchone()
+    try:
+        items = json.loads(row['payload_json'])['items']
+        term = current_semester_key(get_config(fresh=True))
+        if not term or not items or any(item.get('semester') != term for item in items):
+            return False
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
     if (not sub or sub['state'] != 'active' or not sub['email'] or sub['email'] != row['email']
             or sub['include_scores'] != row['include_scores'] or sub['version'] != row['subscription_version']
             or sub['email_hash'] != email_hash(row['email'])):
@@ -1873,7 +1980,7 @@ def _delivery_authorized(conn, row, now_ts):
 
 
 def _finish_delivery(conn, row, error, stats, now_ts):
-    """在交接事务内完成状态变更。提交失败时前一事务的 dispatched 标记保留，等待对账。"""
+    """按原授权版本接收结果。结果提交失败时保留 dispatched，等待对账。"""
     ts = _now_epoch(now_ts)
     iso = _now_iso(ts)
     status, bounce, retry_at, note = 'sent', '', None, ''
@@ -1889,7 +1996,10 @@ def _finish_delivery(conn, row, error, stats, now_ts):
         hard = isinstance(error, MailPermanentError)
         recipient = hard or isinstance(error, MailSoftBounceError)
         bounce = 'hard' if hard else 'soft' if recipient else 'system'
-        if not hard and row['attempts'] < row['max_attempts']:
+        if not _delivery_authorized(conn, row, now_ts):
+            status = 'cancelled'
+            stats['cancelled'] += 1
+        elif not hard and row['attempts'] < row['max_attempts']:
             status = 'retry'
             retry_at = ts + DELIVERY_RETRY_BACKOFFS[min(row['attempts'] - 1, len(DELIVERY_RETRY_BACKOFFS)-1)]
             stats['retried'] += 1
@@ -1954,45 +2064,78 @@ def deliver_pending_emails(*, limit=20, mail_transport=None, smtp_config=None, n
         mail = build_grade_alert_email(row['email'], new_items=json.loads(row['payload_json'])['items'],
             include_scores=bool(row['include_scores']), unsubscribe_url=build_unsubscribe_url(server_url, token),
             site_url=server_url, delivery_uid=uid, config=smtp_config)
-        # 独立提交交接意图。进程在此后崩溃时，宁可进入对账也不重复提交给 SMTP。
+        @_retry_short_transaction
+        def commit_handoff():
+            # 与撤权共用账号锁。提交成功即不可撤回，不在数据库事务中连接、收发或退出 SMTP。
+            with get_db() as conn:
+                _begin_write(conn)
+                if lease_verifier:
+                    lease_verifier(conn)
+                _lock_account_row(conn, username)
+                current = conn.execute(
+                    "SELECT * FROM grade_alert_deliveries WHERE id=? AND status='sending' "
+                    "AND handoff_stage='claimed' AND sending_owner=?" + _for_update_clause(conn),
+                    (did,owner)).fetchone()
+                ts = _now_epoch(now_ts)
+                if not current or current['sending_lease_until'] <= ts:
+                    return False
+                if (not is_grade_alert_service_available(smtp_config)
+                        or current['email'] != row['email'] or current['include_scores'] != row['include_scores']
+                        or current['subscription_version'] != row['subscription_version']
+                        or current['payload_json'] != row['payload_json']
+                        or not _delivery_authorized(conn, current, now_ts)):
+                    conn.execute("UPDATE grade_alert_deliveries SET status='cancelled',payload_json='{}',updated_at=? "
+                                 "WHERE id=?", (_now_iso(ts),did))
+                    return False
+                if lease_verifier:
+                    lease_verifier(conn)
+                ts = _now_epoch(now_ts)
+                return conn.execute(
+                    "UPDATE grade_alert_deliveries SET handoff_stage='smtp_dispatched',attempts=attempts+1,"
+                    "sending_lease_until=?,updated_at=? WHERE id=? AND status='sending' AND handoff_stage='claimed' "
+                    "AND sending_owner=? AND sending_lease_until>?",
+                    (ts+SENDING_LEASE_SECONDS,_now_iso(ts),did,owner,ts)).rowcount == 1
+
+        error = None
+        try:
+            with before_smtp_handoff(commit_handoff):
+                if send_email(mail, config=smtp_config, transport=mail_transport) is False:
+                    stats['cancelled'] += 1
+                    continue
+        except (MailDeliveryError, MailConfigError) as exc:
+            error = exc
+
         with get_db() as conn:
-            _begin_write(conn)
-            if lease_verifier:
-                lease_verifier(conn)
-            ts = _now_epoch(now_ts)
-            claimed = conn.execute("UPDATE grade_alert_deliveries SET handoff_stage='smtp_dispatched',attempts=attempts+1,"
-                "sending_lease_until=?,updated_at=? WHERE id=? AND status='sending' AND handoff_stage='claimed' "
-                "AND sending_owner=? AND sending_lease_until>?", (ts+SENDING_LEASE_SECONDS,_now_iso(ts),did,owner,ts))
-            if not claimed.rowcount:
-                continue
-        # SQLite 写事务或 MySQL 账号、绑定、订阅和会员行锁串行化最终交接与撤权。
-        with get_db() as conn:
-            _begin_write(conn)
-            if lease_verifier:
-                lease_verifier(conn)
             _lock_account_row(conn, username)
-            row = conn.execute("SELECT * FROM grade_alert_deliveries WHERE id=? AND status='sending' AND sending_owner=?"
-                               + _for_update_clause(conn), (did,owner)).fetchone()
-            if not row:
+            current = conn.execute("SELECT * FROM grade_alert_deliveries WHERE id=? AND status='sending' AND sending_owner=?"
+                                   + _for_update_clause(conn), (did,owner)).fetchone()
+            if not current:
                 continue
-            if row['sending_lease_until'] <= _now_epoch(now_ts) or not _delivery_authorized(conn, row, now_ts):
-                conn.execute("UPDATE grade_alert_deliveries SET status='cancelled',payload_json='{}',updated_at=? WHERE id=?",
-                             (_now_iso(now_ts),did))
-                stats['cancelled'] += 1
-                continue
-            if lease_verifier:
-                lease_verifier(conn)
-            error = None
-            try:
-                send_email(mail, config=smtp_config, transport=mail_transport)
-            except (MailDeliveryError, MailConfigError) as exc:
-                error = exc
-            _finish_delivery(conn, row, error, stats, now_ts)
+            current = dict(current)
+            if current['handoff_stage'] == 'claimed':
+                # 建连或认证失败，尚未交接，不应标记为结果未知。
+                if error is None:
+                    raise RuntimeError('邮件传输未执行交接检查')
+                current['attempts'] += 1
+                conn.execute('UPDATE grade_alert_deliveries SET attempts=? WHERE id=?', (current['attempts'],did))
+            _finish_delivery(conn, current, error, stats, now_ts)
     return stats
 
 
 def record_external_bounce(raw_email, *, delivery_uid=None, bounce_type='hard', reason='外部退信通知', now_ts=None):
-    """处理外部异步 DSN/退信反馈：硬退信立即暂停，软退信累计达阈值后暂停。"""
+    """只接受可定位到已发送投递的回执，每个 UID 最多计一次退信。"""
+    if not isinstance(delivery_uid, str) or not delivery_uid.strip():
+        raise ValueError('退信回执必须包含投递 UID')
+    return _apply_bounce(raw_email, delivery_uid.strip(), bounce_type, reason, now_ts)
+
+
+def block_bounced_email(raw_email, *, reason='管理员禁用收件邮箱', now_ts=None):
+    """显式人工操作，停用所有仍向此邮箱发送的订阅。"""
+    return _apply_bounce(raw_email, None, 'hard', reason, now_ts)
+
+
+@_retry_short_transaction
+def _apply_bounce(raw_email, delivery_uid, bounce_type, reason, now_ts):
     normalized = normalize_email(raw_email)
     ehash = email_hash(normalized)
     btype = 'hard' if str(bounce_type or 'hard').lower() == 'hard' else 'soft'
@@ -2003,11 +2146,22 @@ def record_external_bounce(raw_email, *, delivery_uid=None, bounce_type='hard', 
         _begin_write(conn)
         where = "email_hash=? AND state='active'"
         params = [ehash]
-        if delivery_uid:
-            where += (" AND EXISTS (SELECT 1 FROM grade_alert_deliveries d WHERE d.delivery_uid=? "
-                      "AND d.username=grade_alert_subscriptions.username "
-                      "AND d.subscription_version=grade_alert_subscriptions.version AND d.email=grade_alert_subscriptions.email)")
-            params.append(delivery_uid)
+        if delivery_uid is not None:
+            hint = conn.execute('SELECT username FROM grade_alert_deliveries WHERE delivery_uid=?',
+                                (delivery_uid,)).fetchone()
+            if not hint:
+                return 0
+            _lock_account_row(conn, hint['username'])
+            delivery = conn.execute(
+                "SELECT id,username,subscription_version FROM grade_alert_deliveries "
+                "WHERE delivery_uid=? AND email=? AND status='sent' AND bounce_type=''" + _for_update_clause(conn),
+                (delivery_uid, normalized)).fetchone()
+            if not delivery:
+                return 0
+            conn.execute('UPDATE grade_alert_deliveries SET bounce_type=?,updated_at=? WHERE id=?',
+                         (btype,iso,delivery['id']))
+            where += " AND username=? AND version=?"
+            params.extend([delivery['username'],delivery['subscription_version']])
         rows = conn.execute(
             'SELECT username, bounce_count, state, version FROM grade_alert_subscriptions WHERE ' + where
             + _for_update_clause(conn),
@@ -2052,6 +2206,7 @@ def cleanup_grade_alert_records(*, now_ts=None, retention_days=None, lease_verif
             lease_verifier(conn)
         conn.execute("UPDATE grade_alert_deliveries SET payload_json='{}' WHERE status='unknown_outcome' AND updated_at<?", (cutoff_iso,))
         conn.execute("UPDATE grade_alert_baselines SET score='' WHERE updated_at<?", (cutoff_iso,))
+        conn.execute('DELETE FROM grade_alert_email_limits WHERE touched_at<?',(short_cutoff_ts,))
         deleted['codes'] = conn.execute(
             'DELETE FROM grade_alert_verification_codes WHERE expires_at < ? OR (used_at IS NOT NULL AND used_at < ?)',
             (short_cutoff_ts, short_cutoff_ts),

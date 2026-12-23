@@ -40,6 +40,7 @@ from services.grade_alert_service import (
     verified_class_group,
 )
 from urp.session_store import user_cookie_exists
+from urp.login import URPRequestCancelled, guard_urp_requests
 
 _logger = logging.getLogger(__name__)
 
@@ -249,6 +250,7 @@ def _apply_fetch_failure(username, exc, *, cfg, now_ts, lease, version, password
         if not _check_query_eligibility(conn, username, now_ts=now_ts, expected_version=version,
                                         expected_password=password)[0]:
             return
+        conn.execute('UPDATE grade_alert_subscriptions SET last_attempt_at=? WHERE username=?', (iso,username))
         if exc.kind in ('credentials', 'locked'):
             reason = 'account_locked' if exc.kind == 'locked' else 'credentials_rejected'
             msg = (
@@ -309,7 +311,7 @@ def _select_sentinel_plan(conn, semester_key, *, sentinel_interval, now_ts, urp_
     users_with_courses = set()
     for row in course_rows:
         uname = row['username']
-        if uname not in eligible_subs or not row['course_no']:
+        if uname not in eligible_subs or not row['course_no'] or not row['course_seq']:
             continue
         users_with_courses.add(uname)
         gkey = f"tc:{semester_key}:{row['course_no']}:{row['course_seq']}"
@@ -381,6 +383,7 @@ def _process_single_user_check(
     now_ts,
     urp_fetcher=None,
     lease,
+    smtp_config=None,
     fanout_task_ids=None,
 ):
     """执行单用户的资格复核、URP 查分、本人基线 diff 合并入队与哨兵扇出。"""
@@ -391,11 +394,26 @@ def _process_single_user_check(
     if not eligible:
         return {'checked': False, 'reason': reason, 'detected': 0, 'fanout': 0, 'transient': False}
 
+    version = reason
+
+    def still_authorized():
+        if not is_grade_alert_service_available(smtp_config) or current_semester_key(get_config(fresh=True)) != current_semester_key(app_config):
+            return False
+        with get_db() as conn:
+            _begin_write(conn)
+            lease.verify(conn)
+            return _check_query_eligibility(conn, username, now_ts=now_ts, expected_version=version,
+                                            expected_password=stored_password)[0]
+
     try:
-        lease.verify()
-        snapshot = fetch_trusted_grade_snapshot(
-            username, stored_password, config=app_config, urp_fetcher=urp_fetcher,
-        )
+        with guard_urp_requests(still_authorized):
+            snapshot = fetch_trusted_grade_snapshot(
+                username, stored_password, config=app_config, urp_fetcher=urp_fetcher,
+            )
+        if snapshot.source == 'unconfirmed' or not snapshot.semester_key:
+            raise GradeAlertFetchError('transient', '学期尚未确认')
+    except URPRequestCancelled:
+        return {'checked': True, 'reason': 'cancelled', 'detected': 0, 'fanout': 0, 'transient': False}
     except GradeAlertFetchError as exc:
         _logger.warning('grade_alert_check_failed role=%s kind=%s', role, exc.kind)
         _apply_fetch_failure(username, exc, cfg=cfg, now_ts=now_ts, lease=lease, version=reason, password=stored_password)
@@ -412,7 +430,7 @@ def _process_single_user_check(
     with get_db() as conn:
         _begin_write(conn)
         lease.verify(conn)
-        if (snapshot.source == 'unconfirmed' or snapshot.semester_key != current_semester_key() or not snapshot.semester_key or
+        if (not is_grade_alert_service_available(smtp_config) or snapshot.semester_key != current_semester_key(get_config(fresh=True)) or
                 not _check_query_eligibility(conn, username, now_ts=now_ts, expected_version=reason,
                                              expected_password=stored_password)[0]):
             return {'checked': True, 'reason': 'stale', 'detected': 0, 'fanout': 0, 'transient': False}
@@ -420,9 +438,9 @@ def _process_single_user_check(
         conn.execute(
             "UPDATE grade_alert_subscriptions SET next_check_after = NULL, "
             "status_message = CASE WHEN state = 'active' THEN '' ELSE status_message END, "
-            "last_sentinel_at = CASE WHEN ? THEN ? ELSE last_sentinel_at END, updated_at = ? "
+            "last_sentinel_at = CASE WHEN ? THEN ? ELSE last_sentinel_at END, updated_at = ?,last_attempt_at=? "
             "WHERE username = ?",
-            (1 if role == 'sentinel' else 0, iso, iso, username),
+            (1 if role == 'sentinel' else 0, iso, iso, iso, username),
         )
         detected, delivery_id = diff_snapshot_and_queue_delivery(
             conn, username, snapshot, now_ts=ts, notify_self=True, expected_version=reason,
@@ -536,7 +554,7 @@ def run_scheduler_tick(
             if checked and cfg.min_request_interval:
                 sleep_fn(cfg.min_request_interval)
             result = _process_single_user_check(name, role=role, cfg=cfg, app_config=app_config,
-                now_ts=now_ts, urp_fetcher=urp_fetcher, fanout_task_ids=task_ids, lease=lease)
+                now_ts=now_ts, urp_fetcher=urp_fetcher, fanout_task_ids=task_ids, lease=lease, smtp_config=smtp_config)
             if result['checked']:
                 checked.add(name)
                 summary[role + '_checks'] += 1
@@ -573,7 +591,7 @@ def run_scheduler_tick(
             conn.execute("UPDATE grade_alert_fanout_tasks SET status='expired', updated_at=? "
                          "WHERE status='pending' AND semester_key<>?", (ts, semester_key))
             rows = conn.execute("SELECT username,last_checked_at,next_check_after FROM grade_alert_subscriptions "
-                                "WHERE state='active' AND baseline_ready=1 ORDER BY COALESCE(last_checked_at,''),username").fetchall()
+                                "WHERE state='active' AND baseline_ready=1 ORDER BY COALESCE(last_attempt_at,last_checked_at,''),username").fetchall()
         personal = []
         for row in rows:
             if _parse_iso_epoch(row['next_check_after']) > ts:

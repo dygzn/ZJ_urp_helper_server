@@ -272,7 +272,7 @@ sudo systemctl reload nginx
 
 网页 `/api/lab/upload` 的 `41m` 限额容纳各 20 MB 的报告和附件及 multipart 表单开销。
 
-聊天室启用前，在 Nginx 的 `http` 层定义访问日志规则，并在该站点的 `server` 中使用 `access_log /var/log/nginx/urp-access.log urp if=$urp_log_access;`。成功轮询不写访问日志，管理员聊天室请求的查询参数和解禁路径中的学号会被过滤。Gunicorn 配置使用同样的规则。
+启用聊天室或成绩邮件提醒前，在 Nginx 的 `http` 层定义访问日志规则，并在该站点的 `server` 中使用 `access_log /var/log/nginx/urp-access.log urp if=$urp_log_access;`。成功轮询不写访问日志，管理员聊天室请求的查询参数和解禁路径中的学号会被过滤。退订链接是持有者凭据，退订路径不得记录查询参数或 Referer。Gunicorn 和开发服务器会过滤退订参数。检查上游代理和运维采集器也使用脱敏规则，并移除重复的默认访问日志。
 
 ```nginx
 map "$request_method:$uri:$status" $urp_log_access {
@@ -281,6 +281,7 @@ map "$request_method:$uri:$status" $urp_log_access {
 }
 
 map $uri $urp_log_uri {
+    ~^/api/grade-alerts/unsubscribe/?$ /api/grade-alerts/unsubscribe;
     ~^/api/admin/chat/mutes/ /api/admin/chat/mutes/hidden;
     ~^/api/admin/chat/ $uri;
     default $request_uri;
@@ -365,12 +366,12 @@ WantedBy=multi-user.target
 ```
 
 3. **安全与运维策略**：
-   - 仅持久绑定且有效会员可显式授权开启，临时登录不支持；查分前与发信前均实时复核绑定、授权与会员有效性，解绑/退订/到期自动停查停发，密码错误或锁号单次立即熔断为 `relogin`。
+   - 仅持久绑定且有效会员可显式授权开启，临时登录不支持；查分前与发信前均实时复核绑定、授权与会员有效性，解绑/退订/到期自动停查停发，密码错误或锁号单次立即熔断为 `relogin`。同账号在线重登成功后显示暂停，需重新授权。离线校验不会清除熔断。关闭后不再发起新的教务请求，已发出的网络请求无法撤回，过期结果不写入。
    - 默认脱敏（不展示分数、学分或学号），仅用户自选 `include_scores` 时展示分数；每封邮件带 `List-Unsubscribe` 与 `List-Unsubscribe-Post` 不透明随机令牌一键退订，令牌有效期 90 天，数据库仅保存摘要，换绑或授权版本变化后失效（`GET` 展示确认页防扫描器误触发，`POST` 执行退订）。
-   - 首次投递失败后最多再重试 3 次，依次等待 5、15、45 分钟。发信端认证、连接与系统策略错误不计入用户退信。明确的收件人硬退信立即暂停，连续 3 封软退信耗尽重试后暂停。处理外部回执时调用 `record_external_bounce(email, delivery_uid=...)`，使用原邮件的 `X-Grade-Alert-Delivery-ID` 核对授权版本。
+   - 首次投递失败后最多再重试 3 次，依次等待 5、15、45 分钟。发信端认证、连接与系统策略错误不计入用户退信。明确的收件人硬退信立即暂停，连续 3 封软退信耗尽重试后暂停。处理外部回执时调用 `record_external_bounce(email, delivery_uid=...)`，必须传入原邮件的 `X-Grade-Alert-Delivery-ID` 核对授权版本，同一投递仅计一次退信。仅管理员明确要停用共享邮箱全部订阅时才调用 `block_bounced_email(email)`。
    - 投递使用稳定的 Message-ID 与 120 秒租期。任务进程重启时可安全重试仅已认领的记录。SMTP 交接中宕机、响应丢失或旧记录阶段不明时转入 `unknown_outcome`，绝不自动重发。根据邮件服务器日志核对 Message-ID 后调用 `services.grade_alert_service.reconcile_unknown_delivery(id, outcome=..., note=...)`。确认送达用 `confirmed_sent`，确认未发送且仍保留内容用 `confirmed_unsent`，无法确认或放弃用 `abandoned`。重发仍须通过当前授权检查。
-   - 交接时持有数据库事务锁，SQLite 会阻塞其他写入，需按 SMTP 时延配置超时。调度器独立续租，丢租停止查询和发信。数据库迁移跳过验证码、登录限流、退订令牌与租约，保留目标库已有订阅与已发记录。迁移前备份并停止旧 worker，迁移后旧邮件链接需改用成绩页退订。
-   - 按配置的开学日期确定学期。无法确认学期时不建基线也不发送，切换成绩来源时先静默校准。个人保底、定向复查和轮换哨兵共用低并发预算。
+   - SMTP 建连、TLS、认证、发送和退出均不持数据库写锁。认证成功后，在调用 send_message 前以短事务复核租约、学期、绑定、会员及授权版本并提交 smtp_dispatched。这次提交为不可撤回点。此前关闭可取消发送，此后关闭立即生效，但已经交接的这一封仍可能送达。交接后进程崩溃按结果未知处理。调度器独立续租，丢租停止查询和发信。数据库迁移跳过验证码、登录限流、退订令牌与租约，保留目标库已有订阅与已发记录。投递 ID 与 UID 不一致时整批回滚，需核实冲突后再导入。迁移前备份并停止旧 worker，迁移后旧邮件链接需改用成绩页退订。
+   - 按配置的开学日期确定学期。无法确认学期时不建基线也不发送，切换成绩来源时先静默校准。仅首次出分通知，已公布课程改分只更新基线。前台分学期观察不会推进后台保底时间或基线学期。教学班序号缺失时先按本人唯一匹配补齐，否则只在同班学号前缀内回退，仍由本人查分确认。升级和迁移时使用与验证码相同的密钥对旧短摘要按账号、学期和课程做 HMAC 分域转换，保留去重键。个人保底、定向复查和轮换哨兵共用低并发预算。
    - 离线验证（不连真实教务、不外发真实邮件）：`python -m unittest tests/test_grade_alerts.py`。
 
 ### MySQL / MariaDB

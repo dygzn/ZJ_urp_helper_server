@@ -196,9 +196,11 @@ def index():
     )
 
 
+install_werkzeug_access_log_filter()
+
+
 if __name__ == '__main__':
     debug = os.environ.get('FLASK_DEBUG', '').lower() in ('1', 'true', 'yes', 'on')
     host = '127.0.0.1' if debug else os.environ.get('HOST', '0.0.0.0')
     port = int(os.environ.get('PORT', '5050'))
-    install_werkzeug_access_log_filter()
     app.run(debug=debug, host=host, port=port, use_reloader=debug)
