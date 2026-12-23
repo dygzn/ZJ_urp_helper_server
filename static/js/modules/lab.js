@@ -1,6 +1,7 @@
 import { getDeviceId } from './auth.js';
 import { convertImageReport } from './lab-report-pdf.js?v=3';
 import { pageResources } from './lifecycle.js';
+import { store } from './store.js';
 import { closeUiModal, openUiModal, registerModalCleanup } from './ui.js';
 
 const resources = pageResources('lab');
@@ -13,6 +14,7 @@ let currentStudentId = '';
 let pollTimerId = null;
 let pollingInFlight = false;
 let allBackgroundTasks = [];
+let accountWatcherBound = false;
 const backgroundTasks = new Map();
 const uploadStates = new Map();
 const el = id => document.getElementById(id);
@@ -333,25 +335,73 @@ async function dismissBackgroundTask(taskId) {
     }
 }
 
+function clearBackgroundTaskCache() {
+    backgroundTasks.clear();
+    allBackgroundTasks = [];
+    clearPollTimer();
+    const list = el('lab-bg-tasks-list');
+    if (list) list.replaceChildren();
+    const panel = el('lab-bg-tasks');
+    if (panel) panel.hidden = true;
+}
+
+export function resetLabState() {
+    uploadStates.clear();
+    clearBackgroundTaskCache();
+    currentStudentId = '';
+    currentListing = null;
+    pending = null;
+    pollingInFlight = false;
+}
+
+function clearResolvedUnverifiedTasks() {
+    if (!currentListing?.items?.length) return [];
+    const resolvedIds = [];
+    for (const item of currentListing.items) {
+        for (const kind of ['pre', 'report']) {
+            const report = item.reports?.[kind];
+            if (!report?.status_read) continue;
+            const key = uploadKey(currentListing, item, kind);
+            if (uploadStates.get(key) === 'unverified') uploadStates.delete(key);
+            const bgTask = backgroundTasks.get(key);
+            if (bgTask?.status === 'unverified') {
+                backgroundTasks.delete(key);
+                allBackgroundTasks = allBackgroundTasks.filter(entry => entry.task_id !== bgTask.task_id);
+                resolvedIds.push(bgTask.task_id);
+            }
+        }
+    }
+    return resolvedIds;
+}
+
 async function fetchBackgroundTasks({ announceTransitions = false } = {}) {
     if (pollingInFlight) return;
     pollingInFlight = true;
     const operation = resources.capture();
     try {
         const response = await operation.wait(resources.fetch('/api/lab/upload-tasks', { headers: headers() }));
+        if (!response.ok) {
+            if (response.status >= 500 && hasActiveBackgroundTasks()) scheduleBackgroundPoll();
+            else if (response.status === 401 || response.status === 403) clearPollTimer();
+            return;
+        }
         const type = response.headers.get('content-type') || '';
         const payload = type.includes('application/json') ? await operation.wait(response.json()) : null;
-        if (!response.ok || !payload?.success || !Array.isArray(payload.data?.tasks)) return;
+        if (!payload?.success || !Array.isArray(payload.data?.tasks)) return;
         syncTaskIndex(payload.data.tasks, { announceTransitions });
+        const resolvedIds = clearResolvedUnverifiedTasks();
         renderBackgroundTasks();
         if (currentListing && !el('lab-results').hidden) render(currentListing);
+        for (const taskId of resolvedIds) {
+            api(`/api/lab/upload-tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }).catch(() => {});
+        }
         if (payload.data.has_active || hasActiveBackgroundTasks()) scheduleBackgroundPoll();
         else clearPollTimer();
     } catch (error) {
         if (error.name === 'AbortError') return;
         if (hasActiveBackgroundTasks()) scheduleBackgroundPoll();
     } finally {
-        pollingInFlight = false;
+        if (operation.isActive()) pollingInFlight = false;
     }
 }
 
@@ -527,15 +577,16 @@ export async function loadLabPage() {
     clearPollTimer();
     setBusy(true);
     message('正在检查会员和实验站密码状态…');
+    let statusVerified = false;
     try {
         const state = await operation.wait(api('/api/lab/status'));
         const nextStudent = state.student_id || '';
         if (currentStudentId && nextStudent !== currentStudentId) {
             uploadStates.clear();
-            backgroundTasks.clear();
-            allBackgroundTasks = [];
+            clearBackgroundTaskCache();
         }
         currentStudentId = nextStudent;
+        statusVerified = true;
         el('lab-student').textContent = state.student_id;
         el('lab-bound').textContent = state.password_bound ? '已绑定实验站密码' : '未绑定实验站密码';
         el('lab-unbind').disabled = !state.password_bound;
@@ -557,7 +608,8 @@ export async function loadLabPage() {
     } catch (error) {
         if (error.name === 'AbortError') return;
         el('lab-connection').hidden = false;
-        renderBackgroundTasks();
+        if (statusVerified) renderBackgroundTasks();
+        else clearBackgroundTaskCache();
         message(error.message, true);
     } finally { if (operation.isActive()) setBusy(false); }
 }
@@ -815,7 +867,8 @@ async function submitLabUpload(event) {
         if (currentListing) render(currentListing);
         else renderBackgroundTasks();
         message(response.message || '该报告正在后台提交中，无需重复上传', false);
-        scheduleBackgroundPoll();
+        if (response.data?.task) scheduleBackgroundPoll();
+        else fetchBackgroundTasks({ announceTransitions: false });
         focusElement(el('lab-refresh'));
         return;
     }
@@ -885,6 +938,14 @@ function initializeLabUpload() {
 }
 
 export function initializeLab() {
+    if (!accountWatcherBound && typeof store?.subscribe === 'function') {
+        accountWatcherBound = true;
+        store.subscribe((current, key) => {
+            if (key === 'currentUsername' && currentStudentId && current.currentUsername !== currentStudentId) {
+                resetLabState();
+            }
+        });
+    }
     initializeLabUpload();
     resources.listen(document, 'visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
@@ -984,7 +1045,7 @@ export function mountLab() {
 }
 export function unmountLab() {
     if (pending) closeUiModal(uploadModal(), { restoreFocus: false });
-    clearPollTimer();
+    clearBackgroundTaskCache();
     resources.dispose();
     pending = null;
     taskButtons = [];

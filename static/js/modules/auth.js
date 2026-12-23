@@ -307,14 +307,15 @@ export function rememberBoundUsername(username, { syncStorage = true } = {}) {
                     const panel = document.getElementById(id);
                     if (panel) panel.innerHTML = '<div class="loading">加载中...</div>';
                 }
-                for (const id of ['withdraw-history', 'lab-list', 'evaluation-content']) {
+                for (const id of ['withdraw-history', 'lab-list', 'lab-bg-tasks-list', 'evaluation-content']) {
                     const panel = document.getElementById(id);
                     if (panel) panel.innerHTML = '';
                 }
-                for (const id of ['lab-results', 'lab-connection', 'more-account-member', 'tools-unlocked', 'cs-available-panel', 'cs-feedback']) {
+                for (const id of ['lab-results', 'lab-connection', 'lab-bg-tasks', 'more-account-member', 'tools-unlocked', 'cs-available-panel', 'cs-feedback']) {
                     const box = document.getElementById(id);
                     if (box) box.hidden = true;
                 }
+                window.URP?.lab?.resetLabState?.();
                 const publicVisibility = document.querySelector?.('input[name="feedback-visibility"][value="public"]');
                 if (publicVisibility) publicVisibility.checked = true;
             }

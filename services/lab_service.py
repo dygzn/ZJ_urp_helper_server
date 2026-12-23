@@ -85,10 +85,8 @@ def has_active_memory_session(key):
         return bool(state.get('list_url') or state.get('items'))
 
 
-def can_restore_or_relogin(key):
-    """判断本机是否具备继续访问实验站的条件（内存会话、磁盘 Cookie 或已绑定实验站密码）。"""
-    if has_active_memory_session(key):
-        return True
+def has_persisted_auth(key):
+    """检查持久设备是否仍具备跨 worker 有效的实验站凭证或磁盘 Cookie。"""
     if isinstance(key[1], tuple):
         return False
     path = _cookie_path(key)
@@ -98,6 +96,19 @@ def can_restore_or_relogin(key):
         return credential_status(key[0])
     except Exception:
         return False
+
+
+def discard_memory_session(key):
+    """仅清理本进程内存中的实验站会话缓存。"""
+    with _states_lock:
+        _states.pop(key, None)
+
+
+def can_restore_or_relogin(key):
+    """判断本机是否具备继续访问实验站的条件（内存会话、磁盘 Cookie 或已绑定实验站密码）。"""
+    if has_active_memory_session(key):
+        return True
+    return has_persisted_auth(key)
 
 
 def cached_listing_snapshot(key):

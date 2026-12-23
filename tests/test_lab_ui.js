@@ -33,10 +33,16 @@ function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, repor
         return nodes.get(id);
     };
     const document = {
+        visibilityState: 'visible',
+        listeners: {},
         getElementById: get,
         createElement: element,
         addEventListener(type, listener) {
             if (type === 'DOMContentLoaded') listener();
+            else this.listeners[type] = listener;
+        },
+        removeEventListener(type, listener) {
+            if (this.listeners[type] === listener) delete this.listeners[type];
         },
     };
     const data = {
@@ -88,9 +94,15 @@ function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, repor
         },
         fetch: async (url, options) => {
             requests.push({ url, options });
-            return { ok: true, headers: { get: () => 'application/json' },
-                json: async () => typeof replies[url] === 'function' ? replies[url]()
-                    : replies[url] || ({ success: true, data, message: '已发送' }) };
+            const reply = typeof replies[url] === 'function' ? replies[url](options) : replies[url];
+            const httpStatus = reply?.__httpStatus ?? 200;
+            const ok = httpStatus >= 200 && httpStatus < 300;
+            return {
+                ok,
+                status: httpStatus,
+                headers: { get: () => 'application/json' },
+                json: async () => reply || ({ success: true, data, message: '已发送' }),
+            };
         },
     };
     vm.runInNewContext(source, context);
@@ -102,7 +114,15 @@ function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, repor
             await new Promise(resolve => setImmediate(resolve));
         }
     }
-    return { get, requests, uploadStages, timers, flushTimers, load: () => context.loadLabPage(), remount: () => context.remountLabForTest() };
+    return {
+        get, requests, uploadStages, timers, flushTimers, document,
+        load: () => context.loadLabPage(),
+        remount: () => context.remountLabForTest(),
+        unmount: () => context.unmountLab(),
+        resetLabState: () => context.resetLabState?.(),
+        setUsername: name => { context.currentUsername = name; },
+        triggerVisibility: state => { document.visibilityState = state; return document.listeners.visibilitychange?.(); },
+    };
 }
 
 test('submitted status remains visible alongside available upload buttons', async () => {
@@ -121,10 +141,16 @@ test('course query labels returned rows as course experiment tasks', async () =>
         return nodes.get(id);
     };
     const document = {
+        visibilityState: 'visible',
+        listeners: {},
         getElementById: get,
         createElement: element,
         addEventListener(type, listener) {
             if (type === 'DOMContentLoaded') listener();
+            else this.listeners[type] = listener;
+        },
+        removeEventListener(type, listener) {
+            if (this.listeners[type] === listener) delete this.listeners[type];
         },
     };
     const data = {
@@ -543,4 +569,183 @@ test('409 in-progress response syncs active background task without scary error'
     assert.equal(get('lab-list').children[0].children[1].children[1].textContent, '后台提交中');
     assert.equal(get('lab-list').children[0].children[1].children[1].disabled, true);
     assert.equal(timers.size, 1);
+});
+
+test('P1-3: switching to non-member student whose status fails never leaks previous account background tasks', async () => {
+    const item = { id: '0', task_key: 'course-a', cells: ['1', '课程甲'], pre: true, report: true };
+    const secretTask = {
+        task_id: 'd'.repeat(32), semester: '2026-2027-1-1', mode: '按课程', course: null,
+        item_id: '0', task_key: 'course-a', task_title: '学生A的机密量子实验', kind: 'report',
+        report_filename: '学生A私人报告.pdf', attachment_filename: '学生A数据.zip', status: 'failed',
+        active: false, can_leave: false,
+        message: '实验站拒绝', error_code: 'LAB_UPLOAD_FAILED', error_detail: '实验站拒绝',
+        report_status: null,
+    };
+    let statusReply = { success: true, student_id: '2026001', password_bound: false, logged_in: false };
+    const replies = {
+        '/api/lab/status': () => statusReply,
+        '/api/lab/upload-tasks': () => ({ success: true, data: { tasks: [secretTask], has_active: false } }),
+    };
+    const { get, load, remount, setUsername } = labPage([item], replies);
+    await load();
+    assert.equal(get('lab-bg-tasks').hidden, false);
+
+    // 模拟 SPA 退出或切账号后重挂实验页（新账号非会员导致 /api/lab/status 返回 success:false）
+    statusReply = { success: false, message: '此功能需要基础会员，请前往会员购买页面开通' };
+    await remount();
+    const texts = node => [node.textContent, ...(node.children || []).flatMap(texts)];
+    assert.equal(get('lab-bg-tasks').hidden, true);
+    assert.equal(texts(get('lab-bg-tasks')).join(' ').includes('学生A'), false);
+
+    // 即使不卸载实验页，直接切换登录态 currentUsername 也应立即清空旧账号任务缓存
+    statusReply = { success: true, student_id: '2026001', password_bound: false, logged_in: false };
+    await remount();
+    assert.equal(get('lab-bg-tasks').hidden, false);
+    setUsername('2026002');
+    assert.equal(get('lab-bg-tasks').hidden, true);
+    assert.equal(texts(get('lab-bg-tasks')).join(' ').includes('学生A'), false);
+});
+
+test('P2-1: transient 5xx during background poll keeps polling until task succeeds', async () => {
+    const item = { id: '0', task_key: 'course-a', cells: ['1', '课程甲'], pre: true, report: true };
+    const queuedTask = {
+        task_id: 'e'.repeat(32), semester: '2026-2027-1-1', mode: '按课程', course: null,
+        item_id: '0', task_key: 'course-a', task_title: '课程甲', kind: 'report',
+        report_filename: 'report.pdf', attachment_filename: '', status: 'queued',
+        active: true, can_leave: true,
+        message: '文件已传至服务器，正在后台提交至教务，现在可以离开页面',
+        error_code: '', error_detail: '', report_status: null,
+    };
+    const succeededTask = {
+        ...queuedTask, status: 'succeeded', active: false, can_leave: false,
+        message: '已提交至教务并刷新状态',
+        report_status: { status: 'submitted', label: '待评阅', file_name: 'report.pdf', status_read: true },
+    };
+    let pollStep = 0;
+    const { get, timers, flushTimers } = labPage([item], {
+        '/api/lab/upload': { success: true, accepted: true, message: queuedTask.message, data: { task: queuedTask } },
+        '/api/lab/upload-tasks': () => {
+            pollStep += 1;
+            if (pollStep === 1) return { success: true, data: { tasks: [], has_active: false } };
+            if (pollStep === 2) return { __httpStatus: 503, success: false, message: 'temporary unavailable' };
+            return { success: true, data: { tasks: [succeededTask], has_active: false } };
+        },
+    });
+    await get('lab-query').listeners.click();
+    get('lab-list').children[0].children[1].children[1].click();
+    await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
+    await get('lab-upload-form').listeners.submit({ preventDefault() {} });
+    assert.equal(timers.size, 1);
+
+    // 第一次轮询遇到 503，仍应保留下次轮询定时器
+    await flushTimers();
+    assert.equal(timers.size, 1);
+
+    // 下一次轮询恢复 200 并返回成功态
+    await flushTimers();
+    assert.equal(timers.size, 0);
+    assert.equal(get('lab-list').children[0].children[1].children[1].textContent, '重新提交实验报告');
+    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, false);
+});
+
+test('P2-2: reentry clears unverified background lock on first load when submission status is already read', async () => {
+    const item = { id: '0', task_key: 'course-a', cells: ['1', '课程甲'], pre: true, report: true };
+    const unverifiedTask = {
+        task_id: 'f'.repeat(32), semester: '2026-2027-1-1', mode: '按课程', course: null,
+        item_id: '0', task_key: 'course-a', task_title: '课程甲', kind: 'report',
+        report_filename: 'report.pdf', attachment_filename: '', status: 'unverified',
+        active: false, can_leave: false,
+        message: '未能确认文件上传结果', error_code: 'LAB_UPLOAD_UNVERIFIED',
+        error_detail: '未能确认文件上传结果', report_status: null,
+    };
+    const listingWithReadStatus = {
+        semester: '2026-2027-1-1', mode: '按课程',
+        modes: [{ value: '按课程', label: '按课程' }],
+        semesters: [{ value: '2026-2027-1-1', label: '2026-2027学年秋' }],
+        headers: ['编号', '课程'],
+        items: [{ ...item, reports: { report: { status: 'submitted', label: '待评阅', file_name: 'report.pdf', status_read: true } } }],
+    };
+    const { get, load, requests } = labPage([item], {
+        '/api/lab/status': { success: true, student_id: '2026001', password_bound: false, logged_in: true, data: { ...listingWithReadStatus, items: [item] } },
+        ['/api/lab/submission-status?semester=2026-2027-1-1&mode=' + encodeURIComponent('按课程')]: { success: true, data: listingWithReadStatus },
+        '/api/lab/upload-tasks': { success: true, data: { tasks: [unverifiedTask], has_active: false } },
+        [`/api/lab/upload-tasks/${unverifiedTask.task_id}`]: { success: true, message: '已移除任务记录' },
+    });
+    await load();
+    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, false);
+    assert.ok(requests.some(r => r.url === `/api/lab/upload-tasks/${unverifiedTask.task_id}` && r.options?.method === 'DELETE'));
+});
+
+test('P2-3 frontend: 409 without task payload triggers immediate background task sync and polling', async () => {
+    const item = { id: '0', task_key: 'course-a', cells: ['1', '课程甲'], pre: true, report: true };
+    const activeTask = {
+        task_id: '1'.repeat(32), semester: '2026-2027-1-1', mode: '按课程', course: null,
+        item_id: '0', task_key: 'course-a', task_title: '课程甲', kind: 'report',
+        report_filename: 'report.pdf', attachment_filename: '', status: 'uploading',
+        active: true, can_leave: true,
+        message: '正在后台提交至教务，现在可以离开页面',
+        error_code: '', error_detail: '', report_status: null,
+    };
+    let tasksCall = 0;
+    const { get, timers } = labPage([item], {
+        '/api/lab/upload': {
+            httpStatus: 409, success: false, code: 'LAB_UPLOAD_IN_PROGRESS',
+            message: '该报告正在后台提交中，无需重复上传',
+            data: { task: null },
+        },
+        '/api/lab/upload-tasks': () => {
+            tasksCall += 1;
+            if (tasksCall === 1) return { success: true, data: { tasks: [], has_active: false } };
+            return { success: true, data: { tasks: [activeTask], has_active: true } };
+        },
+    });
+    await get('lab-query').listeners.click();
+    get('lab-list').children[0].children[1].children[1].click();
+    await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
+    await get('lab-upload-form').listeners.submit({ preventDefault() {} });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(get('lab-list').children[0].children[1].children[1].textContent, '后台提交中');
+    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, true);
+    assert.equal(timers.size, 1);
+});
+
+test('P2-5: aborted poll from previous mount cannot clear pollingInFlight of new mount', async () => {
+    const item = { id: '0', task_key: 'course-a', cells: ['1', '课程甲'], pre: true, report: true };
+    const activeTask = {
+        task_id: '2'.repeat(32), semester: '2026-2027-1-1', mode: '按课程', course: null,
+        item_id: '0', task_key: 'course-a', task_title: '课程甲', kind: 'report',
+        report_filename: 'report.pdf', attachment_filename: '', status: 'uploading',
+        active: true, can_leave: true,
+        message: '正在后台提交至教务', error_code: '', error_detail: '', report_status: null,
+    };
+    let resolveFirst, resolveSecond;
+    let callCount = 0;
+    const { load, remount, requests, triggerVisibility } = labPage([item], {
+        '/api/lab/status': { success: true, student_id: '2026001', password_bound: false, logged_in: true, data: {
+            semester: '2026-2027-1-1', mode: '按课程',
+            modes: [{ value: '按课程', label: '按课程' }],
+            semesters: [{ value: '2026-2027-1-1', label: '2026-2027学年秋' }],
+            headers: ['编号', '课程'], items: [item],
+        } },
+        '/api/lab/upload-tasks': () => {
+            callCount += 1;
+            if (callCount === 1) return new Promise(r => { resolveFirst = r; });
+            if (callCount === 2) return new Promise(r => { resolveSecond = r; });
+            return { success: true, data: { tasks: [activeTask], has_active: true } };
+        },
+    });
+    const first = load();
+    await new Promise(resolve => setImmediate(resolve));
+    const second = remount();
+    await new Promise(resolve => setImmediate(resolve));
+    // 旧请求在重挂后才完成，不能把新挂载正在执行的 pollingInFlight 复位为 false
+    resolveFirst({ success: true, data: { tasks: [activeTask], has_active: true } });
+    await first;
+    await new Promise(resolve => setImmediate(resolve));
+    // 此时第二次请求仍在途，触发 visibilitychange 不得并发发出第 3 次轮询
+    triggerVisibility('visible');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.filter(r => r.url === '/api/lab/upload-tasks').length, 2);
+    resolveSecond({ success: true, data: { tasks: [activeTask], has_active: true } });
+    await second;
 });

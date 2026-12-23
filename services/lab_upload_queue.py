@@ -25,6 +25,7 @@ from services.temporary_session_service import get_temporary_session
 
 STAGING_ROOT = Path('data/lab-upload-staging')
 TASK_LEASE_SECONDS = 240
+LEASE_RENEW_INTERVAL_SECONDS = 60
 QUEUED_TTL_SECONDS = 30 * 60
 TEMP_ORPHAN_SECONDS = 30
 STAGING_ORPHAN_GRACE_SECONDS = 60
@@ -32,6 +33,9 @@ STAGING_HARD_TTL_SECONDS = 2 * 3600
 TASK_RETENTION_SECONDS = 7 * 86400
 POLL_INTERVAL_SECONDS = 2.5
 CLEANUP_INTERVAL_SECONDS = 60
+
+INTERRUPTED_MESSAGE = '后台上传意外中断，请刷新任务或到实验站核对后再决定是否重新提交'
+INTERRUPTED_DETAIL = '服务器处理进程中断，未能确认实验站是否已收到文件，请刷新任务或到实验站核对后再决定是否重新提交'
 
 ACTIVE_STATUSES = ('queued', 'uploading')
 TERMINAL_STATUSES = ('succeeded', 'unverified', 'failed')
@@ -65,6 +69,36 @@ class LabTaskConflict(lab.LabError):
 
 def _now_ms():
     return int(time.time() * 1000)
+
+
+def _is_local_pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _is_dead_temp_worker_task(row, now_ms):
+    if not row['is_temporary']:
+        return False
+    if row['worker_host'] != _HOST_ID:
+        return False
+    worker_pid = row['worker_pid']
+    if worker_pid == os.getpid():
+        return False
+    age_sec = (now_ms - int(row['created_at'])) / 1000.0
+    if age_sec < TEMP_ORPHAN_SECONDS:
+        return False
+    return not _is_local_pid_alive(worker_pid)
 
 
 def _is_unique_violation(exc):
@@ -227,11 +261,11 @@ def _recover_stale_active_slot(conn, slot, now_sec, now_ms):
             '''UPDATE lab_upload_tasks
                SET status = 'unverified', active_slot = NULL, staging_relpath = '',
                    error_code = 'LAB_UPLOAD_INTERRUPTED',
-                   message = ?, error_detail = ?, finished_at = ?, updated_at = ?
+                   message = ?, error_detail = ?, lease_until = NULL, finished_at = ?, updated_at = ?
                WHERE task_id = ? AND status = 'uploading' AND lease_until < ?''',
             (
-                '后台上传意外中断，请刷新任务或到实验站核对后再决定是否重新提交',
-                '服务器处理进程中断，未能确认实验站是否已收到文件',
+                INTERRUPTED_MESSAGE,
+                INTERRUPTED_DETAIL,
                 now_ms, now_ms, row['task_id'], now_sec,
             ),
         ).rowcount
@@ -240,7 +274,7 @@ def _recover_stale_active_slot(conn, slot, now_sec, now_ms):
             return None
     elif status == 'queued':
         age_sec = (now_ms - int(row['created_at'])) / 1000.0
-        temp_dead = bool(row['is_temporary']) and row['worker_pid'] != os.getpid() and age_sec >= TEMP_ORPHAN_SECONDS
+        temp_dead = _is_dead_temp_worker_task(row, now_ms)
         if temp_dead or age_sec >= QUEUED_TTL_SECONDS:
             code = 'TEMP_SESSION_EXPIRED' if temp_dead else 'TASK_EXPIRED'
             msg = ('临时登录的实验站会话已失效，请重新登录实验站后再提交'
@@ -358,6 +392,8 @@ def enqueue_upload_task(
     now_ms = _now_ms()
 
     staging_relpath = _write_staging_files(task_id, data, attachment_bytes)
+    duplicate_conflict = False
+    created = None
     try:
         with get_db() as conn:
             existing = _recover_stale_active_slot(conn, slot, now_sec, now_ms)
@@ -393,22 +429,27 @@ def enqueue_upload_task(
                 )
             except Exception as exc:
                 if _is_unique_violation(exc):
-                    active = conn.execute(
-                        'SELECT * FROM lab_upload_tasks WHERE active_slot = ? AND username = ?',
-                        (slot, username),
-                    ).fetchone()
-                    raise LabUploadInProgress(
-                        IN_PROGRESS_MESSAGE,
-                        task=_serialize_task(active),
-                    ) from exc
-                raise
-            created = conn.execute(
-                'SELECT * FROM lab_upload_tasks WHERE task_id = ?',
-                (task_id,),
-            ).fetchone()
+                    duplicate_conflict = True
+                else:
+                    raise
+            if not duplicate_conflict:
+                created = conn.execute(
+                    'SELECT * FROM lab_upload_tasks WHERE task_id = ?',
+                    (task_id,),
+                ).fetchone()
     except Exception:
         _cleanup_staging_dir(staging_relpath)
         raise
+
+    if duplicate_conflict:
+        _cleanup_staging_dir(staging_relpath)
+        # 在独立新事务中查询最新活跃任务，避免 MySQL REPEATABLE READ 读到旧快照返回 None。
+        with get_db() as lookup_conn:
+            active = lookup_conn.execute(
+                'SELECT * FROM lab_upload_tasks WHERE active_slot = ? AND username = ?',
+                (slot, username),
+            ).fetchone()
+        raise LabUploadInProgress(IN_PROGRESS_MESSAGE, task=_serialize_task(active))
 
     task_payload = _serialize_task(created)
     if auto_start:
@@ -479,8 +520,17 @@ def dismiss_user_task(username, task_id):
     return True
 
 
-def cancel_queued_tasks(username, *, device_id=None, temporary_only=False, error_code='TASK_CANCELLED', reason='后台提交已取消'):
-    """在解绑实验站密码或临时登录失效时，取消尚未开始的 queued 任务并清理暂存文件。"""
+def cancel_queued_tasks(
+    username,
+    *,
+    device_id=None,
+    temporary_only=False,
+    non_temporary_only=False,
+    error_code='TASK_CANCELLED',
+    reason='后台提交已取消',
+    conn=None,
+):
+    """在解绑设备、解除密码绑定、撤销会员或临时登录失效时取消尚未开始的 queued 任务并清理暂存文件。"""
     now_ms = _now_ms()
     clauses = ["status = 'queued'", 'username = ?']
     params = [username]
@@ -489,15 +539,18 @@ def cancel_queued_tasks(username, *, device_id=None, temporary_only=False, error
         params.append(device_id)
     if temporary_only:
         clauses.append('is_temporary = 1')
+    elif non_temporary_only:
+        clauses.append('is_temporary = 0')
     where = ' AND '.join(clauses)
     cancelled = []
-    with get_db() as conn:
-        rows = conn.execute(
+
+    def _apply(target_conn):
+        rows = target_conn.execute(
             f'SELECT task_id, staging_relpath FROM lab_upload_tasks WHERE {where}',
             tuple(params),
         ).fetchall()
         for row in rows:
-            updated = conn.execute(
+            updated = target_conn.execute(
                 '''UPDATE lab_upload_tasks
                    SET status = 'failed', active_slot = NULL, staging_relpath = '',
                        error_code = ?, message = ?, error_detail = ?, finished_at = ?, updated_at = ?
@@ -506,6 +559,19 @@ def cancel_queued_tasks(username, *, device_id=None, temporary_only=False, error
             ).rowcount
             if updated:
                 cancelled.append(row['staging_relpath'])
+
+    try:
+        if conn is not None:
+            _apply(conn)
+        else:
+            with get_db() as owned_conn:
+                _apply(owned_conn)
+    except Exception as exc:
+        message = str(exc).lower()
+        if 'no such table' in message or "doesn't exist" in message or 'does not exist' in message:
+            return 0
+        raise
+
     for relpath in cancelled:
         _cleanup_staging_dir(relpath)
     return len(cancelled)
@@ -552,6 +618,21 @@ def claim_next_task(*, task_id=None, now=None):
     return None
 
 
+def _renew_task_lease(task_id, now_sec=None):
+    """续期正在执行中的上传任务租约，避免慢速校园网长上传被误判为中断。"""
+    now_sec = int(time.time() if now_sec is None else now_sec)
+    now_ms = int(now_sec * 1000)
+    lease_until = now_sec + TASK_LEASE_SECONDS
+    with get_db() as conn:
+        updated = conn.execute(
+            '''UPDATE lab_upload_tasks
+               SET lease_until = ?, updated_at = ?
+               WHERE task_id = ? AND status = 'uploading' ''',
+            (lease_until, now_ms, task_id),
+        ).rowcount
+    return updated == 1
+
+
 def _finish_task(task_id, *, status, message, error_code='', error_detail='', report_status=None):
     now_ms = _now_ms()
     result_json = json.dumps(report_status, ensure_ascii=False) if isinstance(report_status, dict) else ''
@@ -561,11 +642,66 @@ def _finish_task(task_id, *, status, message, error_code='', error_detail='', re
                SET status = ?, active_slot = NULL, staging_relpath = '',
                    message = ?, error_code = ?, error_detail = ?, result_json = ?,
                    lease_until = NULL, finished_at = ?, updated_at = ?
-               WHERE task_id = ?''',
+               WHERE task_id = ? AND status = 'uploading' ''',
             (status, message, error_code, error_detail, result_json, now_ms, now_ms, task_id),
         )
         row = conn.execute('SELECT * FROM lab_upload_tasks WHERE task_id = ?', (task_id,)).fetchone()
     return _serialize_task(row)
+
+
+def _check_execution_authorization(username, device_id, is_temp, temp_session_id):
+    """在真正向学校实验站发送文件前复核会员权限、账号绑定与持久化实验站凭证边界。"""
+    from auth import _check_member_access
+
+    allowed, _ = _check_member_access(username, 'basic')
+    if not allowed:
+        return (
+            'MEMBER_REQUIRED',
+            '会员已失效，未能提交至教务',
+            '当前账号会员已到期或被撤销，请续费后再提交',
+        )
+
+    if is_temp:
+        temp_session = get_temporary_session(device_id)
+        if (not temp_session
+                or temp_session['username'] != username
+                or temp_session['session_id'] != temp_session_id):
+            return (
+                'TEMP_SESSION_EXPIRED',
+                '临时登录已失效，未能提交至教务',
+                '临时登录已过期或已退出，请重新登录后再次提交',
+            )
+        key = (username, ('temporary', device_id))
+        if not lab.has_active_memory_session(key):
+            return (
+                'TEMP_SESSION_EXPIRED',
+                '临时登录的实验站会话已失效，未能提交至教务',
+                '临时登录会话仅保留在当前登录周期内，请重新登录实验站后提交',
+            )
+        return None
+
+    with get_db() as conn:
+        bound = conn.execute(
+            'SELECT username FROM users WHERE device_id = ?',
+            (device_id,),
+        ).fetchone()
+    if not bound or bound['username'] != username:
+        lab.discard_memory_session((username, device_id))
+        return (
+            'ACCOUNT_UNBOUND',
+            '设备账号绑定已变更，后台提交已取消',
+            '当前设备已解绑或切换账号，请重新登录后再提交',
+        )
+
+    key = (username, device_id)
+    if not lab.has_persisted_auth(key):
+        lab.discard_memory_session(key)
+        return (
+            'LAB_SESSION_EXPIRED',
+            '实验站登录已失效，后台提交失败',
+            '实验站密码绑定或会话已清除，请重新登录实验站后再提交',
+        )
+    return None
 
 
 def execute_claimed_task(task):
@@ -591,29 +727,23 @@ def execute_claimed_task(task):
                 error_detail='服务器暂存文件缺失，请重新选择文件上传',
             )
 
-        if is_temp:
-            temp_session = get_temporary_session(device_id)
-            if (not temp_session
-                    or temp_session['username'] != username
-                    or temp_session['session_id'] != task.get('temp_session_id')):
-                return _finish_task(
-                    task_id,
-                    status='failed',
-                    message='临时登录已失效，未能提交至教务',
-                    error_code='TEMP_SESSION_EXPIRED',
-                    error_detail='临时登录已过期或已退出，请重新登录后再次提交',
-                )
-            key = (username, ('temporary', device_id))
-            if not lab.has_active_memory_session(key):
-                return _finish_task(
-                    task_id,
-                    status='failed',
-                    message='临时登录的实验站会话已失效，未能提交至教务',
-                    error_code='TEMP_SESSION_EXPIRED',
-                    error_detail='临时登录会话仅保留在当前登录周期内，请重新登录实验站后提交',
-                )
-        else:
-            key = (username, device_id)
+        auth_failure = _check_execution_authorization(
+            username,
+            device_id,
+            is_temp,
+            task.get('temp_session_id') or '',
+        )
+        if auth_failure is not None:
+            error_code, msg, detail = auth_failure
+            return _finish_task(
+                task_id,
+                status='failed',
+                message=msg,
+                error_code=error_code,
+                error_detail=detail,
+            )
+
+        key = (username, ('temporary', device_id)) if is_temp else (username, device_id)
 
         attachment = (
             (task['attachment_filename'], attachment_bytes)
@@ -622,6 +752,24 @@ def execute_claimed_task(task):
         )
         mode_arg = task['mode'] if task.get('mode') else None
         course_arg = task['course']
+
+        stop_heartbeat = threading.Event()
+
+        def _lease_heartbeat():
+            interval = max(0.01, float(LEASE_RENEW_INTERVAL_SECONDS))
+            while not stop_heartbeat.wait(interval):
+                try:
+                    if not _renew_task_lease(task_id):
+                        break
+                except Exception:
+                    _logger.warning('实验报告后台上传续约失败 task_id=%s', task_id)
+
+        heartbeat_thread = threading.Thread(
+            target=_lease_heartbeat,
+            name=f'lab-lease-{task_id[:8]}',
+            daemon=True,
+        )
+        heartbeat_thread.start()
         try:
             result = lab.upload(
                 key,
@@ -682,6 +830,9 @@ def execute_claimed_task(task):
                 error_code='INTERNAL_ERROR',
                 error_detail='服务器后台处理时发生异常，请先刷新任务状态确认',
             )
+        finally:
+            stop_heartbeat.set()
+            heartbeat_thread.join(timeout=1.0)
 
         report_status = None
         listing = result.get('listing') if isinstance(result, dict) else None
@@ -746,8 +897,8 @@ def cleanup_stale_tasks_and_staging(*, now=None):
                        message = ?, error_detail = ?, lease_until = NULL, finished_at = ?, updated_at = ?
                    WHERE task_id = ? AND status = 'uploading' AND lease_until < ?''',
                 (
-                    '后台上传意外中断，请刷新任务或到实验站核对后再决定是否重新提交',
-                    '服务器处理进程中断，未能确认实验站是否已收到文件',
+                    INTERRUPTED_MESSAGE,
+                    INTERRUPTED_DETAIL,
                     now_ms, now_ms, row['task_id'], now_sec,
                 ),
             ).rowcount
@@ -755,18 +906,21 @@ def cleanup_stale_tasks_and_staging(*, now=None):
                 recovered += 1
                 _cleanup_staging_dir(row['staging_relpath'])
 
-        # 2. 回收超时排队任务或原进程已丢失的临时任务
+        # 2. 回收超时排队任务或确认已退出的本机临时任务原进程
         queued_cutoff_ms = now_ms - QUEUED_TTL_SECONDS * 1000
         temp_cutoff_ms = now_ms - TEMP_ORPHAN_SECONDS * 1000
         stale_queued = conn.execute(
-            '''SELECT task_id, is_temporary, worker_pid, staging_relpath, created_at
+            '''SELECT task_id, is_temporary, worker_host, worker_pid, staging_relpath, created_at
                FROM lab_upload_tasks
                WHERE status = 'queued'
-                 AND (created_at < ? OR (is_temporary = 1 AND worker_pid != ? AND created_at < ?))''',
-            (queued_cutoff_ms, pid, temp_cutoff_ms),
+                 AND (created_at < ? OR (is_temporary = 1 AND worker_host = ? AND worker_pid != ? AND created_at < ?))''',
+            (queued_cutoff_ms, _HOST_ID, pid, temp_cutoff_ms),
         ).fetchall()
         for row in stale_queued:
-            is_temp_dead = bool(row['is_temporary']) and row['worker_pid'] != pid
+            is_temp_dead = _is_dead_temp_worker_task(row, now_ms)
+            is_expired = int(row['created_at']) < queued_cutoff_ms
+            if not is_temp_dead and not is_expired:
+                continue
             code = 'TEMP_SESSION_EXPIRED' if is_temp_dead else 'TASK_EXPIRED'
             msg = ('临时登录的实验站会话已失效，未能提交至教务'
                    if is_temp_dead else '后台上传等待超时，请重新提交')

@@ -74,8 +74,22 @@ def save_temporary_session(device_id, username, cookies, url=None, *, verify_pas
                 'SELECT session_id, username FROM temporary_sessions WHERE device_id = ?',
                 (device_id,),
             ).fetchone()
+            old_bound = conn.execute(
+                'SELECT username FROM users WHERE device_id = ?',
+                (device_id,),
+            ).fetchone()
             # 用户选择不保存时，此设备之前的持久绑定也不能在到期后重新生效。
             conn.execute('DELETE FROM users WHERE device_id = ?', (device_id,))
+            if old_bound:
+                from services.lab_upload_queue import cancel_queued_tasks
+                cancel_queued_tasks(
+                    old_bound['username'],
+                    device_id=device_id,
+                    non_temporary_only=True,
+                    error_code='ACCOUNT_UNBOUND',
+                    reason='设备已切换为临时登录，原排队中的后台提交已取消',
+                    conn=conn,
+                )
             conn.execute('''INSERT OR REPLACE INTO temporary_sessions
                 (device_id, session_id, username, expires_at)
                 VALUES (?, ?, ?, ?)''',

@@ -94,6 +94,15 @@ def current_listing():
 
 def seed_session(device_id):
     key = ('2026001', device_id)
+    with database.get_db(config) as conn:
+        conn.execute(
+            'INSERT OR REPLACE INTO users (device_id, username, password, bind_time) VALUES (?, ?, ?, ?)',
+            (device_id, '2026001', '', now_iso),
+        )
+    cookie_path = lab._cookie_path(key)
+    if cookie_path is not None:
+        cookie_path.parent.mkdir(parents=True, exist_ok=True)
+        cookie_path.write_text('{"list_url": "http://192.168.16.235/student/xkkebiaoForKC.aspx", "cookies": []}', encoding='utf-8')
     lab._states[key] = {
         'session': object(),
         'at': time.monotonic(),

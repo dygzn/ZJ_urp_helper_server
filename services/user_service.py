@@ -159,10 +159,24 @@ def bind_user(device_id, username, password, invitation_token=None, *, verify_sa
                     last_bind_time = ?, archived_at = ?
                 WHERE username = ?''',
                 (password, now, now, now, now, username))
+        previous_bound = conn.execute(
+            'SELECT username FROM users WHERE device_id = ?',
+            (device_id,),
+        ).fetchone()
         conn.execute('''
             INSERT OR REPLACE INTO users (device_id, username, password, bind_time)
             VALUES (?, ?, ?, ?)
         ''', (device_id, username, '', now))
+        if previous_bound and previous_bound['username'] != username:
+            from services.lab_upload_queue import cancel_queued_tasks
+            cancel_queued_tasks(
+                previous_bound['username'],
+                device_id=device_id,
+                non_temporary_only=True,
+                error_code='ACCOUNT_UNBOUND',
+                reason='设备已切换绑定账号，排队中的后台提交已取消',
+                conn=conn,
+            )
         invitation_bound = False
         if invitation_token:
             from services.invitation_service import bind_invitation_by_token
@@ -186,16 +200,30 @@ def unbind_user(device_id, conn=None):
     分别提交造成半完成状态。
     """
     invalidate_request_identity()
-    if conn is not None:
-        cursor = conn.execute(
+
+    def _delete_and_cancel(target_conn):
+        existing = target_conn.execute(
+            'SELECT username FROM users WHERE device_id = ?',
+            (device_id,),
+        ).fetchone()
+        cursor = target_conn.execute(
             'DELETE FROM users WHERE device_id = ?',
             (device_id,)
         )
+        if cursor.rowcount > 0 and existing:
+            from services.lab_upload_queue import cancel_queued_tasks
+            cancel_queued_tasks(
+                existing['username'],
+                device_id=device_id,
+                non_temporary_only=True,
+                error_code='ACCOUNT_UNBOUND',
+                reason='设备已解绑，排队中的后台提交已取消',
+                conn=target_conn,
+            )
         return cursor.rowcount > 0
 
+    if conn is not None:
+        return _delete_and_cancel(conn)
+
     with get_db() as owned_conn:
-        cursor = owned_conn.execute(
-            'DELETE FROM users WHERE device_id = ?',
-            (device_id,)
-        )
-        return cursor.rowcount > 0
+        return _delete_and_cancel(owned_conn)
