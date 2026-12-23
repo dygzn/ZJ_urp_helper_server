@@ -133,37 +133,173 @@ def _check_grade_markup(soup, html, *, failed_records=False):
             raise GradePageError(page_type='truncated_grade_page', body_bytes=soup._urp_body_bytes)
 
 
+_COURSE_NO_HEADERS = ('课程号', '课程代码', '课程编号', '课程编码')
+_COURSE_SEQ_HEADERS = ('课序号', '课序')
+_COURSE_NAME_HEADERS = ('课程名', '课程名称', '中文课程名')
+_CREDIT_HEADERS = ('学分',)
+_SCORE_HEADERS = ('成绩', '总成绩', '总评成绩', '综合成绩', '考试成绩')
+_EXAM_TIME_HEADERS = ('考试时间',)
+
+
+def _normalize_table_header(value):
+    return re.sub(r'[\s\xa0]+', '', value or '')
+
+
+def _clean_table_text(cell):
+    return cell.get_text(strip=True).replace('\xa0', ' ').strip()
+
+
+def _parse_cell_span(cell, attr):
+    raw = str(cell.get(attr) or '').strip()
+    return int(raw) if raw.isdigit() and int(raw) > 1 else 1
+
+
+def _find_first_header(headers, candidates):
+    for name in candidates:
+        if name in headers:
+            return headers.index(name)
+    return None
+
+
+def _match_grade_header_row(row):
+    headers = []
+    for cell in row.find_all(['td', 'th'], recursive=False):
+        label = _normalize_table_header(cell.get_text(' ', strip=True))
+        span = _parse_cell_span(cell, 'colspan')
+        headers.extend([label] + [''] * (span - 1))
+    if not headers:
+        return None
+    course_idx = _find_first_header(headers, _COURSE_NAME_HEADERS)
+    credit_idx = _find_first_header(headers, _CREDIT_HEADERS)
+    score_idx = _find_first_header(headers, _SCORE_HEADERS)
+    if course_idx is None or credit_idx is None or score_idx is None:
+        return None
+    return {
+        'headers': headers,
+        'course_name': course_idx,
+        'credit': credit_idx,
+        'score': score_idx,
+        'course_no': _find_first_header(headers, _COURSE_NO_HEADERS),
+        'course_seq': _find_first_header(headers, _COURSE_SEQ_HEADERS),
+        'exam_time': _find_first_header(headers, _EXAM_TIME_HEADERS),
+    }
+
+
+def _extract_headered_grade_rows(soup, rows, spec, *, include_exam_time=False):
+    header_len = len(spec['headers'])
+    course_idx = spec['course_name']
+    credit_idx = spec['credit']
+    score_idx = spec['score']
+    course_no_idx = spec['course_no']
+    course_seq_idx = spec['course_seq']
+    exam_time_idx = spec['exam_time']
+
+    parsed = []
+    for item in rows:
+        if _match_grade_header_row(item) is not None:
+            continue
+        if item.find('th', recursive=False) and not item.find('td', recursive=False):
+            continue
+        td_cells = item.find_all('td', recursive=False)
+        if not td_cells:
+            continue
+        cells = [_clean_table_text(cell) for cell in td_cells]
+        if not cells or not any(cells) or (len(cells) == 1 and _EMPTY_GRADE_RE.search(cells[0])):
+            continue
+        if len(cells) != header_len or not cells[course_idx]:
+            raise GradePageError(page_type='incomplete_course_row', body_bytes=getattr(soup, '_urp_body_bytes', None))
+
+        course_no = cells[course_no_idx] if course_no_idx is not None else ''
+        course_seq = cells[course_seq_idx] if course_seq_idx is not None else ''
+        if include_exam_time:
+            value = {
+                '课程名': cells[course_idx],
+                '成绩': cells[score_idx],
+                '学分': cells[credit_idx],
+                '考试时间': cells[exam_time_idx] if exam_time_idx is not None else '',
+                'course_no': course_no,
+                'course_seq': course_seq,
+            }
+        else:
+            value = {
+                '课程名': cells[course_idx],
+                '学分': cells[credit_idx],
+                '成绩': cells[score_idx],
+                'course_no': course_no,
+                'course_seq': course_seq,
+            }
+        parsed.append(value)
+    return parsed
+
+
+def _parse_grade_courses(soup, *, page_type, table=None, include_exam_time=False, fallback_layout=None):
+    candidate_tables = [table] if table is not None else soup.find_all('table')
+    courses = []
+    matched_header_table = False
+
+    for candidate in candidate_tables:
+        direct_rows = [r for r in candidate.find_all('tr') if r.find_parent('table') is candidate]
+        for idx, row in enumerate(direct_rows):
+            spec = _match_grade_header_row(row)
+            if spec is not None:
+                matched_header_table = True
+                courses.extend(_extract_headered_grade_rows(
+                    soup, direct_rows[idx + 1:], spec, include_exam_time=include_exam_time,
+                ))
+                break
+
+    if matched_header_table:
+        return courses
+
+    if fallback_layout is not None:
+        min_cols, course_idx, credit_idx, score_idx, exam_time_idx = fallback_layout
+        rows = (
+            [r for r in table.find_all('tr') if r.find_parent('table') is table]
+            if table is not None else soup.find_all('tr')
+        )
+        for row in rows:
+            cols = row.find_all('td', recursive=False)
+            if len(cols) < min_cols or any(col.find('table') for col in cols):
+                continue
+            course_name = _clean_table_text(cols[course_idx])
+            credit = _clean_table_text(cols[credit_idx])
+            score = _clean_table_text(cols[score_idx])
+            if not course_name or course_name in {'课程名', '课程名称', '中文课程名', '课序号', '课序'}:
+                continue
+            if credit in {'学时', '学分'} and score in {'学分', '考试成绩', '总成绩', '成绩'}:
+                continue
+            # 缺少可信表头时无法区分序号/代码与课程号/课序号，保持为空串不猜测。
+            if include_exam_time:
+                courses.append({
+                    '课程名': course_name,
+                    '成绩': score,
+                    '学分': credit,
+                    '考试时间': _clean_table_text(cols[exam_time_idx]) if exam_time_idx is not None else '',
+                    'course_no': '',
+                    'course_seq': '',
+                })
+            else:
+                courses.append({
+                    '课程名': course_name,
+                    '学分': credit,
+                    '成绩': score,
+                    'course_no': '',
+                    'course_seq': '',
+                })
+
+    if courses:
+        return courses
+
+    scope = table if table is not None else soup
+    if not _EMPTY_GRADE_RE.search(scope.get_text(strip=True)):
+        raise GradePageError(page_type=page_type, body_bytes=getattr(soup, '_urp_body_bytes', None))
+    return []
+
+
 def _require_course_table(soup, courses, *, page_type, table=None):
     if courses:
         return
-    scope = table if table is not None else soup
-    for row in scope.find_all('tr'):
-        if table is not None and row.find_parent('table') is not table:
-            continue
-        headers = [cell.get_text(strip=True) for cell in row.find_all(['td', 'th'], recursive=False)]
-        course = next((i for i, h in enumerate(headers) if h in ('课程名', '课程名称')), None)
-        score = next((i for i, h in enumerate(headers) if h in ('成绩', '考试成绩', '总成绩')), None)
-        if course is None or score is None or '学分' not in headers:
-            continue
-        # 精简表格缺少旧版的固定列时，按表头取值。残缺的数据行不能当作空表。
-        parent = row.find_parent('table')
-        if parent is None:
-            continue
-        for item in row.find_all_next('tr'):
-            if item.find_parent('table') is not parent:
-                break
-            cells = [cell.get_text(strip=True) for cell in item.find_all('td', recursive=False)]
-            if not cells or not any(cells) or (len(cells) == 1 and _EMPTY_GRADE_RE.search(cells[0])):
-                continue
-            if len(cells) != len(headers) or not cells[course]:
-                raise GradePageError(page_type='incomplete_course_row', body_bytes=soup._urp_body_bytes)
-            value = {'课程名': cells[course], '学分': cells[headers.index('学分')], '成绩': cells[score]}
-            if '考试时间' in headers:
-                value['考试时间'] = cells[headers.index('考试时间')]
-            courses.append(value)
-        return
-    if not _EMPTY_GRADE_RE.search(scope.get_text(strip=True)):
-        raise GradePageError(page_type=page_type, body_bytes=soup._urp_body_bytes)
+    courses.extend(_parse_grade_courses(soup, page_type=page_type, table=table))
 
 
 def _semester_tables(soup):
@@ -339,19 +475,12 @@ class URP_query:
         if score_table is None:
             return []
 
-        courses = []
-        for r in score_table.find_all('tr'):
-            if r.find_parent('table') is not score_table:
-                continue
-            tds = r.find_all('td', recursive=False)
-            if len(tds) < 8:
-                continue
-            course = tds[2].get_text(strip=True)
-            if not course or course in {'课程名', '课程名称', '课序号'}:
-                continue
-            courses.append({'课程名': course, '学分': tds[4].get_text(strip=True), '成绩': tds[7].get_text(strip=True)})
-        _require_course_table(self._score_overview_soup, courses, table=score_table, page_type='missing_semester_table')
-        return courses
+        return _parse_grade_courses(
+            self._score_overview_soup,
+            table=score_table,
+            page_type='missing_semester_table',
+            fallback_layout=(8, 2, 4, 7, None),
+        )
 
     @_grade_read
     def score_current_semester(self):
@@ -362,17 +491,11 @@ class URP_query:
         html = _response_text(response)
         soup = _parse_grade_page(html, current=True, body_bytes=_response_body_bytes(response, html))
         _check_grade_markup(soup, html)
-        courses = []
-        for row in soup.find_all('tr'):
-            cols = row.find_all('td', recursive=False)
-            if len(cols) >= 8 and cols[2].get_text(strip=True) not in {'', '课程名', '课程名称', '课序号'}:
-                courses.append({
-                    '课程名': cols[2].get_text(strip=True),
-                    '学分': cols[4].get_text(strip=True),
-                    '成绩': cols[7].get_text(strip=True),
-                })
-        _require_course_table(soup, courses, page_type='missing_current_table')
-        return courses
+        return _parse_grade_courses(
+            soup,
+            page_type='missing_current_table',
+            fallback_layout=(8, 2, 4, 7, None),
+        )
 
     @_grade_read
     def score_failed(self):
@@ -385,20 +508,13 @@ class URP_query:
         _check_grade_markup(soup, html, failed_records=True)
 
         def parse_table(table):
-            courses = []
-            for row in table.find_all('tr'):
-                if row.find_parent('table') is not table:
-                    continue
-                cols = row.find_all('td', recursive=False)
-                if len(cols) >= 9 and cols[2].get_text(strip=True) not in {'', '课程名', '课程名称', '课序号'}:
-                    courses.append({
-                        '课程名': cols[2].get_text(strip=True),
-                        '成绩':   cols[7].get_text(strip=True).replace('\xa0', '').strip(),
-                        '学分':   cols[4].get_text(strip=True),
-                        '考试时间': cols[8].get_text(strip=True),
-                    })
-            _require_course_table(soup, courses, table=table, page_type='missing_failed_tables')
-            return courses
+            return _parse_grade_courses(
+                soup,
+                table=table,
+                page_type='missing_failed_tables',
+                include_exam_time=True,
+                fallback_layout=(9, 2, 4, 7, 8),
+            )
 
         tables = soup.find_all('table', class_='displayTag')
         _require_grade_content(soup, tables, page_type='missing_failed_tables')
@@ -486,24 +602,11 @@ class URP_query:
         html = _response_text(response)
         soup = _parse_grade_page(html, body_bytes=_response_body_bytes(response, html))
         _check_grade_markup(soup, html)
-        courses = []
-        for row in soup.find_all('tr'):
-            cols = row.find_all('td', recursive=False)
-            if len(cols) >= 6:
-                course_name = cols[2].get_text(strip=True)
-                credit = cols[4].get_text(strip=True)
-                score = cols[5].get_text(strip=True)
-                if not course_name or course_name in {'课序号', '课程名称', '课程名'}:
-                    continue
-                if credit in {'学时', '学分'} and score in {'学分', '考试成绩', '成绩'}:
-                    continue
-                courses.append({
-                    '课程名': course_name,
-                    '学分': credit,
-                    '成绩': score,
-                })
-        _require_course_table(soup, courses, page_type='missing_exam_table')
-        return courses
+        return _parse_grade_courses(
+            soup,
+            page_type='missing_exam_table',
+            fallback_layout=(6, 2, 4, 5, None),
+        )
     # ==================== 评教 ====================
 
     def check_evaluation(self):
@@ -700,89 +803,177 @@ class URP_query:
         return self._parse_weekly_schedule(BeautifulSoup(_response_text(response), 'html.parser'))
 
     def _parse_weekly_schedule(self, soup):
-        def normalize_header(value):
-            return re.sub(r'\s+', '', value or '')
+        def expand_header_cells(header_row):
+            names = []
+            for cell in header_row.find_all(['th', 'td'], recursive=False):
+                label = _normalize_table_header(cell.get_text(' ', strip=True))
+                span = _parse_cell_span(cell, 'colspan')
+                names.extend([label] + [''] * (span - 1))
+            return names
 
+        def is_schedule_header(names):
+            header_set = set(names)
+            return all(header_set.intersection(group) for group in (
+                _COURSE_NAME_HEADERS,
+                ('周次', '上课周次'),
+                ('星期', '上课星期'),
+                ('节次', '上课节次'),
+            ))
+
+        course_table = None
+        matched_header_row = None
+        header_names = []
         for header_row in soup.select('thead tr'):
-            header_cells = header_row.find_all(['th', 'td'], recursive=False)
-            header_names = [
-                normalize_header(cell.get_text(' ', strip=True))
-                for cell in header_cells
-            ]
-            if all(set(header_names).intersection(names) for names in (
-                ('课程名', '课程名称'), ('周次', '上课周次'),
-                ('星期', '上课星期'), ('节次', '上课节次'),
-            )):
+            candidate_names = expand_header_cells(header_row)
+            if is_schedule_header(candidate_names):
                 course_table = header_row.find_parent('table')
+                matched_header_row = header_row
+                header_names = candidate_names
                 break
-        else:
+        if course_table is None:
+            for header_row in soup.find_all('tr'):
+                if not header_row.find('th', recursive=False):
+                    continue
+                candidate_names = expand_header_cells(header_row)
+                if is_schedule_header(candidate_names):
+                    course_table = header_row.find_parent('table')
+                    matched_header_row = header_row
+                    header_names = candidate_names
+                    break
+        if course_table is None:
             return {}
 
-        header_indexes = {name: index for index, name in enumerate(header_names)}
+        header_indexes = {}
+        for index, name in enumerate(header_names):
+            if name:
+                header_indexes.setdefault(name, index)
 
         def header_index(*names):
             for name in names:
-                index = header_indexes.get(normalize_header(name))
+                index = header_indexes.get(_normalize_table_header(name))
                 if index is not None:
                     return index
             return None
 
-        def cell_text(cells, *names):
+        def cell_text(cell_map, *names):
             index = header_index(*names)
-            if index is None or index >= len(cells):
+            cell = cell_map.get(index) if index is not None else None
+            if cell is None:
                 return ''
-            return cells[index].get_text(strip=True)
+            return _clean_table_text(cell)
+
+        num_cols = len(header_names)
+        week_col_idx = header_index('周次', '上课周次')
+        course_name_col_idx = header_index(*_COURSE_NAME_HEADERS)
 
         schedule_by_week = defaultdict(list)
-        current_course_info = {}
+        # col_idx -> [remaining_rows, cell]
+        active_spans = {}
+        last_course_info = {}
 
         for row in course_table.find_all('tr'):
-            if row.find_parent('thead') is not None:
+            if row.find_parent('table') is not course_table:
+                continue
+            if row.find_parent('thead') is not None or row is matched_header_row:
                 continue
 
             tds = row.find_all('td', recursive=False)
             if not tds:
+                if row.find('th', recursive=False):
+                    active_spans.clear()
                 continue
 
-            is_full_course_row = bool(header_names) and len(tds) >= len(header_names)
-            if is_full_course_row:
-                current_course_info = {
-                    '课程号': cell_text(tds, '课程号', '课程代码'),
-                    '课程名': cell_text(tds, '课程名', '课程名称'),
-                    '学分': cell_text(tds, '学分'),
-                    '课程属性': cell_text(tds, '课程属性'),
-                    '考试类型': cell_text(tds, '考试类型'),
-                    '教师': cell_text(tds, '教师', '任课教师').rstrip('* '),
-                    '修读方式': cell_text(tds, '修读方式'),
-                    '选课状态': cell_text(tds, '选课状态'),
-                }
-
-            if len(tds) < 7 or not current_course_info.get('课程名'):
+            if len(tds) == 1 and _parse_cell_span(tds[0], 'colspan') > 1:
+                for col_idx in list(active_spans):
+                    active_spans[col_idx][0] -= 1
+                    if active_spans[col_idx][0] <= 0:
+                        del active_spans[col_idx]
                 continue
 
-            if is_full_course_row:
-                week_str = cell_text(tds, '周次', '上课周次')
-                day_str = cell_text(tds, '星期', '上课星期')
-                period_str = cell_text(tds, '节次', '上课节次')
-                duration_str = cell_text(tds, '节数', '上课节数')
-                campus_str = cell_text(tds, '校区')
-                building_str = cell_text(tds, '教学楼')
-                room_str = cell_text(tds, '教室')
+            total_row_colspan = sum(_parse_cell_span(td, 'colspan') for td in tds)
+            if total_row_colspan >= num_cols:
+                active_spans.clear()
+
+            had_active_spans = bool(active_spans)
+            row_cells = {}
+            own_cols = set()
+
+            if had_active_spans or total_row_colspan >= num_cols:
+                col_idx = 0
+                cell_iter = iter(tds)
+                while col_idx < num_cols:
+                    span_entry = active_spans.get(col_idx)
+                    if span_entry is not None:
+                        row_cells[col_idx] = span_entry[1]
+                        span_entry[0] -= 1
+                        if span_entry[0] <= 0:
+                            del active_spans[col_idx]
+                        col_idx += 1
+                        continue
+                    cell = next(cell_iter, None)
+                    if cell is None:
+                        break
+                    colspan = _parse_cell_span(cell, 'colspan')
+                    rowspan = _parse_cell_span(cell, 'rowspan')
+                    row_cells[col_idx] = cell
+                    own_cols.add(col_idx)
+                    if rowspan > 1:
+                        for c in range(col_idx, min(num_cols, col_idx + colspan)):
+                            active_spans[c] = [rowspan - 1, cell]
+                    col_idx += colspan
             else:
-                week_str, day_str, period_str, duration_str = (
-                    tds[-7].get_text(strip=True),
-                    tds[-6].get_text(strip=True),
-                    tds[-5].get_text(strip=True),
-                    tds[-4].get_text(strip=True),
-                )
-                campus_str, building_str, room_str = (
-                    tds[-3].get_text(strip=True),
-                    tds[-2].get_text(strip=True),
-                    tds[-1].get_text(strip=True),
-                )
+                if len(tds) < 7 or not last_course_info.get('课程名'):
+                    continue
+                if week_col_idx is not None and week_col_idx > 0 and week_col_idx + len(tds) <= num_cols:
+                    offset = week_col_idx
+                else:
+                    offset = num_cols - len(tds)
+                for idx, cell in enumerate(tds):
+                    row_cells[offset + idx] = cell
+                    own_cols.add(offset + idx)
 
+            raw_course_name = cell_text(row_cells, *_COURSE_NAME_HEADERS)
+            raw_week = cell_text(row_cells, '周次', '上课周次')
+            if (
+                course_name_col_idx in own_cols
+                and _normalize_table_header(raw_course_name) in set(_COURSE_NAME_HEADERS)
+                and _normalize_table_header(raw_week) in {'周次', '上课周次'}
+            ):
+                active_spans.clear()
+                continue
+
+            if had_active_spans or total_row_colspan >= num_cols:
+                course_no = cell_text(row_cells, *_COURSE_NO_HEADERS)
+                course_seq = cell_text(row_cells, *_COURSE_SEQ_HEADERS)
+                current_course_info = {
+                    '课程号': course_no,
+                    'course_no': course_no,
+                    'course_seq': course_seq,
+                    '课程名': raw_course_name,
+                    '学分': cell_text(row_cells, '学分'),
+                    '课程属性': cell_text(row_cells, '课程属性'),
+                    '考试类型': cell_text(row_cells, '考试类型'),
+                    '教师': cell_text(row_cells, '教师', '任课教师').rstrip('* '),
+                    '修读方式': cell_text(row_cells, '修读方式'),
+                    '选课状态': cell_text(row_cells, '选课状态'),
+                }
+                last_course_info = current_course_info
+            else:
+                current_course_info = last_course_info
+
+            if not current_course_info.get('课程名'):
+                continue
+
+            week_str = raw_week
             if not week_str:
                 continue
+
+            day_str = cell_text(row_cells, '星期', '上课星期')
+            period_str = cell_text(row_cells, '节次', '上课节次')
+            duration_str = cell_text(row_cells, '节数', '上课节数')
+            campus_str = cell_text(row_cells, '校区')
+            building_str = cell_text(row_cells, '教学楼')
+            room_str = cell_text(row_cells, '教室')
 
             weeks = self._parse_weeks(week_str)
             period_num = self._parse_period(period_str)
