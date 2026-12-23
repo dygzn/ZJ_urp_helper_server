@@ -92,11 +92,25 @@ class GradeEvaluationTests(unittest.TestCase):
     def test_compact_table_with_scores_is_not_a_successful_empty_result(self):
         header = '<table><tr><th>课程名</th><th>学分</th><th>成绩</th></tr>'
         row = '<tr><td>物理</td><td>3</td><td>0</td></tr>'
-        with patch.object(self.query, '_request', return_value=response(header + row + '</table>')):
-            self.assertEqual(self.query.score_current_semester(), [{'课程名': '物理', '学分': '3', '成绩': '0'}])
-        with patch.object(self.query, '_request', return_value=response(header + '<tr><td>物理</td></tr></table>')):
-            with self.assertRaises(GradePageError):
+        with patch.object(self.query, '_request', return_value=response(header + row + '</table>')) as req:
+            self.assertEqual(
+                self.query.score_current_semester(),
+                [{'课程名': '物理', '学分': '3', '成绩': '0', 'course_no': '', 'course_seq': ''}],
+            )
+            req.assert_called_once()
+        header_with_id = '<table><tr><th>课程号</th><th>课序号</th><th>课程名</th><th>学分</th><th>成绩</th></tr>'
+        row_with_id = '<tr><td>00102</td><td>01</td><td>物理</td><td>3</td><td>0</td></tr>'
+        with patch.object(self.query, '_request', return_value=response(header_with_id + row_with_id + '</table>')) as req:
+            self.assertEqual(
+                self.query.score_current_semester(),
+                [{'课程名': '物理', '学分': '3', '成绩': '0', 'course_no': '00102', 'course_seq': '01'}],
+            )
+            req.assert_called_once()
+        with patch.object(self.query, '_request', return_value=response(header + '<tr><td>物理</td></tr></table>')) as req:
+            with self.assertRaises(GradePageError) as ctx:
                 self.query.score_current_semester()
+            self.assertEqual(ctx.exception.page_type, 'incomplete_course_row')
+            req.assert_called_once()
 
     def test_empty_table_with_course_headers_remains_valid(self):
         html = '<table class="displayTag"><tr><th>课程名</th><th>学分</th><th>考试成绩</th></tr></table>'

@@ -13,8 +13,24 @@ class QueryParsingTests(unittest.TestCase):
                               '<td></td><td></td><td>95</td></tr></table>')
         with patch.object(query, 'BeautifulSoup', wraps=query.BeautifulSoup) as parse:
             self.assertEqual(source.get_semesters(), ['2026学年第一学期'])
-            self.assertEqual(source.score_by_semester('2026学年第一学期'),
-                             [{'课程名': '课程甲', '学分': '2', '成绩': '95'}])
+            self.assertEqual(
+                source.score_by_semester('2026学年第一学期'),
+                [{'课程名': '课程甲', '学分': '2', '成绩': '95', 'course_no': '', 'course_seq': ''}],
+            )
+            self.assertEqual(parse.call_count, 1)
+
+        headered = object.__new__(query.URP_query)
+        headered._score_html = (
+            '<a name="2026学年第一学期"></a><table id="user" class="displayTag">'
+            '<thead><tr><th>课程号</th><th>课序号</th><th>课程名</th><th>学分</th><th>成绩</th></tr></thead>'
+            '<tbody><tr><td>00201</td><td>01</td><td>课程甲</td><td>2</td><td>95</td></tr></tbody></table>'
+        )
+        with patch.object(query, 'BeautifulSoup', wraps=query.BeautifulSoup) as parse:
+            self.assertEqual(headered.get_semesters(), ['2026学年第一学期'])
+            self.assertEqual(
+                headered.score_by_semester('2026学年第一学期'),
+                [{'课程名': '课程甲', '学分': '2', '成绩': '95', 'course_no': '00201', 'course_seq': '01'}],
+            )
             self.assertEqual(parse.call_count, 1)
 
     def test_direct_course_list_is_only_parsed_once(self):
