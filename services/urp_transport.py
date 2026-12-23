@@ -302,6 +302,13 @@ class _CampusAdapter(requests.adapters.HTTPAdapter):
         return super().send(request, **dict(kwargs, proxies={}))
 
 
+class _BlockedTransportAdapter(requests.adapters.HTTPAdapter):
+    """允许的物理通道集合为空（所有通道均已隔离或不可用）时，在建连前直接拦截请求。"""
+
+    def send(self, request, **kwargs):
+        raise requests.ConnectionError('当前线路没有可用的非隔离物理通道。', request=request)
+
+
 def get_session_transport(session, default='zerotier'):
     """返回该 Session 实际使用的物理通道（zerotier 或 v5vpn）。"""
     tracker = getattr(session, '_urp_transport_state', None)
@@ -315,6 +322,8 @@ def get_session_transport(session, default='zerotier'):
         if event is not None and event.is_set():
             return 'v5vpn'
         return 'zerotier'
+    if mode == 'blocked':
+        return default
     return 'zerotier'
 
 
@@ -325,6 +334,18 @@ def configure_urp_transport(session, url, *, forced_transport=None, allowed_tran
         if allowed_transports is not None else get_allowed_transports()
     )
     settings = get_urp_routing()
+    vpn_used = threading.Event()
+    if forced is None and allowed is not None and len(allowed) == 0:
+        session._urp_transport_state = {
+            'mode': 'blocked',
+            'vpn_used': vpn_used,
+            'allow_v5vpn_fallback': False,
+        }
+        blocked = _BlockedTransportAdapter()
+        session.mount('http://', blocked)
+        session.mount('https://', blocked)
+        return
+
     allow_v5vpn_fallback = True
     if forced in ('zerotier', 'v5vpn'):
         transport = forced
@@ -336,7 +357,6 @@ def configure_urp_transport(session, url, *, forced_transport=None, allowed_tran
                 transport = 'v5vpn'
             else:
                 allow_v5vpn_fallback = ('v5vpn' in allowed)
-    vpn_used = threading.Event()
     session._urp_transport_state = {
         'mode': transport or 'zerotier',
         'vpn_used': vpn_used,

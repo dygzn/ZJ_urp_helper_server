@@ -427,10 +427,9 @@ def _lease_transport_context(target_url, lease, config=None):
             elif available == ('v5vpn',):
                 forced = 'v5vpn'
                 allowed = ('v5vpn',)
-            elif available:
-                allowed = available
             else:
-                allowed = ('zerotier',)
+                # 严格保留空集合 ()，禁止在无可用通道时隐式回退为 ('zerotier',)
+                allowed = available
     with use_forced_transport(forced), use_allowed_transports(allowed):
         yield
 
@@ -596,11 +595,17 @@ def check_login_status(username, password, cookies=None, url=None, *, failed_rou
         current_version = user_cookie_version(username, target_url)
         skip_probe = bool(expired_cookie_version and current_version and current_version == expired_cookie_version)
         login_url, lease = _reserve_login_route(alternatives, tracked, 'automatic') if switch else (None, None)
+        target_blocked = False
+        if not login_url and get_urp_routing().get('transport') == 'auto':
+            try:
+                target_blocked = len(urp_routing_store.get_available_transports(target_url, mode='auto')) == 0
+            except (OSError, sqlite3.Error):
+                target_blocked = False
         urp = None
-        if not login_url:
+        if not login_url and not target_blocked:
             with _lease_transport_context(target_url, None):
                 urp = URP_login(target_url, username, password, stored_password=True)
-        if not login_url and not skip_probe and urp.is_logined():
+        if not login_url and not target_blocked and not skip_probe and urp.is_logined():
             verified_at = time.time()
             _remember_login(key, verified_at)
             _record_session_verified(username, target_url, verified_at)
@@ -609,9 +614,12 @@ def check_login_status(username, password, cookies=None, url=None, *, failed_rou
             _close_urp_session(urp)
             return True, _LoginDetails(cookies_dict, url=target_url)
 
-        uncertain = False if skip_probe else (getattr(urp, 'login_check_uncertain', False) is True)
+        if target_blocked:
+            uncertain = True
+        else:
+            uncertain = False if skip_probe else (getattr(urp, 'login_check_uncertain', False) is True)
         if uncertain and temporary:
-            probe_uncertain = bool(getattr(urp, 'probe_uncertain', False))
+            probe_uncertain = True if target_blocked else bool(getattr(urp, 'probe_uncertain', False))
             _close_urp_session(urp)
             return _login_failure(
                 key,

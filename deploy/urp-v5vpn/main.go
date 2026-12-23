@@ -261,6 +261,20 @@ func isHTMLSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
 }
 
+// asciiLowerString folds only ASCII 'A'-'Z' to 'a'-'z', guaranteeing 1:1 byte
+// length with the input for arbitrary UTF-8 (e.g. U+212A Kelvin sign) and GBK bytes.
+func asciiLowerString(s string) string {
+	out := make([]byte, len(s))
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		out[i] = b
+	}
+	return string(out)
+}
+
 func parseHTMLTagAttrs(tagBody string) map[string]string {
 	attrs := make(map[string]string)
 	i, n := 0, len(tagBody)
@@ -275,7 +289,7 @@ func parseHTMLTagAttrs(tagBody string) map[string]string {
 		for i < n && !isHTMLSpace(tagBody[i]) && tagBody[i] != '=' && tagBody[i] != '/' && tagBody[i] != '>' {
 			i++
 		}
-		name := strings.ToLower(tagBody[nameStart:i])
+		name := asciiLowerString(tagBody[nameStart:i])
 		for i < n && isHTMLSpace(tagBody[i]) {
 			i++
 		}
@@ -335,9 +349,12 @@ func findTagEnd(s string, start int) int {
 }
 
 func findClosingRawTag(lower string, from int, tagName string) int {
+	if from >= len(lower) {
+		return len(lower)
+	}
 	needle := "</" + tagName
 	pos := from
-	for {
+	for pos < len(lower) {
 		idx := strings.Index(lower[pos:], needle)
 		if idx < 0 {
 			return len(lower)
@@ -353,13 +370,14 @@ func findClosingRawTag(lower string, from int, tagName string) int {
 		}
 		pos = after
 	}
+	return len(lower)
 }
 
 // verifyLoginPageHTML strictly verifies an active (non-commented, non-script/style,
 // non-template/noscript) <form name="loginForm" action="...loginAction.do"> matching targetURL origin.
 func verifyLoginPageHTML(body []byte, targetURL string) bool {
 	s := string(body)
-	lower := strings.ToLower(s)
+	lower := asciiLowerString(s)
 	inertDepth := 0
 	i, n := 0, len(s)
 	for i < n {

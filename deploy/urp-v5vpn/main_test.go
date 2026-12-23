@@ -92,26 +92,35 @@ func TestVerifyLoginPageHTMLStrictForm(t *testing.T) {
 	target := "http://192.168.16.207:9001/"
 	cases := []struct {
 		name string
-		body string
+		body []byte
 		want bool
 	}{
-		{"valid_relative", `<form name="loginForm" action="loginAction.do"></form>`, true},
-		{"valid_path_query", `<FORM method="post" name="loginForm" action="/urp/loginAction.do?from=1"></FORM>`, true},
-		{"valid_same_origin", `<form name='loginForm' action='http://192.168.16.207:9001/loginAction.do'></form>`, true},
-		{"comment_spoof", `<html><!-- <form name="loginForm" action="loginAction.do"></form> --></html>`, false},
-		{"comment_action_spoof", `<form name="loginForm" action="/maintenance.do"></form><!-- loginAction.do -->`, false},
-		{"template_spoof", `<template><form name="loginForm" action="loginAction.do"></form></template>`, false},
-		{"noscript_spoof", `<noscript><form name="loginForm" action="loginAction.do"></form></noscript>`, false},
-		{"script_spoof", `<script>var x = '<form name="loginForm" action="loginAction.do"></form>';</script>`, false},
-		{"case_mismatch_name", `<form name="loginform" action="loginAction.do"></form>`, false},
-		{"padded_name", `<form name=" loginForm " action="loginAction.do"></form>`, false},
-		{"cross_origin_action", `<form name="loginForm" action="https://other.invalid/loginAction.do"></form>`, false},
-		{"cross_port_action", `<form name="loginForm" action="http://192.168.16.207:9002/loginAction.do"></form>`, false},
-		{"invalid_action_path", `<form name="loginForm" action="/other.do"></form>`, false},
+		{"valid_relative", []byte(`<form name="loginForm" action="loginAction.do"></form>`), true},
+		{"valid_path_query", []byte(`<FORM method="post" name="loginForm" action="/urp/loginAction.do?from=1"></FORM>`), true},
+		{"valid_same_origin", []byte(`<form name='loginForm' action='http://192.168.16.207:9001/loginAction.do'></form>`), true},
+		{"valid_gbk_chinese_prefix", append([]byte{0xd1, 0xa7, 0xc9, 0xfa, 0xb5, 0xc7, 0xc2, 0xbc}, []byte(`<title>`+string([]byte{0xbd, 0xcc, 0xce, 0xf1, 0xcf, 0xb5, 0xcd, 0xb3})+`</title><form name="loginForm" action="loginAction.do"></form>`)...), true},
+		{"unicode_kelvin_no_panic_only_div", []byte("KKK<div>"), false},
+		{"unicode_kelvin_no_panic_valid_form", []byte(`KKK<div><form name="loginForm" action="loginAction.do"></form></div>`), true},
+		{"unicode_turkish_i_no_panic_valid_form", []byte(`İİİ<form name="loginForm" action="loginAction.do"></form>`), true},
+		{"comment_spoof", []byte(`<html><!-- <form name="loginForm" action="loginAction.do"></form> --></html>`), false},
+		{"comment_action_spoof", []byte(`<form name="loginForm" action="/maintenance.do"></form><!-- loginAction.do -->`), false},
+		{"template_spoof", []byte(`<template><form name="loginForm" action="loginAction.do"></form></template>`), false},
+		{"noscript_spoof", []byte(`<noscript><form name="loginForm" action="loginAction.do"></form></noscript>`), false},
+		{"script_spoof", []byte(`<script>var x = '<form name="loginForm" action="loginAction.do"></form>';</script>`), false},
+		{"case_mismatch_name", []byte(`<form name="loginform" action="loginAction.do"></form>`), false},
+		{"padded_name", []byte(`<form name=" loginForm " action="loginAction.do"></form>`), false},
+		{"cross_origin_action", []byte(`<form name="loginForm" action="https://other.invalid/loginAction.do"></form>`), false},
+		{"cross_port_action", []byte(`<form name="loginForm" action="http://192.168.16.207:9002/loginAction.do"></form>`), false},
+		{"invalid_action_path", []byte(`<form name="loginForm" action="/other.do"></form>`), false},
 	}
 	for _, tc := range cases {
-		if got := verifyLoginPageHTML([]byte(tc.body), target); got != tc.want {
+		if got := verifyLoginPageHTML(tc.body, target); got != tc.want {
 			t.Errorf("%s: verifyLoginPageHTML(%q) = %v, want %v", tc.name, tc.body, got, tc.want)
+		}
+	}
+	for _, sample := range []string{"KKK<div>", "İİİ<FORM>", string([]byte{0xd1, 0xa7, 0xc9, 0xfa}) + "<FORM>"} {
+		if got := asciiLowerString(sample); len(got) != len(sample) {
+			t.Errorf("asciiLowerString changed byte length for %q: got %d want %d", sample, len(got), len(sample))
 		}
 	}
 }

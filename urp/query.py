@@ -248,8 +248,7 @@ class URP_query:
         if get_urp_routing().get('transport') == 'auto':
             try:
                 from services import urp_routing_store
-                available = urp_routing_store.get_available_transports(self.url, mode='auto')
-                allowed_transports = available if available else ('zerotier',)
+                allowed_transports = urp_routing_store.get_available_transports(self.url, mode='auto')
             except (OSError, sqlite3.Error):
                 allowed_transports = None
         configure_urp_transport(self.x, self.url, allowed_transports=allowed_transports)
@@ -280,6 +279,9 @@ class URP_query:
         return response
 
     def _report_upstream_failure(self, url, started_at):
+        tracker = getattr(self.x, '_urp_transport_state', None)
+        if isinstance(tracker, dict) and tracker.get('mode') == 'blocked':
+            return
         origin = _http_origin(self.url)
         if origin and origin == _http_origin(url):
             from services.urp_service import mark_urp_query_route_unavailable

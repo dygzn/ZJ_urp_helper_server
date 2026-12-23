@@ -624,6 +624,108 @@ class URPRoutingIntegrationTests(unittest.TestCase):
             self.assertEqual(resp.status_code, 200)
             self.assertFalse(missing_db.exists())
 
+    def test_auto_empty_allowed_transports_makes_zero_direct_requests_for_query_and_cookie_check(self):
+        from services import urp_transport
+        from urp.session_store import save_user_cookies
+
+        runtime_dir = self.root / 'v5vpn-offline'
+        runtime_dir.mkdir()
+        # V5VPN 离线
+        (runtime_dir / 'status.json').write_text(json.dumps({
+            'online': False, 'ports': [], 'latency_ms': 0, 'checked_at': int(time.time()),
+        }), encoding='utf-8')
+        self.config['urp_routing'] = {
+            'transport': 'auto',
+            'direct_urls': [{'url': DIRECT[0], 'enabled': True}],
+        }
+        # ZeroTier 隔离 + V5VPN 离线 => available=()、all_routes_in_cooldown=True
+        urp_routing_store.finish_route_probe(
+            urp_routing_store.claim_route_probe(DIRECT[0], now=100, transport='zerotier'),
+            success=False,
+        )
+        save_user_cookies('student', DIRECT[0], {'JSESSIONID': 'stale-cookie'})
+
+        with patch.object(urp_transport, '_RUNTIME', runtime_dir), \
+                self.app.test_request_context():
+            self.assertEqual(urp_routing_store.get_available_transports(DIRECT[0], mode='auto'), ())
+            self.assertTrue(urp_routing_store.all_routes_in_cooldown([DIRECT[0]], require_verified=True))
+
+            with patch('urllib3.connection.HTTPConnection._new_conn', side_effect=AssertionError('不应发起直连请求')) as direct_conn, \
+                    patch.object(urp_transport._V5Connection, '_new_conn', side_effect=AssertionError('不应发起 V5VPN 请求')) as v5_conn:
+                # 1. 查询 Session 收到空可用通道集合，在建连前直接失败，发 0 次直连请求
+                query = URP_query(DIRECT[0], 'student')
+                self.addCleanup(query.x.close)
+                with self.assertRaises(requests.ConnectionError):
+                    query.get_exam_sessions()
+
+                # 2. Cookie 检查与自动重登在无可用通道时同样发 0 次直连请求
+                ok, details = urp_service.check_login_status('student', 'pw')
+                self.assertFalse(ok)
+                self.assertTrue(details.get('retryable'))
+
+                # 3. 显式传入 allowed_transports=() 同样拦截，不会回退直连
+                blocked_session = requests.Session()
+                self.addCleanup(blocked_session.close)
+                urp_transport.configure_urp_transport(blocked_session, DIRECT[0], allowed_transports=())
+                with self.assertRaises(requests.ConnectionError):
+                    blocked_session.get(DIRECT[0], timeout=1)
+
+            direct_conn.assert_not_called()
+            v5_conn.assert_not_called()
+
+    def test_auto_cookie_check_skips_blocked_target_url_and_switches_to_healthy_url(self):
+        from services import urp_transport
+        from urp.session_store import save_user_cookies
+
+        runtime_dir = self.root / 'v5vpn-offline-multi'
+        runtime_dir.mkdir()
+        (runtime_dir / 'status.json').write_text(json.dumps({
+            'online': False, 'ports': [], 'latency_ms': 0, 'checked_at': int(time.time()),
+        }), encoding='utf-8')
+        self.config['urp_routing'] = {
+            'transport': 'auto',
+            'direct_urls': [
+                {'url': DIRECT[0], 'enabled': True},
+                {'url': DIRECT[1], 'enabled': True},
+            ],
+        }
+        # 9001 无任何可用通道（ZeroTier 隔离 + V5VPN 离线），9002 的 ZeroTier 健康已验证
+        urp_routing_store.finish_route_probe(
+            urp_routing_store.claim_route_probe(DIRECT[0], now=100, transport='zerotier'),
+            success=False,
+        )
+        urp_routing_store.finish_route_probe(
+            urp_routing_store.claim_route_probe(DIRECT[1], now=161, transport='zerotier'),
+            success=True,
+        )
+        urp_routing_store.remember_affinity('student', DIRECT[0], 200)
+        save_user_cookies('student', DIRECT[0], {'JSESSIONID': 'cookie-9001'})
+
+        called_urls = []
+
+        class SwitchHealthyLogin:
+            def __init__(self, url, account, password, **kwargs):
+                self.url = url
+                self.x = requests.Session()
+                urp_transport.configure_urp_transport(self.x, self.url)
+                called_urls.append(url)
+
+            def is_logined(self):
+                raise AssertionError('已阻塞的 9001 不应发起 Cookie 探测')
+
+            def login(self):
+                self.x.cookies.set('JSESSIONID', 'fresh-9002')
+                return True, '登录成功', {'JSESSIONID': 'fresh-9002'}
+
+        with patch.object(urp_transport, '_RUNTIME', runtime_dir), \
+                self.app.test_request_context(), \
+                patch('urp.URP_login', SwitchHealthyLogin):
+            ok, details = urp_service.check_login_status('student', 'pw')
+
+        self.assertTrue(ok)
+        self.assertEqual(details.url, DIRECT[1])
+        self.assertEqual(called_urls, [DIRECT[1]])
+
 
 if __name__ == '__main__':
     unittest.main()
