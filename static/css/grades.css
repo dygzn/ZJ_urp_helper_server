@@ -13,6 +13,343 @@
     overflow-wrap: anywhere;
 }
 .grades-holiday-notice[hidden] { display: none; }
+.grade-alerts-entry {
+    margin: 0 0 20px;
+    padding: 16px 20px;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius);
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+}
+.grade-alerts-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 20px;
+}
+.grade-alerts-main {
+    min-width: 0;
+    flex: 1 1 auto;
+}
+.grade-alerts-title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.grade-alerts-heading {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 620;
+    line-height: 1.4;
+    color: var(--ui-ink);
+}
+.grade-alerts-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--ui-line);
+    background: var(--ui-surface-soft);
+    color: var(--ui-muted);
+    font-size: 12px;
+    font-weight: 560;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+.grade-alerts-badge[data-tone="success"] {
+    background: color-mix(in srgb, var(--ui-success) 11%, var(--ui-surface));
+    color: var(--ui-success);
+    border-color: color-mix(in srgb, var(--ui-success) 34%, var(--ui-line));
+}
+.grade-alerts-badge[data-tone="warning"] {
+    background: color-mix(in srgb, var(--ui-warning) 11%, var(--ui-surface));
+    color: var(--ui-warning);
+    border-color: color-mix(in srgb, var(--ui-warning) 36%, var(--ui-line));
+}
+.grade-alerts-badge[data-tone="danger"] {
+    background: var(--ui-danger-soft);
+    color: var(--ui-danger);
+    border-color: var(--ui-danger-line);
+}
+.grade-alerts-badge[data-tone="accent"] {
+    background: var(--ui-accent-soft);
+    color: var(--ui-accent);
+    border-color: color-mix(in srgb, var(--ui-accent) 34%, var(--ui-line));
+}
+.grade-alerts-desc {
+    margin: 4px 0 0;
+    color: var(--ui-muted);
+    font-size: 13px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+.grade-alerts-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 18px;
+    margin-top: 8px;
+    font-size: 13px;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+}
+.grade-alerts-meta[hidden] { display: none; }
+.grade-alerts-meta-item {
+    display: inline-flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+.grade-alerts-meta-label {
+    color: var(--ui-subtle);
+    font-size: 12px;
+}
+.grade-alerts-meta-value {
+    color: var(--ui-ink);
+    font-weight: 520;
+    overflow-wrap: anywhere;
+}
+.grade-alerts-summary-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    flex: 0 0 auto;
+}
+.grade-alerts-entry :is(.btn-primary, .btn-secondary) {
+    width: auto;
+    min-height: 44px;
+    padding: 9px 14px;
+    font-size: 14px;
+    white-space: nowrap;
+}
+.grade-alerts-entry .grade-alerts-action {
+    min-width: 92px;
+}
+.grade-alerts-feedback {
+    margin: 12px 0 0;
+    padding: 9px 12px;
+    border-radius: var(--ui-radius-sm);
+    border: 1px solid var(--ui-line);
+    background: var(--ui-surface-soft);
+    color: var(--ui-ink);
+    font-size: 13px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+.grade-alerts-feedback[hidden] { display: none; }
+.grade-alerts-feedback[data-tone="success"] {
+    border-color: color-mix(in srgb, var(--ui-success) 34%, var(--ui-line));
+    background: color-mix(in srgb, var(--ui-success) 9%, var(--ui-surface));
+    color: var(--ui-success);
+}
+.grade-alerts-feedback[data-tone="error"] {
+    border-color: var(--ui-danger-line);
+    background: var(--ui-danger-soft);
+    color: var(--ui-danger);
+}
+.grade-alerts-panel {
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--ui-line);
+}
+.grade-alerts-panel[hidden] { display: none; }
+.grade-alerts-panel-head {
+    margin-bottom: 14px;
+    max-width: 560px;
+}
+.grade-alerts-panel-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ui-ink);
+    line-height: 1.4;
+}
+.grade-alerts-panel-note {
+    margin: 4px 0 0;
+    color: var(--ui-muted);
+    font-size: 13px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+.grade-alerts-panel-note[hidden] { display: none; }
+.grade-alerts-form {
+    display: grid;
+    gap: 14px;
+    max-width: 560px;
+}
+.grade-alerts-field {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+}
+.grade-alerts-field label {
+    font-size: 13px;
+    font-weight: 560;
+    color: var(--ui-ink);
+}
+.grade-alerts-field input[type="email"],
+.grade-alerts-field input[type="text"] {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    padding: 10px 12px;
+    font-size: 14px;
+    box-sizing: border-box;
+}
+.grade-alerts-email-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: stretch;
+}
+.grade-alerts-code-btn {
+    min-width: 112px;
+    font-variant-numeric: tabular-nums;
+}
+.grade-alerts-options {
+    display: grid;
+    gap: 10px;
+}
+.grade-alerts-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-height: 44px;
+    padding: 10px 12px;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-surface-soft);
+    cursor: pointer;
+    transition: border-color var(--ui-duration), background-color var(--ui-duration);
+}
+.grade-alerts-check:has(input:checked) {
+    border-color: color-mix(in srgb, var(--ui-accent) 44%, var(--ui-line));
+    background: color-mix(in srgb, var(--ui-accent-soft) 45%, var(--ui-surface));
+}
+.grade-alerts-check:has(input[aria-invalid="true"]) {
+    border-color: var(--ui-danger);
+}
+.grade-alerts-check input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    margin: 2px 0 0;
+    flex: 0 0 auto;
+    accent-color: var(--ui-accent);
+    cursor: pointer;
+}
+.grade-alerts-check-copy {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+}
+.grade-alerts-check-copy strong {
+    font-size: 14px;
+    font-weight: 560;
+    color: var(--ui-ink);
+    line-height: 1.45;
+}
+.grade-alerts-check-copy span {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--ui-muted);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+.grade-alerts-field-error {
+    margin: 0;
+    color: var(--ui-danger);
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+.grade-alerts-field-error[hidden] { display: none; }
+.grade-alerts-form-error {
+    margin: 0;
+    padding: 9px 12px;
+    border: 1px solid var(--ui-danger-line);
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-danger-soft);
+    color: var(--ui-danger);
+    font-size: 13px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+.grade-alerts-form-error[hidden] { display: none; }
+.grade-alerts-form-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+.grade-alerts-disable-zone {
+    margin-top: 18px;
+    padding-top: 16px;
+    border-top: 1px solid var(--ui-line);
+    max-width: 560px;
+}
+.grade-alerts-disable-zone[hidden],
+.grade-alerts-disable-row[hidden],
+.grade-alerts-disable-confirm[hidden] { display: none; }
+.grade-alerts-disable-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 16px;
+}
+.grade-alerts-disable-copy {
+    min-width: 0;
+}
+.grade-alerts-disable-copy strong {
+    display: block;
+    font-size: 14px;
+    font-weight: 560;
+    color: var(--ui-ink);
+}
+.grade-alerts-disable-copy p {
+    margin: 2px 0 0;
+    font-size: 12px;
+    color: var(--ui-muted);
+    line-height: 1.55;
+}
+.grade-alerts-entry .grade-alerts-danger-outline {
+    color: var(--ui-danger);
+    border-color: var(--ui-danger-line);
+    background: var(--ui-surface);
+}
+.grade-alerts-entry .grade-alerts-danger-outline:hover:not(:disabled) {
+    color: var(--ui-danger);
+    background: var(--ui-danger-soft);
+    border-color: var(--ui-danger);
+}
+.grade-alerts-disable-confirm {
+    display: grid;
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid var(--ui-danger-line);
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-danger-soft);
+}
+.grade-alerts-disable-confirm p {
+    margin: 0;
+    color: var(--ui-ink);
+    font-size: 13px;
+    line-height: 1.6;
+}
+.grade-alerts-disable-confirm-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+@media (prefers-reduced-motion: reduce) {
+    .grade-alerts-check,
+    .grade-alerts-entry :is(.btn-primary, .btn-secondary) {
+        transition: none;
+    }
+}
 .grade-query-status {
     grid-column: 1 / -1;
     display: flex;
@@ -180,6 +517,42 @@
     .grades-content .gpa-value { font-size: 19px; }
     .grades-content .gpa-detail-table td { padding: 6px 10px; }
     .grades-content .gpa-detail-table .gpa-cell-value { text-align: right; }
+    .grade-alerts-entry {
+        margin-bottom: 16px;
+        padding: 14px;
+    }
+    .grade-alerts-summary {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 12px;
+    }
+    .grade-alerts-summary-actions {
+        justify-content: flex-start;
+    }
+    .grade-alerts-summary-actions :is(.btn-primary, .btn-secondary) {
+        flex: 1 1 auto;
+    }
+    .grade-alerts-field input[type="email"],
+    .grade-alerts-field input[type="text"] {
+        font-size: 16px;
+    }
+    .grade-alerts-disable-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .grade-alerts-disable-row .grade-alerts-danger-outline {
+        align-self: flex-start;
+    }
+}
+@media (max-width: 480px) {
+    .grade-alerts-email-row {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .grade-alerts-code-btn,
+    .grade-alerts-form-actions :is(.btn-primary, .btn-secondary),
+    .grade-alerts-disable-confirm-actions :is(.btn-primary, .btn-secondary) {
+        width: 100%;
+    }
 }
 }
 
@@ -187,5 +560,15 @@
     :where(html[data-ui-template="glass"]) .grades-dashboard-main button[data-grade-query][aria-pressed=true] {
         color: var(--ui-on-accent);
         background: var(--ui-accent);
+    }
+    :where(html[data-ui-template="glass"]) .grades-dashboard-main .grade-alerts-entry {
+        background: var(--glass-light), var(--glass-fill);
+        border: 1px solid var(--glass-edge);
+        box-shadow: var(--glass-shadow);
+        -webkit-backdrop-filter: var(--glass-blur);
+        backdrop-filter: var(--glass-blur);
+    }
+    :where(html[data-ui-template="glass"]) .grades-dashboard-main .grade-alerts-check {
+        background: color-mix(in srgb, var(--ui-surface) 72%, transparent);
     }
 }

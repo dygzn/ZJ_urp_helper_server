@@ -80,6 +80,8 @@ Thumbs.db
 !/tests/test_grade_alerts_hardening.py
 !/tests/test_grade_evaluation_ui.js
 !/tests/browser_grade_evaluation.cjs
+!/tests/test_grade_alerts_ui.js
+!/tests/browser_grade_alerts.cjs
 !/tests/helpers/
 /tests/helpers/*
 !/tests/helpers/app-source.js

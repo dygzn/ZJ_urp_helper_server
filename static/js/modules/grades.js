@@ -2,6 +2,7 @@ import { pageResources } from './lifecycle.js';
 import { closeUiModal, focusUiElement, openUiModal } from './ui.js';
 import { state, store } from './store.js';
 import { openHomeShortcut } from './router.js';
+import { mountGradeAlerts, resetGradeAlertsForAccountSwitch, unmountGradeAlerts } from './grade-alerts.js';
 const resources = pageResources('grades');
 let retryGradeSection = null;
 let lastMainGradeRetry = null;
@@ -81,11 +82,13 @@ export function mountGrades() {
     ensureHolidayNoticeSubscription();
     syncGradesHolidayNotice();
     void refreshGradesMemberStatus();
+    mountGradeAlerts();
     resources.addCleanup(store.subscribe((_, key) => {
         if (key !== 'academicCacheGeneration') return;
         resources.api.cancelRequest('grades');
         resources.api.cancelRequest('grades-picker');
         resources.api.cancelRequest('grades-member-status');
+        resetGradeAlertsForAccountSwitch();
         state._examSessions = null;
         retryGradeSection = lastMainGradeRetry = lastPickerGradeRetry = null;
         for (const id of ['grades-content', 'semester-picker-list', 'exam-picker-body']) {
@@ -118,6 +121,7 @@ export function mountGrades() {
 
 export function unmountGrades() {
     gradesCloseQueryMenu();
+    unmountGradeAlerts();
     resources.dispose();
     resources.api.cancelRequest('grades');
     resources.api.cancelRequest('grades-picker');
