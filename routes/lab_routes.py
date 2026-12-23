@@ -4,6 +4,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 
 from auth import require_member
 from services import lab_service as lab
+from services import lab_upload_queue as upload_queue
 from services import wechat_auth_service, wechat_account_service
 from services import wechat_lab_upload_service as local_upload
 from services.wechat_access import require_wechat_account
@@ -35,6 +36,12 @@ def _result(action):
         return jsonify(success=False, field=exc.field, message=str(exc)), 400
     except lab.LabUploadUnverified as exc:
         return jsonify(success=False, code='LAB_UPLOAD_UNVERIFIED', message=str(exc)), 400
+    except upload_queue.LabUploadInProgress as exc:
+        return jsonify(success=False, code='LAB_UPLOAD_IN_PROGRESS', message=str(exc), data={'task': exc.task}), 409
+    except upload_queue.LabTaskNotFound as exc:
+        return jsonify(success=False, message=str(exc)), 404
+    except upload_queue.LabTaskConflict as exc:
+        return jsonify(success=False, message=str(exc)), 409
     except lab.LabError as exc:
         return jsonify({'success': False, 'message': str(exc)}), 400
 
@@ -93,13 +100,62 @@ def _web_upload(user):
     if not report:
         raise lab.LabUploadValidation('file', '请选择 PDF 报告')
     attachment = files.get('attachment')
-    result = lab.upload(_key(user), request.form.get('item_id'), request.form.get('kind'),
-                        report.filename, report.stream.read(lab.MAX_PDF + 1),
-                        semester=request.form.get('semester'), task_key=request.form.get('task_key'),
-                        web=True, attachment=None if attachment is None else (
-                            attachment.filename, attachment.stream.read(lab.MAX_ATTACHMENT + 1)),
-                        **{key: request.form[key] for key in ('mode', 'course') if key in request.form})
-    return jsonify(success=True, data=result, message=result['message'])
+    key = _key(user)
+    device_id = key[1][1] if isinstance(key[1], tuple) else key[1]
+    task = upload_queue.enqueue_upload_task(
+        user,
+        device_id,
+        item_id=request.form.get('item_id'),
+        kind=request.form.get('kind'),
+        filename=report.filename,
+        data=report.stream.read(lab.MAX_PDF + 1),
+        semester=request.form.get('semester'),
+        task_key=request.form.get('task_key'),
+        mode=request.form.get('mode'),
+        course=request.form.get('course') if 'course' in request.form else None,
+        task_title=request.form.get('task_title'),
+        attachment=None if attachment is None else (
+            attachment.filename,
+            attachment.stream.read(lab.MAX_ATTACHMENT + 1),
+        ),
+    )
+    return jsonify(success=True, accepted=True, data={'task': task}, message=task['message']), 202
+
+
+@lab_bp.route('/api/lab/upload-tasks')
+@require_member('basic')
+def upload_tasks(user):
+    def run():
+        key = _key(user)
+        data = upload_queue.list_user_tasks(
+            key[0],
+            semester=request.args.get('semester') or None,
+            mode=request.args.get('mode') or None,
+            course=request.args.get('course') if 'course' in request.args else None,
+            active_only=request.args.get('active_only') in ('1', 'true', 'yes'),
+        )
+        return jsonify(success=True, data=data)
+    return _result(run)
+
+
+@lab_bp.route('/api/lab/upload-tasks/<task_id>')
+@require_member('basic')
+def upload_task_detail(user, task_id):
+    def run():
+        key = _key(user)
+        task = upload_queue.get_user_task(key[0], task_id)
+        return jsonify(success=True, data={'task': task})
+    return _result(run)
+
+
+@lab_bp.route('/api/lab/upload-tasks/<task_id>', methods=['DELETE'])
+@require_member('basic')
+def dismiss_upload_task(user, task_id):
+    def run():
+        key = _key(user)
+        upload_queue.dismiss_user_task(key[0], task_id)
+        return jsonify(success=True, message='已移除任务记录')
+    return _result(run)
 
 
 @lab_bp.route('/api/lab/upload', methods=['POST'])
@@ -237,4 +293,6 @@ def _wechat_lab_private_response(response):
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Referrer-Policy'] = 'no-referrer'
         response.headers['X-Content-Type-Options'] = 'nosniff'
+    elif request.path.startswith('/api/lab/upload-tasks'):
+        response.headers['Cache-Control'] = 'no-store'
     return response

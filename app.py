@@ -96,6 +96,8 @@ def ensure_temporary_session_cleanup():
         start_temporary_session_cleanup()
         from services.urp_route_probe import start_route_probes
         start_route_probes()
+        from services.lab_upload_queue import start_lab_upload_worker
+        start_lab_upload_worker()
 
 # 注册今日活跃及近七日去重计数
 init_activity_tracking(app)

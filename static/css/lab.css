@@ -38,6 +38,67 @@
 .lab-report-state.lab-submitted { color: var(--ui-ink); font-weight: 600; }
 .lab-report-attachment { color: var(--ui-muted); padding-inline-start: 12px; overflow-wrap: anywhere; }
 .lab-report-unverified { color: var(--ui-warning); overflow-wrap: anywhere; }
+.lab-bg-tasks { padding: 14px 20px; gap: 10px; }
+.lab-bg-tasks-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
+.lab-bg-tasks-head strong { font-size: 15px; color: var(--ui-ink); }
+.lab-bg-tasks-note { font-size: 13px; color: var(--ui-muted); }
+.lab-bg-tasks-list { display: grid; gap: 8px; }
+.lab-bg-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px 16px;
+    padding: 10px 12px;
+    border-radius: var(--ui-radius-sm, 8px);
+    background: var(--ui-surface-soft);
+    border: 1px solid var(--ui-line);
+}
+.lab-bg-row-main { display: grid; gap: 4px; min-width: 0; flex: 1; }
+.lab-bg-row-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+.lab-bg-row-title { font-size: 14px; font-weight: 600; color: var(--ui-ink); overflow-wrap: anywhere; }
+.lab-bg-row-meta { font-size: 13px; color: var(--ui-muted); overflow-wrap: anywhere; line-height: 1.5; }
+.lab-bg-row-detail { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; color: var(--ui-muted); }
+.lab-bg-row.is-failed .lab-bg-row-detail { color: var(--ui-danger); }
+.lab-bg-row.is-warning .lab-bg-row-detail { color: var(--ui-warning); }
+.lab-bg-row.is-success .lab-bg-row-detail { color: var(--ui-success); }
+.lab-bg-row.is-active .lab-bg-row-detail { color: var(--ui-accent); }
+.lab-bg-dismiss { flex-shrink: 0; min-height: 44px; padding: 6px 12px; font-size: 13px; }
+.lab-bg-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+.lab-bg-badge.is-active { background: var(--ui-accent-soft); color: var(--ui-accent); }
+.lab-bg-badge.is-success { background: color-mix(in srgb, var(--ui-success) 14%, transparent); color: var(--ui-success); }
+.lab-bg-badge.is-failed { background: color-mix(in srgb, var(--ui-danger) 14%, transparent); color: var(--ui-danger); }
+.lab-bg-badge.is-warning { background: color-mix(in srgb, var(--ui-warning) 16%, transparent); color: var(--ui-warning); }
+.lab-bg-status {
+    display: grid;
+    gap: 4px;
+    margin-top: 6px;
+    padding: 8px 12px;
+    border-radius: var(--ui-radius-sm, 8px);
+    background: var(--ui-surface-soft);
+    border-inline-start: 3px solid var(--ui-line);
+    font-size: 13px;
+    line-height: 1.5;
+}
+.lab-bg-status.is-active { border-inline-start-color: var(--ui-accent); }
+.lab-bg-status.is-success { border-inline-start-color: var(--ui-success); }
+.lab-bg-status.is-failed { border-inline-start-color: var(--ui-danger); }
+.lab-bg-status.is-warning { border-inline-start-color: var(--ui-warning); }
+.lab-bg-status-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.lab-bg-status-file { color: var(--ui-muted); overflow-wrap: anywhere; }
+.lab-bg-status-text { color: var(--ui-ink); overflow-wrap: anywhere; }
+.lab-bg-status.is-active .lab-bg-status-text { color: var(--ui-accent); }
+.lab-bg-status.is-success .lab-bg-status-text { color: var(--ui-success); }
+.lab-bg-status.is-failed .lab-bg-status-text { color: var(--ui-danger); }
+.lab-bg-status.is-warning .lab-bg-status-text { color: var(--ui-warning); }
 .lab-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .lab-item .lab-actions { grid-column: 2; grid-row: 1 / 3; align-self: center; }
 .lab-item button:disabled { opacity: .55; cursor: not-allowed; }
@@ -154,7 +215,9 @@
 }
 @media (max-width: 600px) {
     .lab-wrap { gap: 12px; }
-    .lab-wrap .lab-connection, .lab-wrap .lab-results { padding: 12px; }
+    .lab-wrap .lab-connection, .lab-wrap .lab-results, .lab-wrap .lab-bg-tasks { padding: 12px; }
+    .lab-bg-row { flex-direction: column; align-items: stretch; }
+    .lab-bg-dismiss { align-self: flex-end; }
     .lab-password-field { grid-template-columns: minmax(0, 1fr); gap: 4px; }
     .lab-query-row { gap: 8px; }
     .lab-connection-meta { gap: 4px 12px; }

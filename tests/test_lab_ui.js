@@ -46,9 +46,19 @@ function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, repor
     };
     const requests = [];
     const uploadStages = [];
+    let nextTimerId = 1;
+    const timers = new Map();
+    const win = {
+        setTimeout(fn) {
+            const id = nextTimerId++;
+            timers.set(id, fn);
+            return id;
+        },
+        clearTimeout(id) { timers.delete(id); },
+    };
     const source = readDomainSource('lab') + '\ninitializeLab();\nglobalThis.remountLabForTest = () => { unmountLab(); labResources.activate(); return mountLab(); };';
     const context = {
-        document, window: {}, getDeviceId: () => 'device', Blob, URL, AbortController, convertImageReport,
+        document, window: win, getDeviceId: () => 'device', Blob, URL, AbortController, convertImageReport,
         openUiModal: () => {}, closeUiModal: () => {}, registerModalCleanup: () => {},
         XMLHttpRequest: class {
             upload = {};
@@ -61,8 +71,9 @@ function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, repor
                 uploadStages.push(get('lab-upload-status').textContent);
                 this.upload.onload?.();
                 uploadStages.push(get('lab-upload-status').textContent);
-                this.status = replies[this.url]?.success === false ? 400 : 200;
-                this.response = replies[this.url] || { success: true, data: { confirmed: true }, message: '已发送' };
+                const reply = typeof replies[this.url] === 'function' ? replies[this.url]() : replies[this.url];
+                this.status = reply?.httpStatus || (reply?.success === false ? 400 : (reply?.accepted ? 202 : 200));
+                this.response = reply || { success: true, data: { confirmed: true }, message: '已发送' };
                 if (this.response === 'network-error') return this.onerror?.();
                 if (this.response === 'proxy-413') {
                     this.status = 413;
@@ -83,7 +94,15 @@ function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, repor
         },
     };
     vm.runInNewContext(source, context);
-    return { get, requests, uploadStages, load: () => context.loadLabPage(), remount: () => context.remountLabForTest() };
+    async function flushTimers() {
+        const pendingTimers = [...timers.entries()];
+        timers.clear();
+        for (const [, fn] of pendingTimers) {
+            await fn();
+            await new Promise(resolve => setImmediate(resolve));
+        }
+    }
+    return { get, requests, uploadStages, timers, flushTimers, load: () => context.loadLabPage(), remount: () => context.remountLabForTest() };
 }
 
 test('submitted status remains visible alongside available upload buttons', async () => {
@@ -411,4 +430,117 @@ test('unread status guides user to refresh when attachment support is unverified
     assert.equal(get('lab-attachment-slot').hidden, true);
     assert.equal(get('lab-upload-existing-hint').hidden, false);
     assert.match(get('lab-upload-existing-hint').textContent, /刷新任务与状态/);
+});
+
+test('async accepted upload unlocks leaving, polls to completion and avoids middot', async () => {
+    const item = { id: '0', task_key: 'course-a', cells: ['1', '课程甲'], pre: true, report: true };
+    const queuedTask = {
+        task_id: 'a'.repeat(32), semester: '2026-2027-1-1', mode: '按课程', course: null,
+        item_id: '0', task_key: 'course-a', task_title: '课程甲', kind: 'report',
+        report_filename: 'report.pdf', attachment_filename: '', status: 'queued',
+        active: true, can_leave: true,
+        message: '文件已传至服务器，正在后台提交至教务，现在可以离开页面',
+        error_code: '', error_detail: '', report_status: null,
+    };
+    const succeededTask = {
+        ...queuedTask, status: 'succeeded', active: false, can_leave: false,
+        message: '已提交至教务并刷新状态',
+        report_status: { status: 'submitted', label: '待评阅', file_name: 'report.pdf', status_read: true },
+    };
+    let pollStage = 'none';
+    const replies = {
+        '/api/lab/upload': {
+            success: true, accepted: true,
+            message: queuedTask.message,
+            data: { task: queuedTask },
+        },
+        '/api/lab/upload-tasks': () => ({
+            success: true,
+            data: {
+                tasks: pollStage === 'done' ? [succeededTask] : (pollStage === 'queued' ? [queuedTask] : []),
+                has_active: pollStage === 'queued',
+            },
+        }),
+    };
+    const { get, timers, flushTimers } = labPage([item], replies);
+    await get('lab-query').listeners.click();
+    get('lab-list').children[0].children[1].children[1].click();
+    await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
+    await get('lab-upload-form').listeners.submit({ preventDefault() {} });
+
+    const texts = node => [node.textContent, ...(node.children || []).flatMap(texts)];
+    assert.equal(get('lab-message').textContent, '文件已传至服务器，正在后台提交至教务，现在可以离开页面');
+    assert.equal(get('lab-message').classList.contains('lab-error'), false);
+    assert.equal(get('lab-list').children[0].children[1].children[1].textContent, '后台提交中');
+    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, true);
+    assert.equal(get('lab-bg-tasks').hidden, true);
+    assert.equal(timers.size, 1);
+    const cardTextsUploading = texts(get('lab-list').children[0]).join(' ');
+    assert.equal(cardTextsUploading.includes('·'), false);
+    assert.match(cardTextsUploading, /现在可以离开页面/);
+
+    pollStage = 'done';
+    await flushTimers();
+    assert.equal(timers.size, 0);
+    assert.match(get('lab-message').textContent, /已后台提交至教务/);
+    assert.equal(get('lab-list').children[0].children[1].children[1].textContent, '重新提交实验报告');
+    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, false);
+    assert.ok(texts(get('lab-list').children[0]).some(t => t.includes('后台提交成功')));
+});
+
+test('background failure surfaces reason on reentry and allows retrying upload', async () => {
+    const item = { id: '0', task_key: 'course-a', cells: ['1', '课程甲'], pre: true, report: true };
+    const failedTask = {
+        task_id: 'b'.repeat(32), semester: '2026-2027-1-1', mode: '按课程', course: null,
+        item_id: '0', task_key: 'course-a', task_title: '课程甲', kind: 'report',
+        report_filename: 'report.pdf', attachment_filename: '', status: 'failed',
+        active: false, can_leave: false,
+        message: '实验站登录已过期，后台提交失败',
+        error_code: 'LAB_SESSION_EXPIRED',
+        error_detail: '实验站登录已过期，请重新登录实验站后再提交',
+        report_status: null,
+    };
+    const replies = {
+        '/api/lab/status': { success: true, student_id: '2026001', password_bound: false, logged_in: true, data: {
+            semester: '2026-2027-1-1', mode: '按课程',
+            modes: [{ value: '按课程', label: '按课程' }],
+            semesters: [{ value: '2026-2027-1-1', label: '2026-2027学年秋' }],
+            headers: ['编号', '课程'], items: [item],
+        } },
+        '/api/lab/upload-tasks': { success: true, data: { tasks: [failedTask], has_active: false } },
+    };
+    const { get, load } = labPage([item], replies);
+    await load();
+    const texts = node => [node.textContent, ...(node.children || []).flatMap(texts)];
+    const cardTexts = texts(get('lab-list').children[0]).join(' ');
+    assert.match(cardTexts, /实验报告后台提交失败/);
+    assert.match(cardTexts, /请重新登录实验站后再提交/);
+    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, false);
+});
+
+test('409 in-progress response syncs active background task without scary error', async () => {
+    const item = { id: '0', task_key: 'course-a', cells: ['1', '课程甲'], pre: true, report: true };
+    const activeTask = {
+        task_id: 'c'.repeat(32), semester: '2026-2027-1-1', mode: '按课程', course: null,
+        item_id: '0', task_key: 'course-a', task_title: '课程甲', kind: 'report',
+        report_filename: 'report.pdf', attachment_filename: '', status: 'uploading',
+        active: true, can_leave: true,
+        message: '正在后台提交至教务，现在可以离开页面',
+        error_code: '', error_detail: '', report_status: null,
+    };
+    const { get, timers } = labPage([item], {
+        '/api/lab/upload': {
+            httpStatus: 409, success: false, code: 'LAB_UPLOAD_IN_PROGRESS',
+            message: '该报告正在后台提交中，无需重复上传',
+            data: { task: activeTask },
+        },
+    });
+    await get('lab-query').listeners.click();
+    get('lab-list').children[0].children[1].children[1].click();
+    await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
+    await get('lab-upload-form').listeners.submit({ preventDefault() {} });
+    assert.equal(get('lab-message').textContent, '该报告正在后台提交中，无需重复上传');
+    assert.equal(get('lab-list').children[0].children[1].children[1].textContent, '后台提交中');
+    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, true);
+    assert.equal(timers.size, 1);
 });
