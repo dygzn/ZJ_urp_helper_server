@@ -34,6 +34,7 @@ os.environ.update({
     'URP_CREDENTIAL_KEY': Fernet.generate_key().decode('ascii'),
     'GRADE_ALERT_MIN_MEMBER_LEVEL': 'basic',
     'GRADE_ALERT_ENABLED': '1',
+    'GRADE_ALERT_PUBLIC_URL': 'https://alerts.campus.test',
     'GRADE_ALERT_SMTP_HOST': 'smtp.local.test',
     'GRADE_ALERT_SMTP_PORT': '465',
     'GRADE_ALERT_SMTP_SECURITY': 'ssl',
@@ -147,6 +148,9 @@ class _FakeURPLogin:
         return True
 
     def login(self):
+        # 与成功的 URP 登录一样写入临时目录，后续调度探活复用，保留实际重登限额。
+        from urp.session_store import save_user_cookies
+        save_user_cookies(self.username, self.url, {'JSESSIONID': 'integration-only'})
         return True, '登录成功', None
 
 

@@ -497,19 +497,19 @@ class UrpQueryCourseIdentityTests(unittest.TestCase):
              patch.object(URP_query, '_request', side_effect=fake_request):
             self.assertEqual(
                 urp_service.get_current_semester_grades('2415108100'),
-                [{'course': '程序设计', 'credit': '3.5', 'score': '90'}],
+                [{'course': '程序设计', 'credit': '3.5', 'score': '90', 'course_no': '003003', 'course_seq': '01'}],
             )
             self.assertEqual(
                 urp_service.get_grades_by_semester('2415108100', sem),
-                [{'course': '高等数学', 'credit': '4.0', 'score': '95'}],
+                [{'course': '高等数学', 'credit': '4.0', 'score': '95', 'course_no': '001001', 'course_seq': '01'}],
             )
             self.assertEqual(
                 urp_service.get_latest_semester_grade_summary('2415108100'),
                 {
                     'semester': sem,
-                    'passed': [{'course': '高等数学', 'credit': '4.0', 'score': '95'}],
+                    'passed': [{'course': '高等数学', 'credit': '4.0', 'score': '95', 'course_no': '001001', 'course_seq': '01'}],
                     'failed': {
-                        'current': [{'course': '大学物理', 'score': '56', 'credit': '3.0', 'exam_time': '20260615'}],
+                        'current': [{'course': '大学物理', 'score': '56', 'credit': '3.0', 'exam_time': '20260615', 'course_no': '002002', 'course_seq': '02'}],
                         'past': [],
                     },
                 },

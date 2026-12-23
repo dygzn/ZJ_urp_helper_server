@@ -1343,5 +1343,115 @@ class GradeAlertBackendTest(unittest.TestCase):
         self.assertEqual(len(calls),1)
 
 
+    def test_real_parsers_to_schedule_fanout_and_personal_delivery(self):
+        """仅替换 HTTP 返回值，实际课表、成绩解析、哨兵选取、扇出及邮件全部贯通。"""
+        import requests
+        from bs4 import BeautifulSoup
+        from urp.query import URP_query
+
+        def table(headers, values):
+            th = ''.join(f'<th>{cell}</th>' for cell in headers)
+            td = ''.join(f'<td>{cell}</td>' for cell in values)
+            return f'<table class="displayTag" id="user"><thead><tr>{th}</tr></thead><tbody><tr>{td}</tr></tbody></table>'
+
+        schedule = table('课程号 课程名 课序号 学分 周次 星期 节次 节数 校区 教学楼 教室'.split(),
+                         ['001024','高等数学','01','4','1-2周','1','第一节','2','仙林','教2','201'])
+        query = URP_query('https://school.test/', 'alice')
+        self.addCleanup(query.x.close)
+        weekly = query._parse_weekly_schedule(BeautifulSoup(schedule,'html.parser'))
+        self.assertEqual(weekly['1'][0]['course_seq'],'01')
+        for name in ('alice','bob'):
+            self._write_schedule(name, weekly['1'])
+            self._activate(name,scores=True)
+        calls = []
+        def respond(instance,*args,**kwargs):
+            calls.append(instance.account)
+            html = table('课程号 课序号 课程名 英文课程名 学分 课程属性 课堂最高分 课堂最低分 课堂平均分 成绩 名次 未通过原因'.split(),
+                         ['001024','01','高等数学','Calculus','4.0','必修','99','45','78.5',
+                          '85.0' if instance.account=='alice' else '90','5',''])
+            response = requests.Response()
+            response.status_code, response.encoding, response._content = 200,'utf-8',html.encode()
+            return response
+        with patch.object(URP_query,'_request',respond), patch.object(grade_alert_service,
+                '_ensure_background_urp_login',return_value='https://school.test/'):
+            summary = grade_alert_scheduler.run_scheduler_tick(now_ts=2000, mail_transport=self.mailbox,
+                scheduler_config=grade_alert_scheduler.SchedulerConfig(min_request_interval=0,night_end_hour=0))
+        self.assertEqual(calls,['alice','bob'])
+        self.assertEqual((summary['sentinel_checks'],summary['fanout_checks']),(1,1))
+        self.assertEqual(self._row('baselines')['course_key'],'cno:001024|01')
+        self.assertEqual(len(self.mailbox.sent),2)
+        for message, name, score in zip(self.mailbox.sent, ('alice','bob'), ('85','90')):
+            self.assertEqual(message['To'],name+'@example.com')
+            self.assertIn('成绩：'+score,message.get_content())
+
+    def test_foreground_overview_does_not_reset_background_source(self):
+        self._activate()
+        grade_alert_service.record_active_grade_observation('alice', [], semester='2026-2027学年第一学期',
+                                                            source='overview',now_ts=1100)
+        self.assertEqual(self._row()['baseline_source'],'current')
+        self.assertIsNotNone(self._queue())
+
+
+    def test_migration_replay_preserves_opt_out_and_sent_delivery(self):
+        import sqlite3
+        from contextlib import nullcontext
+        self._activate()
+        self._queue()
+        # 取源库副本后，在目标库完成发信和退订，重复导入旧副本。
+        snapshot = str(self.root / 'old.db')
+        source = sqlite3.connect(snapshot)
+        with database.get_db() as conn:
+            conn.backup(source)
+        source.close()
+        grade_alert_service.deliver_pending_emails(now_ts=1200)
+        grade_alert_service.disable_grade_alert({'username':'alice'},now_ts=1300)
+        with database.get_db() as target:
+            target.execute('DELETE FROM grade_alert_verification_codes')
+            with patch.object(database,'get_database_config',return_value={'type':'mysql'}), \
+                 patch.object(database,'init_db'), patch.object(database,'get_db',return_value=nullcontext(target)):
+                for _ in range(2):
+                    ok, message, counts = database.migrate_sqlite_to_current_database(snapshot)
+                    self.assertTrue(ok, message)
+                    self.assertNotIn('grade_alert_verification_codes',counts)
+            self.assertEqual(target.execute('SELECT COUNT(*) FROM grade_alert_verification_codes').fetchone()[0],0)
+        self.assertEqual(self._row()['state'],'off')
+        self.assertEqual(self._row('deliveries')['status'],'sent')
+
+    def test_mysql_cooldown_uses_current_reads_for_both_dimensions(self):
+        from contextlib import nullcontext
+        self._bind_member('alice','alice')
+        queries = []
+        class RecordMySQLReads:
+            def execute(self, sql, params=()):
+                queries.append(database._normalize_mysql_sql(sql))
+                return conn.execute(sql.removesuffix(' FOR UPDATE'), params)
+        with database.get_db() as conn:
+            with patch.object(grade_alert_service,'get_db',return_value=nullcontext(RecordMySQLReads())):
+                grade_alert_service.send_verification_code({'username':'alice'},'alice@example.com',now_ts=1000)
+                with self.assertRaises(grade_alert_service.GradeAlertError) as error:
+                    grade_alert_service.send_verification_code({'username':'alice'},'alice@example.com',now_ts=1001)
+                self.assertEqual(error.exception.status,429)
+        reads = [sql for sql in queries if sql.startswith('SELECT') and 'grade_alert_verification_codes' in sql]
+        self.assertEqual(len(reads),8)
+        self.assertTrue(all(sql.endswith(' FOR UPDATE') for sql in reads))
+        self.assertEqual(len(self.mailbox.sent),1)
+
+    def test_concurrent_activation_only_latest_reservation_can_commit(self):
+        self._bind_member('dev','alice')
+        user = {'username':'alice','device_id':'dev'}
+        for ts, address in ((1000,'first@example.com'),(1100,'second@example.com')):
+            grade_alert_service.send_verification_code(user,address,now_ts=ts)
+        first, second = map(_extract_code,self.mailbox.sent)
+        def finish_second(*args):
+            grade_alert_service.enable_grade_alert(user,email='second@example.com',code=second,consent=True,
+                                                   now_ts=1201,urp_fetcher=self._make_fetcher())
+            return self._make_fetcher()('alice','')
+        with self.assertRaises(grade_alert_service.GradeAlertError) as error:
+            grade_alert_service.enable_grade_alert(user,email='first@example.com',code=first,consent=True,
+                                                   now_ts=1200,urp_fetcher=finish_second)
+        self.assertEqual(error.exception.status,409)
+        self.assertEqual(self._row()['email'],'second@example.com')
+
+
 if __name__ == '__main__':
     unittest.main()

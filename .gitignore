@@ -82,6 +82,9 @@ Thumbs.db
 !/tests/browser_grade_evaluation.cjs
 !/tests/test_grade_alerts_ui.js
 !/tests/browser_grade_alerts.cjs
+!/tests/browser_grade_alerts_integration.cjs
+!/tests/grade_alerts_flask_fixture.py
+!/tests/test_urp_query_course_identity.py
 !/tests/helpers/
 /tests/helpers/*
 !/tests/helpers/app-source.js

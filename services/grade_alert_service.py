@@ -1562,10 +1562,12 @@ def diff_snapshot_and_queue_delivery(
                 detected.append(item)
 
     _sync_courses_from_items(conn, username, snapshot.semester_key, published_items, now_iso=iso)
+    # 前台总览与分学期查询可能仅覆盖部分课程，不能更改后台完整快照的来源。
+    trusted_source = snapshot.source if notify_self else sub['baseline_source']
     conn.execute(
         'UPDATE grade_alert_subscriptions SET last_checked_at = ?, baseline_semester = ?, '
         'baseline_source = ?, baseline_updated_at = ?, updated_at = ? WHERE username = ? AND version = ?',
-        (iso, snapshot.semester_key, snapshot.source, iso, iso, username, sub_version),
+        (iso, snapshot.semester_key, trusted_source, iso, iso, username, sub_version),
     )
 
     # 当前成绩与总览的覆盖范围不同。切换时先校准已有成绩，下一次同源变化才通知。
