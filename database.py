@@ -221,6 +221,118 @@ def _exec_ignore(conn, sql):
             raise
 
 
+def _create_grade_alert_schema(conn, db_type):
+    mysql = db_type == 'mysql'
+    primary_id = 'BIGINT AUTO_INCREMENT PRIMARY KEY' if mysql else 'INTEGER PRIMARY KEY AUTOINCREMENT'
+    flag = 'TINYINT' if mysql else 'INTEGER'
+    text_type = 'LONGTEXT' if mysql else 'TEXT'
+    suffix = ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' if mysql else ''
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_subscriptions (
+        username VARCHAR(64) PRIMARY KEY,
+        state VARCHAR(24) NOT NULL DEFAULT 'off',
+        email VARCHAR(255) NOT NULL DEFAULT '',
+        email_hash VARCHAR(64) NOT NULL DEFAULT '',
+        include_scores {flag} NOT NULL DEFAULT 0,
+        consent_version VARCHAR(32) NOT NULL DEFAULT '',
+        consent_at VARCHAR(32),
+        baseline_ready {flag} NOT NULL DEFAULT 0,
+        baseline_semester VARCHAR(64) NOT NULL DEFAULT '',
+        baseline_updated_at VARCHAR(32),
+        last_checked_at VARCHAR(32),
+        last_notified_at VARCHAR(32),
+        last_sentinel_at VARCHAR(32),
+        next_check_after VARCHAR(32),
+        pause_reason VARCHAR(64) NOT NULL DEFAULT '',
+        status_message VARCHAR(255) NOT NULL DEFAULT '',
+        bounce_count INTEGER NOT NULL DEFAULT 0,
+        last_bounce_at VARCHAR(32),
+        created_at VARCHAR(32) NOT NULL,
+        updated_at VARCHAR(32) NOT NULL
+    ){suffix}''')
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_verification_codes (
+        id {primary_id},
+        username VARCHAR(64) NOT NULL,
+        email VARCHAR(255) NOT NULL,
+        email_hash VARCHAR(64) NOT NULL,
+        code_hash VARCHAR(64) NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 5,
+        expires_at BIGINT NOT NULL,
+        used_at BIGINT,
+        created_at BIGINT NOT NULL
+    ){suffix}''')
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_baselines (
+        username VARCHAR(64) NOT NULL,
+        semester VARCHAR(64) NOT NULL,
+        course_key VARCHAR(160) NOT NULL,
+        course_no VARCHAR(64) NOT NULL DEFAULT '',
+        course_seq VARCHAR(64) NOT NULL DEFAULT '',
+        course_name VARCHAR(255) NOT NULL,
+        credit VARCHAR(32) NOT NULL DEFAULT '',
+        score VARCHAR(64) NOT NULL DEFAULT '',
+        score_hash VARCHAR(64) NOT NULL,
+        source VARCHAR(24) NOT NULL DEFAULT 'current',
+        first_seen_at VARCHAR(32) NOT NULL,
+        updated_at VARCHAR(32) NOT NULL,
+        PRIMARY KEY (username, semester, course_key)
+    ){suffix}''')
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_courses (
+        username VARCHAR(64) NOT NULL,
+        semester_key VARCHAR(64) NOT NULL,
+        course_key VARCHAR(160) NOT NULL,
+        course_no VARCHAR(64) NOT NULL DEFAULT '',
+        course_seq VARCHAR(64) NOT NULL DEFAULT '',
+        course_name VARCHAR(255) NOT NULL DEFAULT '',
+        updated_at VARCHAR(32) NOT NULL,
+        PRIMARY KEY (username, semester_key, course_key)
+    ){suffix}''')
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_deliveries (
+        id {primary_id},
+        username VARCHAR(64) NOT NULL,
+        email VARCHAR(255) NOT NULL,
+        include_scores {flag} NOT NULL DEFAULT 0,
+        payload_json {text_type} NOT NULL,
+        status VARCHAR(24) NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 3,
+        next_retry_at BIGINT,
+        last_error VARCHAR(255) NOT NULL DEFAULT '',
+        bounce_type VARCHAR(24) NOT NULL DEFAULT '',
+        created_at VARCHAR(32) NOT NULL,
+        sent_at VARCHAR(32),
+        updated_at VARCHAR(32) NOT NULL
+    ){suffix}''')
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_notified_items (
+        username VARCHAR(64) NOT NULL,
+        semester VARCHAR(64) NOT NULL,
+        course_key VARCHAR(160) NOT NULL,
+        score_hash VARCHAR(64) NOT NULL,
+        delivery_id BIGINT,
+        created_at VARCHAR(32) NOT NULL,
+        PRIMARY KEY (username, semester, course_key, score_hash)
+    ){suffix}''')
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_fanout_tasks (
+        id {primary_id},
+        username VARCHAR(64) NOT NULL,
+        semester_key VARCHAR(64) NOT NULL,
+        trigger_group_key VARCHAR(160) NOT NULL,
+        trigger_course_key VARCHAR(160) NOT NULL DEFAULT '',
+        status VARCHAR(16) NOT NULL DEFAULT 'pending',
+        attempt INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 3,
+        due_at BIGINT NOT NULL,
+        created_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL,
+        UNIQUE (username, semester_key, trigger_group_key, trigger_course_key)
+    ){suffix}''')
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_leases (
+        lease_key VARCHAR(64) PRIMARY KEY,
+        owner_id VARCHAR(128) NOT NULL,
+        lease_until BIGINT NOT NULL,
+        heartbeat_at BIGINT NOT NULL
+    ){suffix}''')
+
+
 def _create_chat_schema(conn, db_type):
     mysql = db_type == 'mysql'
     primary_id = 'BIGINT AUTO_INCREMENT PRIMARY KEY' if mysql else 'INTEGER PRIMARY KEY AUTOINCREMENT'
@@ -715,6 +827,15 @@ def _create_indexes(conn):
         'CREATE INDEX idx_chat_report_status_id ON chat_reports(status, id)',
         'CREATE INDEX idx_membership_events_created_at ON membership_events(created_at)',
         'CREATE INDEX idx_membership_events_user_created ON membership_events(username, created_at)',
+        'CREATE INDEX idx_grade_alert_sub_state ON grade_alert_subscriptions(state, last_checked_at)',
+        'CREATE INDEX idx_grade_alert_sub_email_hash ON grade_alert_subscriptions(email_hash)',
+        'CREATE INDEX idx_grade_alert_codes_user_time ON grade_alert_verification_codes(username, created_at)',
+        'CREATE INDEX idx_grade_alert_codes_email_time ON grade_alert_verification_codes(email_hash, created_at)',
+        'CREATE INDEX idx_grade_alert_codes_expires ON grade_alert_verification_codes(expires_at)',
+        'CREATE INDEX idx_grade_alert_courses_group ON grade_alert_courses(semester_key, course_no, course_seq)',
+        'CREATE INDEX idx_grade_alert_deliveries_status ON grade_alert_deliveries(status, next_retry_at)',
+        'CREATE INDEX idx_grade_alert_deliveries_user ON grade_alert_deliveries(username, created_at)',
+        'CREATE INDEX idx_grade_alert_fanout_due ON grade_alert_fanout_tasks(status, due_at)',
     ]
     for sql in indexes:
         _exec_ignore(conn, sql)
@@ -847,6 +968,7 @@ def init_db(config_override=None, *, admin_username=None):
             _create_schema_sqlite(conn)
         _run_migrations(conn, db_config['type'])
         _drop_removed_tables(conn)
+        _create_grade_alert_schema(conn, db_config['type'])
         _create_indexes(conn)
         _create_wechat_account_bindings(conn, db_config['type'])
         _create_lab_credentials(conn, db_config['type'])
@@ -1025,6 +1147,35 @@ MIGRATION_TABLES = {
     'withdrawals': ['id', 'username', 'real_name', 'alipay_account', 'amount', 'status', 'create_time', 'review_time'],
     'orders': ['order_no', 'device_id', 'username', 'member_type', 'amount', 'pay_type', 'status', 'create_time', 'pay_time', 'notify_url', 'pay_url'],
     'admin_service_status': ['id', 'status_text', 'accepting_orders', 'updated_at'],
+    'grade_alert_subscriptions': [
+        'username', 'state', 'email', 'email_hash', 'include_scores', 'consent_version', 'consent_at',
+        'baseline_ready', 'baseline_semester', 'baseline_updated_at', 'last_checked_at',
+        'last_notified_at', 'last_sentinel_at', 'next_check_after', 'pause_reason',
+        'status_message', 'bounce_count', 'last_bounce_at', 'created_at', 'updated_at',
+    ],
+    'grade_alert_verification_codes': [
+        'id', 'username', 'email', 'email_hash', 'code_hash', 'attempts', 'max_attempts',
+        'expires_at', 'used_at', 'created_at',
+    ],
+    'grade_alert_baselines': [
+        'username', 'semester', 'course_key', 'course_no', 'course_seq', 'course_name',
+        'credit', 'score', 'score_hash', 'source', 'first_seen_at', 'updated_at',
+    ],
+    'grade_alert_courses': [
+        'username', 'semester_key', 'course_key', 'course_no', 'course_seq', 'course_name', 'updated_at',
+    ],
+    'grade_alert_deliveries': [
+        'id', 'username', 'email', 'include_scores', 'payload_json', 'status', 'attempts',
+        'max_attempts', 'next_retry_at', 'last_error', 'bounce_type', 'created_at', 'sent_at', 'updated_at',
+    ],
+    'grade_alert_notified_items': [
+        'username', 'semester', 'course_key', 'score_hash', 'delivery_id', 'created_at',
+    ],
+    'grade_alert_fanout_tasks': [
+        'id', 'username', 'semester_key', 'trigger_group_key', 'trigger_course_key',
+        'status', 'attempt', 'max_attempts', 'due_at', 'created_at', 'updated_at',
+    ],
+    'grade_alert_leases': ['lease_key', 'owner_id', 'lease_until', 'heartbeat_at'],
 }
 ACCOUNT_FIELDS = ('username', 'password', 'registered_at', 'last_bind_time', 'archived_at')
 

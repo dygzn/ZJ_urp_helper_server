@@ -58,8 +58,19 @@ def bind_account(openid, username, password, *, verify_saved=False):
 
 def unbind_account(openid):
     with get_db() as conn:
+        row = conn.execute(
+            'SELECT username FROM wechat_account_bindings WHERE openid = ?',
+            (openid,),
+        ).fetchone()
+        previous_username = row['username'] if row else None
         conn.execute('''INSERT OR IGNORE INTO wechat_account_bindings
             (openid, username, bind_time, updated_at) VALUES (?, NULL, ?, ?)''',
             (openid, datetime.now().isoformat(), datetime.now().isoformat()))
         conn.execute('UPDATE wechat_account_bindings SET username = NULL, updated_at = ? WHERE openid = ?',
                      (datetime.now().isoformat(), openid))
+        if previous_username:
+            try:
+                from services.grade_alert_service import handle_account_unbound
+                handle_account_unbound(previous_username, conn=conn)
+            except Exception:
+                pass

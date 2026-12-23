@@ -12,6 +12,7 @@ import threading
 import time
 import requests
 from concurrent.futures import Future, wait
+from contextvars import ContextVar
 from weakref import WeakValueDictionary
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -59,6 +60,17 @@ _auto_update_running = set()
 _auto_update_next = {}
 AUTO_UPDATE_MAX_WORKERS = 4
 _auto_update_context = threading.local()
+_BACKGROUND_URP_ISOLATED = ContextVar('urp_background_urp_isolated', default=False)
+
+
+@contextmanager
+def isolate_background_urp_traffic():
+    """隔离后台轮询流量，避免偶发超时误触发前台教务线路隔离。"""
+    token = _BACKGROUND_URP_ISOLATED.set(True)
+    try:
+        yield
+    finally:
+        _BACKGROUND_URP_ISOLATED.reset(token)
 
 
 class _LoginDetails(dict):
@@ -358,6 +370,8 @@ def _release_login_route(lease):
 
 
 def mark_urp_query_route_unavailable(url, started_at, *, transport=None):
+    if _BACKGROUND_URP_ISOLATED.get():
+        return
     try:
         urp_routing_store.mark_route_unavailable(normalize_urp_url(url), started_at, transport=transport)
     except (OSError, sqlite3.Error):
@@ -1289,14 +1303,19 @@ def get_current_semester_grades(username):
     url = get_current_urp_url()
     urp_query = URP_query(url, username)
     courses = urp_query.score_current_semester()
-    return [
-        {
+    result = []
+    for c in courses:
+        item = {
             'course': c.get('课程名', ''),
             'credit': c.get('学分', ''),
             'score': c.get('成绩', ''),
         }
-        for c in courses
-    ]
+        if 'course_no' in c:
+            item['course_no'] = '' if c['course_no'] is None else str(c['course_no'])
+        if 'course_seq' in c:
+            item['course_seq'] = '' if c['course_seq'] is None else str(c['course_seq'])
+        result.append(item)
+    return result
 
 
 def get_grades_by_semester(username, semester):
@@ -1317,6 +1336,10 @@ def _format_grade_courses(courses, include_failed_fields=False):
         }
         if '学分' in c:
             item['credit'] = c['学分']
+        if 'course_no' in c:
+            item['course_no'] = '' if c['course_no'] is None else str(c['course_no'])
+        if 'course_seq' in c:
+            item['course_seq'] = '' if c['course_seq'] is None else str(c['course_seq'])
         if include_failed_fields:
             item.update({
                 'credit': c.get('\u5b66\u5206', ''),

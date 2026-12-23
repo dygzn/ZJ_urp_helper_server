@@ -1,0 +1,605 @@
+"""出成绩邮件提醒独立低并发调度器。
+
+实现跨进程/多机数据库租约锁、教学班最小覆盖集温热哨兵轮换、经核实班号前缀兜底、
+命中定向逐人确认、分批录分尾随复查、个人最大静默间隔硬保底、夜间降频限流与前台隔离。
+"""
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+import logging
+import os
+import socket
+import time
+import uuid
+
+from database import get_db
+from services.activity_service import BEIJING_TIME
+from services.config_service import get_config, get_current_urp_url, normalize_urp_url
+from services.grade_alert_mail import is_grade_alert_service_available
+from services.grade_alert_service import (
+    FANOUT_FOLLOWUP_DELAYS,
+    GradeAlertFetchError,
+    _DEFAULT_STATE_MESSAGES,
+    _begin_write,
+    _cancel_user_pending_work,
+    _for_update_clause,
+    _now_dt,
+    _now_epoch,
+    _now_iso,
+    check_grade_alert_membership,
+    current_semester_key,
+    deliver_pending_emails,
+    diff_snapshot_and_queue_delivery,
+    enqueue_fanout_for_detected,
+    fetch_trusted_grade_snapshot,
+    has_persistent_binding,
+    verified_class_group,
+)
+from urp.session_store import user_cookie_exists
+
+_logger = logging.getLogger(__name__)
+
+SCHEDULER_LEASE_KEY = 'grade_alert_scheduler'
+
+
+@dataclass(frozen=True)
+class SchedulerConfig:
+    tick_seconds: int = 300
+    lease_seconds: int = 240
+    max_checks_per_tick: int = 12
+    min_request_interval: float = 1.5
+    sentinel_interval_seconds: int = 900
+    personal_ttl_seconds: int = 21600
+    night_start_hour: int = 0
+    night_end_hour: int = 7
+    night_multiplier: int = 3
+    eval_backoff_seconds: int = 14400
+    transient_backoff_seconds: int = 1800
+    max_consecutive_transient: int = 3
+    delivery_batch_limit: int = 20
+
+
+def _env_int(name, default, minimum=0):
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return default
+    try:
+        return max(minimum, int(raw))
+    except ValueError:
+        return default
+
+
+def _env_float(name, default, minimum=0.0):
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return default
+    try:
+        return max(minimum, float(raw))
+    except ValueError:
+        return default
+
+
+def load_scheduler_config():
+    return SchedulerConfig(
+        tick_seconds=_env_int('GRADE_ALERT_TICK_SECONDS', 300, 10),
+        lease_seconds=_env_int('GRADE_ALERT_LEASE_SECONDS', 240, 30),
+        max_checks_per_tick=_env_int('GRADE_ALERT_MAX_CHECKS_PER_TICK', 12, 1),
+        min_request_interval=_env_float('GRADE_ALERT_MIN_REQUEST_INTERVAL', 1.5, 0.0),
+        sentinel_interval_seconds=_env_int('GRADE_ALERT_SENTINEL_INTERVAL_SECONDS', 900, 60),
+        personal_ttl_seconds=_env_int('GRADE_ALERT_PERSONAL_TTL_SECONDS', 21600, 300),
+        night_start_hour=_env_int('GRADE_ALERT_NIGHT_START_HOUR', 0, 0) % 24,
+        night_end_hour=_env_int('GRADE_ALERT_NIGHT_END_HOUR', 7, 0) % 24,
+        night_multiplier=_env_int('GRADE_ALERT_NIGHT_MULTIPLIER', 3, 1),
+        eval_backoff_seconds=_env_int('GRADE_ALERT_EVAL_BACKOFF_SECONDS', 14400, 300),
+        transient_backoff_seconds=_env_int('GRADE_ALERT_TRANSIENT_BACKOFF_SECONDS', 1800, 60),
+        max_consecutive_transient=_env_int('GRADE_ALERT_MAX_CONSECUTIVE_TRANSIENT', 3, 1),
+        delivery_batch_limit=_env_int('GRADE_ALERT_DELIVERY_BATCH_LIMIT', 20, 1),
+    )
+
+
+def default_owner_id():
+    return f'{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}'
+
+
+def is_night_window(now_ts, cfg):
+    dt = _now_dt(now_ts)
+    hour = dt.hour
+    start, end = cfg.night_start_hour, cfg.night_end_hour
+    if start == end:
+        return False
+    if start < end:
+        return start <= hour < end
+    return hour >= start or hour < end
+
+
+def _parse_iso_epoch(value):
+    if not value:
+        return 0
+    try:
+        dt = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=BEIJING_TIME)
+        return int(dt.timestamp())
+    except (ValueError, TypeError):
+        return 0
+
+
+def acquire_lease(lease_key, owner_id, *, lease_seconds=240, now_ts=None):
+    """跨进程/多机原子抢占数据库租约锁。"""
+    ts = _now_epoch(now_ts)
+    until = ts + max(10, int(lease_seconds))
+    with get_db() as conn:
+        _begin_write(conn)
+        row = conn.execute(
+            'SELECT owner_id, lease_until FROM grade_alert_leases WHERE lease_key = ?' + _for_update_clause(conn),
+            (lease_key,),
+        ).fetchone()
+        if row and row['owner_id'] != owner_id and int(row['lease_until']) > ts:
+            return False
+        conn.execute(
+            '''INSERT OR REPLACE INTO grade_alert_leases
+               (lease_key, owner_id, lease_until, heartbeat_at)
+               VALUES (?, ?, ?, ?)''',
+            (lease_key, owner_id, until, ts),
+        )
+        return True
+
+
+def renew_lease(lease_key, owner_id, *, lease_seconds=240, now_ts=None):
+    ts = _now_epoch(now_ts)
+    until = ts + max(10, int(lease_seconds))
+    with get_db() as conn:
+        _begin_write(conn)
+        cursor = conn.execute(
+            'UPDATE grade_alert_leases SET lease_until = ?, heartbeat_at = ? '
+            'WHERE lease_key = ? AND owner_id = ?',
+            (until, ts, lease_key, owner_id),
+        )
+        return cursor.rowcount == 1
+
+
+def release_lease(lease_key, owner_id):
+    with get_db() as conn:
+        _begin_write(conn)
+        conn.execute(
+            'DELETE FROM grade_alert_leases WHERE lease_key = ? AND owner_id = ?',
+            (lease_key, owner_id),
+        )
+
+
+def _check_query_eligibility(username, *, now_ts):
+    """查分前实时复核本人绑定、订阅授权与会员有效性；失效立即收敛状态并停查停发。"""
+    ts = _now_epoch(now_ts)
+    iso = _now_iso(ts)
+    with get_db() as conn:
+        _begin_write(conn)
+        sub = conn.execute(
+            'SELECT * FROM grade_alert_subscriptions WHERE username = ?' + _for_update_clause(conn),
+            (username,),
+        ).fetchone()
+        if not sub or sub['state'] != 'active' or int(sub['baseline_ready'] or 0) != 1:
+            return False, None, 'inactive'
+
+        next_after = _parse_iso_epoch(sub['next_check_after'])
+        if next_after > ts:
+            return False, None, 'backoff'
+
+        bound, stored_password = has_persistent_binding(conn, username)
+        if not bound or not stored_password:
+            conn.execute(
+                "UPDATE grade_alert_subscriptions SET state = 'unbound', pause_reason = 'account_unbound', "
+                "status_message = ?, updated_at = ? WHERE username = ?",
+                (_DEFAULT_STATE_MESSAGES['unbound'], iso, username),
+            )
+            _cancel_user_pending_work(conn, username, reason='account_unbound', now_iso=iso, now_ts=ts)
+            return False, None, 'unbound'
+
+        member_ok, _, _ = check_grade_alert_membership(conn, username)
+        if not member_ok:
+            conn.execute(
+                "UPDATE grade_alert_subscriptions SET state = 'expired', pause_reason = 'membership_expired', "
+                "status_message = ?, updated_at = ? WHERE username = ?",
+                (_DEFAULT_STATE_MESSAGES['expired'], iso, username),
+            )
+            _cancel_user_pending_work(conn, username, reason='membership_expired', now_iso=iso, now_ts=ts)
+            return False, None, 'expired'
+
+        return True, stored_password, 'ok'
+
+
+def _apply_fetch_failure(username, exc, *, cfg, now_ts):
+    """按故障类型执行熔断（密码错误/锁号）或退避（未评教/拒访/临时故障）。"""
+    ts = _now_epoch(now_ts)
+    iso = _now_iso(ts)
+    with get_db() as conn:
+        _begin_write(conn)
+        if exc.kind in ('credentials', 'locked'):
+            reason = 'account_locked' if exc.kind == 'locked' else 'credentials_rejected'
+            msg = (
+                '教务账号暂时被限制登录，提醒已自动暂停，请确认账号状态并重新登录后再开启。'
+                if exc.kind == 'locked'
+                else '教务密码已变更或校验未通过，提醒已自动暂停，请重新验证登录后再开启。'
+            )
+            conn.execute(
+                "UPDATE grade_alert_subscriptions SET state = 'relogin', pause_reason = ?, "
+                "status_message = ?, updated_at = ? WHERE username = ? AND state = 'active'",
+                (reason, msg, iso, username),
+            )
+            _cancel_user_pending_work(conn, username, reason=reason, now_iso=iso, now_ts=ts)
+        elif exc.kind == 'access_denied':
+            conn.execute(
+                "UPDATE grade_alert_subscriptions SET state = 'paused', pause_reason = 'access_denied', "
+                "status_message = '教务系统提示当前账号无成绩查询权限，提醒已自动暂停。', updated_at = ? "
+                "WHERE username = ? AND state = 'active'",
+                (iso, username),
+            )
+            _cancel_user_pending_work(conn, username, reason='access_denied', now_iso=iso, now_ts=ts)
+        elif exc.kind == 'evaluation_required':
+            backoff_iso = _now_iso(ts + cfg.eval_backoff_seconds)
+            conn.execute(
+                'UPDATE grade_alert_subscriptions SET next_check_after = ?, '
+                "status_message = '教学评估尚未完成，暂缓后台查分，完成评教后将自动恢复。', updated_at = ? "
+                'WHERE username = ?',
+                (backoff_iso, iso, username),
+            )
+        else:
+            backoff_iso = _now_iso(ts + cfg.transient_backoff_seconds)
+            conn.execute(
+                'UPDATE grade_alert_subscriptions SET next_check_after = ?, updated_at = ? WHERE username = ?',
+                (backoff_iso, iso, username),
+            )
+
+
+def _select_sentinel_plan(conn, semester_key, *, sentinel_interval, now_ts, urp_url):
+    """按 (学期, 课程号, 课序号) 教学班做贪心集合覆盖并温热+LRU 轮换；无课表者按经核实 7 位前缀兜底。"""
+    subs = conn.execute(
+        "SELECT username, last_checked_at, last_sentinel_at, next_check_after "
+        "FROM grade_alert_subscriptions WHERE state = 'active' AND baseline_ready = 1"
+    ).fetchall()
+    eligible_subs = {}
+    for row in subs:
+        if _parse_iso_epoch(row['next_check_after']) <= now_ts:
+            eligible_subs[row['username']] = row
+    if not eligible_subs:
+        return []
+
+    course_rows = conn.execute(
+        'SELECT username, course_no, course_seq FROM grade_alert_courses WHERE semester_key = ?',
+        (semester_key,),
+    ).fetchall()
+
+    user_groups = {}
+    group_members = {}
+    users_with_courses = set()
+    for row in course_rows:
+        uname = row['username']
+        if uname not in eligible_subs or not row['course_no']:
+            continue
+        users_with_courses.add(uname)
+        gkey = f"tc:{semester_key}:{row['course_no']}:{row['course_seq']}"
+        user_groups.setdefault(uname, set()).add(gkey)
+        group_members.setdefault(gkey, set()).add(uname)
+
+    # 缺失教学班课表者：按经核实的前 7 位学号前缀分组（不符合规则的由个人 TTL 保底覆盖）
+    for uname in eligible_subs:
+        if uname in users_with_courses:
+            continue
+        prefix_group = verified_class_group(uname)
+        if prefix_group:
+            user_groups.setdefault(uname, set()).add(prefix_group)
+            group_members.setdefault(prefix_group, set()).add(uname)
+
+    # 仅筛选距本组最近一次检查已超过 sentinel_interval 的待查组
+    due_groups = set()
+    for gkey, members in group_members.items():
+        latest_group_check = max(
+            (_parse_iso_epoch(eligible_subs[m]['last_checked_at']) for m in members),
+            default=0,
+        )
+        if now_ts - latest_group_check >= sentinel_interval:
+            due_groups.add(gkey)
+
+    if not due_groups:
+        return []
+
+    # 贪心集合覆盖 + 温热 Cookie 优先 + 最久未当哨兵 (LRU) 轮换
+    uncovered = set(due_groups)
+    chosen = []
+    remaining_candidates = set(user_groups.keys())
+    cookie_warm_cache = {}
+
+    def _is_warm(uname):
+        if uname not in cookie_warm_cache:
+            cookie_warm_cache[uname] = bool(urp_url and user_cookie_exists(uname, urp_url))
+        return cookie_warm_cache[uname]
+
+    while uncovered and remaining_candidates:
+        best_user = None
+        best_score = None
+        best_cover = None
+        for uname in sorted(remaining_candidates):
+            cover = user_groups[uname] & uncovered
+            if not cover:
+                continue
+            last_sentinel = _parse_iso_epoch(eligible_subs[uname]['last_sentinel_at'])
+            # 分值排序：覆盖待查组数越多越优；同覆盖数优先最久未当哨兵（LRU 轮换），同轮换周期优先有热 Cookie
+            score = (len(cover), -last_sentinel, 1 if _is_warm(uname) else 0)
+            if best_score is None or score > best_score:
+                best_score = score
+                best_user = uname
+                best_cover = cover
+        if best_user is None:
+            break
+        chosen.append(best_user)
+        uncovered -= best_cover
+        remaining_candidates.discard(best_user)
+    return chosen
+
+
+def _process_single_user_check(
+    username,
+    *,
+    role,
+    cfg,
+    app_config,
+    now_ts,
+    urp_fetcher=None,
+    fanout_task_ids=None,
+):
+    """执行单用户的资格复核、URP 查分、本人基线 diff 合并入队与哨兵扇出。"""
+    eligible, stored_password, reason = _check_query_eligibility(username, now_ts=now_ts)
+    if not eligible:
+        if fanout_task_ids and reason in ('inactive', 'unbound', 'expired'):
+            with get_db() as conn:
+                _begin_write(conn)
+                for tid in fanout_task_ids:
+                    conn.execute(
+                        "UPDATE grade_alert_fanout_tasks SET status = 'expired', updated_at = ? WHERE id = ?",
+                        (_now_epoch(now_ts), tid),
+                    )
+        return {'checked': False, 'reason': reason, 'detected': 0, 'fanout': 0, 'transient': False}
+
+    try:
+        snapshot = fetch_trusted_grade_snapshot(
+            username, stored_password, config=app_config, urp_fetcher=urp_fetcher,
+        )
+    except GradeAlertFetchError as exc:
+        _logger.warning('grade_alert_check_failed role=%s kind=%s', role, exc.kind)
+        _apply_fetch_failure(username, exc, cfg=cfg, now_ts=now_ts)
+        return {
+            'checked': True,
+            'reason': exc.kind,
+            'detected': 0,
+            'fanout': 0,
+            'transient': exc.kind == 'transient',
+        }
+
+    ts = _now_epoch(now_ts)
+    iso = _now_iso(ts)
+    with get_db() as conn:
+        _begin_write(conn)
+        # 若此前处于短暂退避或未评教提示，恢复正常状态说明
+        conn.execute(
+            "UPDATE grade_alert_subscriptions SET next_check_after = NULL, "
+            "status_message = CASE WHEN state = 'active' THEN '' ELSE status_message END, "
+            "last_sentinel_at = CASE WHEN ? THEN ? ELSE last_sentinel_at END, updated_at = ? "
+            "WHERE username = ?",
+            (1 if role == 'sentinel' else 0, iso, iso, username),
+        )
+        detected, delivery_id = diff_snapshot_and_queue_delivery(
+            conn, username, snapshot, now_ts=ts, notify_self=True,
+        )
+        fanout_enqueued = 0
+        if detected and role in ('sentinel', 'personal'):
+            fanout_enqueued = enqueue_fanout_for_detected(
+                conn, username, snapshot.semester_key, detected, now_ts=ts,
+            )
+
+        # 处理本人的定向复查与分批录分尾随任务
+        if fanout_task_ids:
+            detected_keys = {item.course_key for item in detected}
+            baseline_rows = conn.execute(
+                'SELECT course_key FROM grade_alert_baselines WHERE username = ? AND semester = ?',
+                (username, snapshot.semester_key),
+            ).fetchall()
+            baseline_keys = {row['course_key'] for row in baseline_rows}
+            for tid in fanout_task_ids:
+                task = conn.execute(
+                    'SELECT * FROM grade_alert_fanout_tasks WHERE id = ?',
+                    (tid,),
+                ).fetchone()
+                if not task or task['status'] != 'pending':
+                    continue
+                tkey = task['trigger_course_key']
+                found_course = (not tkey and bool(detected)) or (tkey in detected_keys) or (tkey in baseline_keys)
+                new_attempt = int(task['attempt']) + 1
+                max_attempts = int(task['max_attempts'] or 3)
+                if found_course or new_attempt >= max_attempts:
+                    conn.execute(
+                        "UPDATE grade_alert_fanout_tasks SET status = 'done', attempt = ?, updated_at = ? WHERE id = ?",
+                        (new_attempt, ts, tid),
+                    )
+                else:
+                    delay = FANOUT_FOLLOWUP_DELAYS[min(new_attempt - 1, len(FANOUT_FOLLOWUP_DELAYS) - 1)]
+                    conn.execute(
+                        'UPDATE grade_alert_fanout_tasks SET attempt = ?, due_at = ?, updated_at = ? WHERE id = ?',
+                        (new_attempt, ts + delay, ts, tid),
+                    )
+
+    return {
+        'checked': True,
+        'reason': 'ok',
+        'detected': len(detected),
+        'delivery_id': delivery_id,
+        'fanout': fanout_enqueued,
+        'transient': False,
+    }
+
+
+def run_scheduler_tick(
+    *,
+    owner_id=None,
+    scheduler_config=None,
+    smtp_config=None,
+    urp_fetcher=None,
+    mail_transport=None,
+    now_ts=None,
+    sleep_fn=time.sleep,
+):
+    """执行单轮低并发出成绩提醒调度（带跨进程租约锁）。"""
+    cfg = scheduler_config or load_scheduler_config()
+    ts = _now_epoch(now_ts)
+    owner = owner_id or default_owner_id()
+    summary = {
+        'acquired_lease': False,
+        'skipped_unavailable': False,
+        'night_mode': is_night_window(ts, cfg),
+        'fanout_checks': 0,
+        'personal_checks': 0,
+        'sentinel_checks': 0,
+        'detected_items': 0,
+        'fanout_enqueued': 0,
+        'aborted_transient': False,
+        'deliveries': {'sent': 0, 'retried': 0, 'bounced': 0, 'cancelled': 0},
+    }
+
+    if not is_grade_alert_service_available(smtp_config):
+        summary['skipped_unavailable'] = True
+        return summary
+
+    if not acquire_lease(SCHEDULER_LEASE_KEY, owner, lease_seconds=cfg.lease_seconds, now_ts=ts):
+        return summary
+    summary['acquired_lease'] = True
+
+    try:
+        app_config = get_config()
+        semester_key = current_semester_key(app_config)
+        urp_url = normalize_urp_url(get_current_urp_url())
+        factor = cfg.night_multiplier if summary['night_mode'] else 1
+        sentinel_interval = cfg.sentinel_interval_seconds * factor
+        personal_ttl = cfg.personal_ttl_seconds * factor
+
+        budget = cfg.max_checks_per_tick
+        checked_users = set()
+        consecutive_transient = 0
+        requests_made = 0
+
+        def _pace():
+            nonlocal requests_made
+            if requests_made > 0 and cfg.min_request_interval > 0:
+                sleep_fn(cfg.min_request_interval)
+            requests_made += 1
+
+        def _run_due_fanout():
+            nonlocal budget, consecutive_transient
+            if budget <= 0 or consecutive_transient >= cfg.max_consecutive_transient:
+                return
+            with get_db() as conn:
+                rows = conn.execute(
+                    "SELECT id, username FROM grade_alert_fanout_tasks "
+                    "WHERE status = 'pending' AND due_at <= ? ORDER BY due_at ASC, id ASC",
+                    (ts,),
+                ).fetchall()
+            grouped = {}
+            for row in rows:
+                grouped.setdefault(row['username'], []).append(int(row['id']))
+            for uname, task_ids in grouped.items():
+                if budget <= 0 or consecutive_transient >= cfg.max_consecutive_transient:
+                    break
+                if uname in checked_users:
+                    continue
+                _pace()
+                result = _process_single_user_check(
+                    uname, role='fanout', cfg=cfg, app_config=app_config,
+                    now_ts=ts, urp_fetcher=urp_fetcher, fanout_task_ids=task_ids,
+                )
+                checked_users.add(uname)
+                if result['checked']:
+                    budget -= 1
+                    summary['fanout_checks'] += 1
+                    summary['detected_items'] += result['detected']
+                    if result['transient']:
+                        consecutive_transient += 1
+                    else:
+                        consecutive_transient = 0
+
+        # 阶段 1：先执行到期的定向复查与分批录分尾随复查
+        _run_due_fanout()
+
+        # 阶段 2：个人最大静默间隔 TTL 硬保底（保障选修、重修、补考、孤立课零永久漏报）
+        if budget > 0 and consecutive_transient < cfg.max_consecutive_transient:
+            with get_db() as conn:
+                sub_rows = conn.execute(
+                    "SELECT username, last_checked_at, next_check_after "
+                    "FROM grade_alert_subscriptions WHERE state = 'active' AND baseline_ready = 1 "
+                    "ORDER BY COALESCE(last_checked_at, '') ASC"
+                ).fetchall()
+            due_personal = [
+                row['username'] for row in sub_rows
+                if row['username'] not in checked_users
+                and _parse_iso_epoch(row['next_check_after']) <= ts
+                and (ts - _parse_iso_epoch(row['last_checked_at'])) >= personal_ttl
+            ]
+            for uname in due_personal:
+                if budget <= 0 or consecutive_transient >= cfg.max_consecutive_transient:
+                    break
+                _pace()
+                result = _process_single_user_check(
+                    uname, role='personal', cfg=cfg, app_config=app_config,
+                    now_ts=ts, urp_fetcher=urp_fetcher,
+                )
+                checked_users.add(uname)
+                if result['checked']:
+                    budget -= 1
+                    summary['personal_checks'] += 1
+                    summary['detected_items'] += result['detected']
+                    summary['fanout_enqueued'] += result['fanout']
+                    if result['transient']:
+                        consecutive_transient += 1
+                    else:
+                        consecutive_transient = 0
+
+        # 阶段 3：教学班最小覆盖集温热哨兵轮换（缺失课表按核实 7 位班号前缀分组）
+        if budget > 0 and consecutive_transient < cfg.max_consecutive_transient:
+            with get_db() as conn:
+                sentinels = _select_sentinel_plan(
+                    conn, semester_key, sentinel_interval=sentinel_interval, now_ts=ts, urp_url=urp_url,
+                )
+            for uname in sentinels:
+                if budget <= 0 or consecutive_transient >= cfg.max_consecutive_transient:
+                    break
+                if uname in checked_users:
+                    continue
+                _pace()
+                result = _process_single_user_check(
+                    uname, role='sentinel', cfg=cfg, app_config=app_config,
+                    now_ts=ts, urp_fetcher=urp_fetcher,
+                )
+                checked_users.add(uname)
+                if result['checked']:
+                    budget -= 1
+                    summary['sentinel_checks'] += 1
+                    summary['detected_items'] += result['detected']
+                    summary['fanout_enqueued'] += result['fanout']
+                    if result['transient']:
+                        consecutive_transient += 1
+                    else:
+                        consecutive_transient = 0
+
+        # 若哨兵或个人保底刚触发了同教学班扇出且本轮尚有预算，立刻执行一轮定向逐人确认
+        if summary['fanout_enqueued'] > 0 and budget > 0 and consecutive_transient < cfg.max_consecutive_transient:
+            _run_due_fanout()
+
+        if consecutive_transient >= cfg.max_consecutive_transient:
+            summary['aborted_transient'] = True
+
+        # 阶段 4：发信前复核并投递合并提醒邮件（含重试与退信处理）
+        renew_lease(SCHEDULER_LEASE_KEY, owner, lease_seconds=cfg.lease_seconds, now_ts=ts)
+        summary['deliveries'] = deliver_pending_emails(
+            limit=cfg.delivery_batch_limit,
+            mail_transport=mail_transport,
+            smtp_config=smtp_config,
+            now_ts=ts,
+        )
+        return summary
+    finally:
+        release_lease(SCHEDULER_LEASE_KEY, owner)

@@ -139,6 +139,11 @@ def _grade_query_error(error):
 def api_grades_current(user):
     try:
         grades = get_current_semester_grades(user['username'])
+        try:
+            from services.grade_alert_service import record_active_grade_observation
+            record_active_grade_observation(user['username'], grades, source='current')
+        except Exception:
+            pass
         return jsonify({'success': True, 'grades': grades})
     except URPSessionExpiredError:
         raise
@@ -150,6 +155,17 @@ def api_grades_current(user):
 def api_grades_latest_summary(user):
     try:
         result = get_latest_semester_grade_summary(user['username'])
+        try:
+            from services.grade_alert_service import record_active_grade_observation
+            combined = list(result.get('passed') or []) + list((result.get('failed') or {}).get('current') or [])
+            record_active_grade_observation(
+                user['username'],
+                combined,
+                semester=result.get('semester') or '',
+                source='overview',
+            )
+        except Exception:
+            pass
         return jsonify({'success': True, **result})
     except URPSessionExpiredError:
         raise
@@ -176,6 +192,11 @@ def api_grades_by_semester(user):
         return jsonify({'success': False, 'message': '请指定学期'})
     try:
         grades = get_grades_by_semester(user['username'], semester)
+        try:
+            from services.grade_alert_service import record_active_grade_observation
+            record_active_grade_observation(user['username'], grades, semester=semester, source='passed')
+        except Exception:
+            pass
         return jsonify({'success': True, 'grades': grades, 'semester': semester})
     except URPSessionExpiredError:
         raise

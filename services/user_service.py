@@ -186,16 +186,27 @@ def unbind_user(device_id, conn=None):
     分别提交造成半完成状态。
     """
     invalidate_request_identity()
-    if conn is not None:
-        cursor = conn.execute(
+
+    def _delete_and_sync(connection):
+        row = connection.execute(
+            'SELECT username FROM users WHERE device_id = ?',
+            (device_id,)
+        ).fetchone()
+        cursor = connection.execute(
             'DELETE FROM users WHERE device_id = ?',
             (device_id,)
         )
-        return cursor.rowcount > 0
+        removed = cursor.rowcount > 0
+        if removed and row and row['username']:
+            try:
+                from services.grade_alert_service import handle_account_unbound
+                handle_account_unbound(row['username'], conn=connection)
+            except Exception:
+                pass
+        return removed
+
+    if conn is not None:
+        return _delete_and_sync(conn)
 
     with get_db() as owned_conn:
-        cursor = owned_conn.execute(
-            'DELETE FROM users WHERE device_id = ?',
-            (device_id,)
-        )
-        return cursor.rowcount > 0
+        return _delete_and_sync(owned_conn)

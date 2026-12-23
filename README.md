@@ -314,6 +314,60 @@ log_format urp '$remote_addr [$time_local] "$request_method $urp_log_uri $server
 
 当前支付接口地址和协议位于 `constants.py`、`services/member_service.py` 与 `routes/member_routes.py`。更换支付服务商需要同步适配下单、签名、通知和金额校验。设置正确的 `server_url`，确保公网可访问 `/api/member/pay_notify` 和 `/api/member/pay_return`。联调完成后按需在后台开启会员入口及成绩会员限制。
 
+### 会员出成绩邮件提醒
+
+面向有效会员的主动授权出成绩邮件提醒后台，默认关闭（未配置安全 SMTP 时 `/api/grade-alerts` 返回 `state: "unavailable"`）。
+
+1. **环境变量配置**（仅通过环境文件注入，禁止写入 `data/config.json` 或仓库）：
+
+| 变量名 | 默认值 | 说明 |
+| --- | --- | --- |
+| `GRADE_ALERT_ENABLED` | `0` | 设为 `1` 开启功能。 |
+| `GRADE_ALERT_SMTP_HOST` | 空 | SMTP 服务器主机名（开启后必填）。 |
+| `GRADE_ALERT_SMTP_PORT` | `465` (`ssl`) / `587` (`starttls`) | SMTP 端口。 |
+| `GRADE_ALERT_SMTP_SECURITY` | `ssl` | 传输加密模式，生产仅允许 `ssl` 或 `starttls`；明文 `none` 默认拒绝（仅本地测试配合 `GRADE_ALERT_SMTP_ALLOW_INSECURE=1`）。 |
+| `GRADE_ALERT_SMTP_USER` / `GRADE_ALERT_SMTP_PASSWORD` | 空 | SMTP 登录账号与授权码/密码。 |
+| `GRADE_ALERT_FROM_EMAIL` / `GRADE_ALERT_FROM_NAME` | 同 `SMTP_USER` / `URP 教务助手` | 发件人邮箱与显示名。 |
+| `GRADE_ALERT_SMTP_TIMEOUT` | `15` | 单次 SMTP 超时秒数（2–60）。 |
+| `GRADE_ALERT_UNSUBSCRIBE_SECRET` | 回退 `SECRET_KEY` | 退订链接与验证码哈希签名密钥。 |
+| `GRADE_ALERT_MIN_MEMBER_LEVEL` | `basic` | 最低会员等级（`basic` / `advanced`），独立于 `grades_require_member`。 |
+| `GRADE_ALERT_TICK_SECONDS` / `GRADE_ALERT_LEASE_SECONDS` | `300` / `240` | 后台轮询周期与数据库跨进程租约锁时长（秒）。 |
+| `GRADE_ALERT_MAX_CHECKS_PER_TICK` / `GRADE_ALERT_MIN_REQUEST_INTERVAL` | `12` / `1.5` | 单轮最大查分账号数与相邻查询最小间隔（秒）。 |
+| `GRADE_ALERT_SENTINEL_INTERVAL_SECONDS` / `GRADE_ALERT_PERSONAL_TTL_SECONDS` | `900` / `21600` | 教学班哨兵抽查间隔（15 分钟）与个人兜底间隔（6 小时）。 |
+| `GRADE_ALERT_NIGHT_START_HOUR` / `GRADE_ALERT_NIGHT_END_HOUR` / `GRADE_ALERT_NIGHT_MULTIPLIER` | `0` / `7` / `3` | 北京时间夜间降频窗口及间隔倍率。 |
+
+2. **独立低并发 Worker 部署**（不占用 Gunicorn 前台请求线程，也不触发前台线路隔离）：
+   - 单轮执行（适合 cron / systemd timer）：`/opt/urp-helper/.venv/bin/python -m services.grade_alert_worker --once`
+   - 常驻 systemd 服务示例（`/etc/systemd/system/urp-grade-alert-worker.service`）：
+
+```ini
+[Unit]
+Description=URP Grade Alert Worker
+Wants=network-online.target
+After=network-online.target urp-helper.service
+
+[Service]
+Type=simple
+User=urp-helper
+Group=urp-helper
+WorkingDirectory=/opt/urp-helper
+EnvironmentFile=/etc/urp-helper.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/urp-helper/.venv/bin/python -m services.grade_alert_worker
+Restart=on-failure
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+```
+
+3. **安全与运维策略**：
+   - 仅持久绑定且有效会员可显式授权开启，临时登录不支持；查分前与发信前均实时复核绑定、授权与会员有效性，解绑/退订/到期自动停查停发，密码错误或锁号单次立即熔断为 `relogin`。
+   - 默认脱敏（不展示分数、学分或学号），仅用户自选 `include_scores` 时展示分数；每封邮件带 `List-Unsubscribe` 与 `List-Unsubscribe-Post` 签名一键退订（`GET` 展示确认页防扫描器误触发，`POST` 执行退订）。
+   - 4xx/网络临时错最多指数退避重试 3 次（5m / 15m / 45m）；5xx 硬退信立即暂停订阅，连续 3 次软退信自动暂停；外部异步退信可调用 `services.grade_alert_service.record_external_bounce`。
+   - 离线验证（不连真实教务、不外发真实邮件）：`python -m unittest tests/test_grade_alerts.py`。
+
 ### MySQL / MariaDB
 
 可在管理员后台配置数据库并进行连接测试；从 SQLite 切换时，使用后台提供的迁移功能，并先备份原库。数据库切换不会自动迁移 `user_data/` 中的文件缓存，也不会将进程内会话转换为跨实例共享会话。

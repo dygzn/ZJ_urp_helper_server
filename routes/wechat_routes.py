@@ -256,6 +256,21 @@ def grades(account, kind):
     except Exception:
         current_app.logger.exception('微信成绩查询失败')
         return jsonify(success=False, message='教务查询失败，请稍后重试'), 502
+    try:
+        from services.grade_alert_service import record_active_grade_observation
+        if kind == 'current':
+            record_active_grade_observation(username, result.get('grades'), source='current')
+        elif kind == 'by_semester':
+            record_active_grade_observation(
+                username, result.get('grades'), semester=request.args.get('semester', '').strip(), source='passed',
+            )
+        elif kind == 'latest_summary':
+            combined = list(result.get('passed') or []) + list((result.get('failed') or {}).get('current') or [])
+            record_active_grade_observation(
+                username, combined, semester=result.get('semester') or '', source='overview',
+            )
+    except Exception:
+        pass
     return jsonify(success=True, **result)
 
 

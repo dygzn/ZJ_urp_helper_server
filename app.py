@@ -21,6 +21,7 @@ from routes.misc_routes import misc_bp
 from routes.wechat_routes import wechat_bp
 from routes.lab_routes import lab_bp
 from routes.chat_routes import chat_bp
+from routes.grade_alert_routes import grade_alert_bp
 from services.chat_service import is_enabled as is_chat_enabled
 from services.chat_access_log import install_werkzeug_access_log_filter
 
@@ -109,6 +110,7 @@ app.register_blueprint(misc_bp)
 app.register_blueprint(wechat_bp)
 app.register_blueprint(lab_bp)
 app.register_blueprint(chat_bp)
+app.register_blueprint(grade_alert_bp)
 
 @app.errorhandler(Exception)
 def handle_api_exception(error):
