@@ -5,7 +5,7 @@
 - POST /api/grade-alerts/send-code -> {email} -> {ok, message}
 - POST /api/grade-alerts/enable    -> {email, code, consent, include_scores} -> {ok, message}
 - POST /api/grade-alerts/disable   -> {} -> {ok, message}
-- GET/POST /api/grade-alerts/unsubscribe -> 签名退订确认与执行
+- GET/POST /api/grade-alerts/unsubscribe -> 随机令牌退订确认与执行
 """
 from html import escape
 from urllib.parse import urlparse
@@ -13,9 +13,9 @@ from urllib.parse import urlparse
 from flask import Blueprint, Response, current_app, jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from services.grade_alert_mail import verify_unsubscribe_token
 from services.grade_alert_service import (
     GradeAlertError,
+    lookup_unsubscribe_token,
     disable_grade_alert,
     enable_grade_alert,
     get_alert_status,
@@ -177,7 +177,7 @@ def _render_unsubscribe_html(title, body_html, status=200):
 def api_grade_alerts_unsubscribe_confirm():
     """GET 仅展示退订确认页，避免邮件客户端预抓取误触发退订。"""
     token = (request.args.get('token') or '').strip()
-    parsed = verify_unsubscribe_token(token)
+    parsed = lookup_unsubscribe_token(token)
     if not parsed:
         return _render_unsubscribe_html(
             '退订链接无效',

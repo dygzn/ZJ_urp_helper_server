@@ -392,6 +392,11 @@ class GradeAlertBackendTest(unittest.TestCase):
         self.assertEqual(status['state'], 'active')
         self.assertEqual(status['masked_email'], 'ol***@example.com')
 
+        with database.get_db() as conn:
+            sub = conn.execute('SELECT * FROM grade_alert_subscriptions').fetchone()
+            old_token = grade_alert_service.issue_unsubscribe_token(conn, sub['username'], sub['email_hash'], sub['version'])
+            conn.execute("UPDATE grade_alert_subscriptions SET bounce_count=2,last_bounce_at='before'")
+        self.assertIsNotNone(grade_alert_service.lookup_unsubscribe_token(old_token))
         # 正确新码完成换绑 -> 切到新邮箱且不重复发旧成绩
         grade_alert_service.enable_grade_alert(
             {'username': '2415108012'}, email='new@example.com', code=new_code, consent=True,
@@ -403,9 +408,8 @@ class GradeAlertBackendTest(unittest.TestCase):
         self.assertTrue(status['include_scores'])
 
         # 换绑后旧邮箱退订 token 不得退订新邮箱
-        old_token = grade_alert_mail.generate_unsubscribe_token(
-            '2415108012', grade_alert_mail.email_hash('old@example.com'),
-        )
+        self.assertEqual(self._row(name='2415108012')['bounce_count'], 0)
+        self.assertIsNone(self._row(name='2415108012')['last_bounce_at'])
         ok, _ = grade_alert_service.unsubscribe_by_token(old_token)
         self.assertFalse(ok)
         self.assertEqual(grade_alert_service.get_alert_status({'username': '2415108012'})['state'], 'active')
@@ -415,7 +419,7 @@ class GradeAlertBackendTest(unittest.TestCase):
     def test_merge_dedup_leading_zeros_privacy_retry_bounce_and_unsubscribe(self):
         self.assertEqual(canonical_course_key('00123', '01', '线性代数', '3.0'), 'cno:00123|01')
         self.assertEqual(canonical_course_key('00123', '', '线性代数', '3.0'), 'cno:00123|')
-        self.assertEqual(canonical_course_key('', '', '线性代数', '3.0'), 'name:线性代数|3.0')
+        self.assertEqual(canonical_course_key('', '', '线性代数', '3.0'), 'name:线性代数|3')
 
         # 拒绝未加密明文 SMTP
         with patch.dict(os.environ, {'GRADE_ALERT_SMTP_SECURITY': 'none', 'GRADE_ALERT_SMTP_ALLOW_INSECURE': '0'}):
@@ -465,7 +469,8 @@ class GradeAlertBackendTest(unittest.TestCase):
         self.assertEqual(r2['deliveries']['sent'], 1)
         self.assertEqual(len(self.mailbox.sent), 1)
         alert_mail = self.mailbox.sent[0]
-        body = alert_mail.get_content()
+        # 随机退订令牌可能碰巧包含两位数字，正文隐私断言只排除该令牌。
+        body = alert_mail.get_content().replace(_extract_unsub_token(alert_mail), '')
         self.assertIn('高等数学', body)
         self.assertIn('大学物理', body)
         self.assertNotIn('95', body)
@@ -497,11 +502,13 @@ class GradeAlertBackendTest(unittest.TestCase):
 
         # 测试 GET 退订不直接退订（防扫描器），POST 才执行退订
         token = _extract_unsub_token(self.mailbox.sent[-1])
-        get_res = self.client.get(f'/api/grade-alerts/unsubscribe?token={token}')
+        with patch('services.grade_alert_service.time.time', return_value=4001):
+            get_res = self.client.get(f'/api/grade-alerts/unsubscribe?token={token}')
         self.assertEqual(get_res.status_code, 200)
         self.assertEqual(grade_alert_service.get_alert_status({'username': '2415108020'})['state'], 'active')
 
-        post_res = self.client.post('/api/grade-alerts/unsubscribe', data={'token': token})
+        with patch('services.grade_alert_service.time.time', return_value=4002):
+            post_res = self.client.post('/api/grade-alerts/unsubscribe', data={'token': token})
         self.assertEqual(post_res.status_code, 200)
         self.assertEqual(grade_alert_service.get_alert_status({'username': '2415108020'})['state'], 'off')
 
@@ -763,15 +770,15 @@ class GradeAlertBackendTest(unittest.TestCase):
                 executed.append(sql)
                 return self
         database._create_grade_alert_schema(FakeMySQLConn(), 'mysql')
-        self.assertEqual(len(executed), 8)
+        self.assertEqual(len(executed), 10)
         for sql in executed:
             self.assertIn('ENGINE=InnoDB DEFAULT CHARSET=utf8mb4', sql)
             self.assertNotIn('AUTOINCREMENT', sql)
         for table in (
-            'grade_alert_subscriptions', 'grade_alert_verification_codes',
+            'grade_alert_subscriptions',
             'grade_alert_baselines', 'grade_alert_courses',
             'grade_alert_deliveries', 'grade_alert_notified_items',
-            'grade_alert_fanout_tasks', 'grade_alert_leases',
+            'grade_alert_fanout_tasks',
         ):
             self.assertIn(table, database.MIGRATION_TABLES)
 
@@ -884,6 +891,456 @@ class GradeAlertBackendTest(unittest.TestCase):
         with patch.dict(os.environ, {'GRADE_ALERT_ENABLED': '0'}):
             rc = grade_alert_worker.main(['--once'])
         self.assertEqual(rc, 0)
+
+
+    def _activate(self, name='alice', courses=(), scores=False):
+        self._bind_member(name, name)
+        if courses:
+            self._write_schedule(name, [{'course_no': no, 'course_seq': '01', '课程名': no} for no in courses])
+        user = {'username': name, 'device_id': name}
+        address = name + '@example.com'
+        grade_alert_service.send_verification_code(user, address, now_ts=1000)
+        grade_alert_service.enable_grade_alert(user, email=address, consent=True, include_scores=scores,
+            code=_extract_code(self.mailbox.sent[-1]), urp_fetcher=self._make_fetcher(), now_ts=1010)
+        self.mailbox.sent.clear()
+        self.urp_calls.clear()
+        return user
+
+    def _row(self, table='subscriptions', name='alice'):
+        with database.get_db() as conn:
+            return dict(conn.execute(f'SELECT * FROM grade_alert_{table} WHERE username=?', (name,)).fetchone())
+
+    def _queue(self, name='alice', course='X'):
+        self.mock_grades[name] = [{'course': course, 'course_no': course, 'course_seq': '01', 'score': '85'}]
+        with database.get_db() as conn:
+            return grade_alert_service.diff_snapshot_and_queue_delivery(
+                conn, name, self._make_fetcher()(name, ''), now_ts=1100)[1]
+
+    def _tick(self, now=2000, **opts):
+        cfg = grade_alert_scheduler.SchedulerConfig(min_request_interval=0, night_end_hour=0, **opts)
+        return grade_alert_scheduler.run_scheduler_tick(scheduler_config=cfg, now_ts=now,
+            urp_fetcher=self._make_fetcher(), mail_transport=self.mailbox)
+
+    def test_penalties_survive_errors_on_enable_and_rebind(self):
+        for name in ('alice', 'bob'):
+            if name == 'bob':
+                self._activate(name)
+            else:
+                self._bind_member(name, name)
+            user = {'username': name}
+            address = name + 'new@example.com'
+            grade_alert_service.send_verification_code(user, address, now_ts=1200)
+            code = _extract_code(self.mailbox.sent[-1])
+            for attempt in range(7):
+                with self.assertRaises(grade_alert_service.GradeAlertError):
+                    grade_alert_service.enable_grade_alert(user, email=address, consent=True,
+                        code=f'{(int(code)+1)%1000000:06}', urp_fetcher=self._make_fetcher(), now_ts=1210)
+            with database.get_db() as conn:
+                row = conn.execute('SELECT attempts, used_at FROM grade_alert_verification_codes ORDER BY id DESC').fetchone()
+                self.assertEqual(row['attempts'], 5)
+                self.assertIsNotNone(row['used_at'])
+            with self.assertRaises(grade_alert_service.GradeAlertError):
+                grade_alert_service.enable_grade_alert(user, email=address, consent=True,
+                    code=code, urp_fetcher=self._make_fetcher(), now_ts=1211)
+
+    def test_slow_activation_rechecks_original_device_clock_and_close(self):
+        for name in ('close', 'device', 'expiry', 'member'):
+            user = {'username': name, 'device_id': name}
+            self._bind_member(name, name)
+            self._bind_member(name+'2', name)
+            address = name + '@example.com'
+            grade_alert_service.send_verification_code(user, address, now_ts=1000)
+            clock = [1100]
+            def slow(*args):
+                if name == 'close':
+                    grade_alert_service.disable_grade_alert(user)
+                elif name == 'device':
+                    unbind_user(name)
+                elif name == 'expiry':
+                    clock[0] = 1601
+                else:
+                    with database.get_db() as conn:
+                        conn.execute('DELETE FROM memberships WHERE username=?', (name,))
+                return self._make_fetcher()(name, '')
+            with self.assertRaises(grade_alert_service.GradeAlertError):
+                grade_alert_service.enable_grade_alert(user, email=address, consent=True,
+                    code=_extract_code(self.mailbox.sent[-1]), urp_fetcher=slow, now_ts=lambda: clock[0])
+            self.assertNotEqual(self._row(name=name)['state'], 'active')
+
+    def test_scheduler_discards_changed_version_and_stale_failure(self):
+        user = self._activate()
+        def changed(*args):
+            grade_alert_service.enable_grade_alert(user, email='alice@example.com', consent=True, include_scores=True)
+            raise GradeAlertFetchError('credentials', 'obsolete')
+        self.mock_grades['alice'] = changed
+        self._tick(personal_ttl_seconds=10)
+        self.assertEqual(self._row()['state'], 'active')
+        def changed_again(*args):
+            grade_alert_service.enable_grade_alert(user, email='alice@example.com', consent=True)
+            return GradeSnapshot('2026-2027-1', '', normalize_grade_items(
+                [{'course':'X','score':85}], semester_key='2026-2027-1'), 'current')
+        self.mock_grades['alice'] = changed_again
+        self._tick(3000, personal_ttl_seconds=10)
+        self.assertEqual(len(self.mailbox.sent), 0)
+
+    def test_account_switch_temporary_concurrent_last_unbind_and_rollback(self):
+        for name in ('switch', 'temp', 'last', 'rollback'):
+            self._activate(name)
+            self._queue(name)
+            if name == 'switch':
+                bind_user(name, 'other', 'pw')
+            elif name == 'temp':
+                save_temporary_session(name, name, {'JSESSIONID':'abc'})
+            elif name == 'last':
+                bind_wechat_account('wx', name, 'pw')
+                with ThreadPoolExecutor(2) as pool:
+                    futures = [pool.submit(unbind_user, name), pool.submit(unbind_wechat_account, 'wx')]
+                    for future in futures:
+                        future.result()
+            else:
+                with patch.object(grade_alert_service, 'handle_account_unbound', side_effect=RuntimeError):
+                    with self.assertRaises(RuntimeError):
+                        unbind_user(name)
+                with database.get_db() as conn:
+                    self.assertIsNotNone(conn.execute('SELECT 1 FROM users WHERE device_id=?', (name,)).fetchone())
+                continue
+            self.assertEqual(self._row(name=name)['state'], 'unbound')
+            self.assertEqual(self._row('deliveries', name)['status'], 'cancelled')
+
+    def test_revocation_during_mail_build_prevents_handoff(self):
+        user = self._activate(scores=True)
+        self._queue()
+        build = grade_alert_service.build_grade_alert_email
+        def revoke(*args, **kwargs):
+            grade_alert_service.disable_grade_alert(user)
+            return build(*args, **kwargs)
+        with patch.object(grade_alert_service, 'build_grade_alert_email', side_effect=revoke):
+            grade_alert_service.deliver_pending_emails(now_ts=1200)
+        self.assertEqual(self.mailbox.sent, [])
+        self.assertEqual(self._row('deliveries')['status'], 'cancelled')
+        self.assertNotIn('"score"', self._row('deliveries')['payload_json'])
+
+    def test_handoff_serializes_with_concurrent_revoke(self):
+        user = self._activate()
+        self._queue()
+        entered, release, started = threading.Event(), threading.Event(), threading.Event()
+        def transport(*args):
+            entered.set()
+            release.wait(3)
+        def revoke():
+            started.set()
+            grade_alert_service.disable_grade_alert(user)
+        with ThreadPoolExecutor(2) as pool:
+            sending = pool.submit(grade_alert_service.deliver_pending_emails, mail_transport=transport)
+            self.assertTrue(entered.wait(2))
+            closing = pool.submit(revoke)
+            self.assertTrue(started.wait(1))
+            try:
+                with self.assertRaises(TimeoutError):
+                    closing.result(timeout=.1)
+            finally:
+                release.set()
+            sending.result()
+            closing.result()
+        self.assertEqual(self._row()['state'], 'off')
+
+    def test_switch_source_and_placeholder_normalization(self):
+        self.mock_grades['alice'] = [{'course':'Math','credit':'3.0','score':'85'}, {'course':'Blank','score':'--'}]
+        self._activate()
+        sem = '2026-2027-1'
+        with database.get_db() as conn:
+            items = normalize_grade_items([{'课程名':'Math','学分':3,'成绩':'85.0','course_no':'001'},
+                {'课程名':'Old','成绩':'76'}, {'课程名':'Blank','成绩':'待公布'}], semester_key=sem, source='passed')
+            result = grade_alert_service.diff_snapshot_and_queue_delivery(conn,'alice', GradeSnapshot(sem,sem,items,'overview'))
+            self.assertEqual(result, ([],None))
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM grade_alert_baselines').fetchone()[0], 2)
+        self.assertFalse(grade_alert_service.record_active_grade_observation('alice', [{'课程名':'Old','成绩':'76'}],
+            semester='2025-2026-2', source='passed')['observed'])
+        self.assertFalse(grade_alert_service.record_active_grade_observation('alice', [], source='overview')['observed'])
+
+    def test_overlap_rotation_and_schedule_refresh(self):
+        self._activate('alice','XY')
+        self._activate('bob','X')
+        self._activate('carol','Y')
+        rounds = []
+        for now in (2000,3000,4000,5000):
+            self.urp_calls.clear()
+            self._tick(now)
+            rounds.append(set(self.urp_calls))
+        self.assertEqual(rounds, [{'alice'}, {'bob','carol'}]*2)
+        self._write_schedule('bob', [{'course_no':'Z','course_seq':'01','课程名':'Z'}])
+        self._tick(6000)
+        self.assertEqual(self._row('courses','bob')['course_no'],'Z')
+        self._write_schedule('bob', [])
+        self._tick(7000)
+        with database.get_db() as conn:
+            self.assertFalse(conn.execute("SELECT 1 FROM grade_alert_courses WHERE username='bob'").fetchone())
+
+    def test_fanout_can_detect_other_course_and_personal_has_budget(self):
+        self._activate('alice','X')
+        self._activate('bob','XY')
+        self._activate('carol','Y')
+        self._activate('solo')
+        with database.get_db() as conn:
+            conn.execute("UPDATE grade_alert_subscriptions SET last_checked_at=NULL WHERE username='solo'")
+        grade_alert_service.record_active_grade_observation('alice',
+            [{'course':'X','course_no':'X','course_seq':'01','score':'80'}], now_ts=1120)
+        self.mock_grades['bob'] = [{'course':'Y','course_no':'Y','course_seq':'01','score':'83'}]
+        self._tick(1200, max_checks_per_tick=1)
+        self.assertEqual(self.urp_calls,['solo'])
+        self._tick(1300)
+        self.assertEqual(self.urp_calls,['solo','bob','carol'])
+        self.assertEqual(self._row('fanout_tasks','carol')['attempt'],1)
+
+    def test_lost_lease_stops_writes_next_fetch_and_delivery(self):
+        self._activate()
+        self._activate('bob')
+        self._queue('bob')
+        self.urp_calls.clear()
+        def stolen(*args):
+            with database.get_db() as conn:
+                conn.execute("UPDATE grade_alert_leases SET owner_id='other'")
+            return GradeSnapshot('2026-2027-1','',normalize_grade_items(
+                [{'course':'X','score':'90'}],semester_key='2026-2027-1'),'current')
+        self.mock_grades['alice'] = stolen
+        self._tick(2000, personal_ttl_seconds=10)
+        self.assertEqual(self.urp_calls,['alice'])
+        self.assertEqual(self.mailbox.sent,[])
+        self.assertEqual(self._row('deliveries','bob')['status'],'pending')
+        self.assertEqual(self._row()['last_checked_at'],grade_alert_service._now_iso(1010))
+        self.assertFalse(grade_alert_scheduler.renew_lease('grade_alert_scheduler','other',now_ts=3000))
+
+    def test_recover_sending_and_reconcile(self):
+        self._activate()
+        did = self._queue()
+        with database.get_db() as conn:
+            conn.execute("UPDATE grade_alert_deliveries SET status='sending',handoff_stage='claimed',sending_lease_until=1200")
+        self.assertEqual(grade_alert_service.recover_stale_sending_deliveries(now_ts=1201)['reclaimed'],1)
+        with database.get_db() as conn:
+            conn.execute("UPDATE grade_alert_deliveries SET status='sending',handoff_stage='smtp_dispatched',sending_lease_until=1300")
+        grade_alert_service.deliver_pending_emails(now_ts=1400)
+        self.assertEqual(self.mailbox.sent,[])
+        self.assertEqual(self._row('deliveries')['status'],'unknown_outcome')
+        self.assertTrue(grade_alert_service.reconcile_unknown_delivery(did,outcome='confirmed_unsent',now_ts=1500))
+        grade_alert_service.deliver_pending_emails(now_ts=1600)
+        self.assertEqual(self.mailbox.sent[-1]['X-Grade-Alert-Delivery-ID'],self._row('deliveries')['delivery_uid'])
+
+    def test_login_uncertain_and_no_route_replay(self):
+        s = grade_alert_service
+        self._bind_member('alice','alice')
+        with database.get_db() as conn:
+            password = s.has_persistent_binding(conn,'alice')[1]
+        with patch.object(s,'urp_login_candidates',return_value=(['https://a.test/','https://b.test/'],None)), \
+             patch.object(s,'URP_login') as login, patch.object(s,'delete_user_cookies') as delete, \
+             patch.object(s,'user_cookie_exists',return_value=True) as cookie:
+            helper = login.return_value
+            helper.is_logined.return_value = False
+            helper.login_check_uncertain = True
+            helper.login.return_value = False,s.UpstreamUnavailableMessage('busy',retry_other_route=False),None
+            with self.assertRaises(GradeAlertFetchError):
+                s._ensure_background_urp_login('alice', password)
+            delete.assert_not_called()
+            helper.login.assert_not_called()
+            cookie.return_value = False
+            with self.assertRaises(GradeAlertFetchError):
+                s._ensure_background_urp_login('alice', password)
+            self.assertEqual(helper.login.call_count,1)
+            helper.login.return_value = False,s._LOGIN_FAILURE_MESSAGES['locked'],None
+            for _ in range(3):
+                with self.assertRaises(GradeAlertFetchError):
+                    s._ensure_background_urp_login('alice', password)
+            self.assertEqual(helper.login.call_count,2)
+
+    def test_opaque_token_expiry_and_hidden_payload(self):
+        user = self._activate()
+        self._queue()
+        self.assertEqual(self._row('baselines')['score'],'')
+        self.assertNotIn('"score"',self._row('deliveries')['payload_json'])
+        grade_alert_service.deliver_pending_emails(now_ts=1200)
+        token = _extract_unsub_token(self.mailbox.sent[-1])
+        self.assertRegex(token,r'^[A-Za-z0-9_-]{43}$')
+        self.assertIsNone(grade_alert_service.lookup_unsubscribe_token(token,now_ts=1200+91*86400))
+        grade_alert_service.enable_grade_alert(user,email='alice@example.com',consent=True,include_scores=True)
+        self.assertFalse(grade_alert_service.unsubscribe_by_token(token,now_ts=1300)[0])
+        for url in ('http://example.com','https://localhost','https://127.0.0.1','https://-bad.test','https://a.test:0'):
+            with self.assertRaises(grade_alert_mail.MailConfigError):
+                grade_alert_mail.validate_public_https_url(url)
+
+    def test_migration_preserves_target_and_omits_sensitive_transients(self):
+        for table in ('grade_alert_subscriptions','grade_alert_deliveries','grade_alert_notified_items'):
+            self.assertEqual(database._migration_operation(table),'INSERT OR IGNORE')
+        for table in ('grade_alert_verification_codes','grade_alert_leases'):
+            self.assertNotIn(table,database.MIGRATION_TABLES)
+
+    def test_smtp_system_failure_exact_backoffs_and_no_bounce(self):
+        self._activate()
+        self._queue()
+        ids = []
+        def fail(msg,cfg):
+            ids.append(msg['Message-ID'])
+            raise smtplib.SMTPDataError(554,b'policy')
+        for ts in (1200,1500,2400,5100):
+            grade_alert_service.deliver_pending_emails(now_ts=ts,mail_transport=fail)
+        self.assertEqual(len(ids),4)
+        self.assertEqual(len(set(ids)),1)
+        self.assertEqual(self._row()['bounce_count'],0)
+        self.assertEqual(self._row()['state'],'active')
+        self.assertEqual(self._row('deliveries')['status'],'failed')
+
+
+    def test_background_login_breaker_stops_first_rejected_password(self):
+        s = grade_alert_service
+        self._bind_member('baduser','baduser')
+        with database.get_db() as conn:
+            password = s.has_persistent_binding(conn,'baduser')[1]
+        with patch.object(s,'URP_login') as login, patch.object(s,'user_cookie_exists',return_value=False):
+            login.return_value.login.return_value = False,s._LOGIN_FAILURE_MESSAGES['credentials'],None
+            for _ in range(3):
+                with self.assertRaises(GradeAlertFetchError) as failure:
+                    s._ensure_background_urp_login('baduser',password)
+                self.assertEqual(failure.exception.kind,'credentials')
+            self.assertEqual(login.return_value.login.call_count,1)
+
+    def test_overview_real_call_counts_and_date_filter(self):
+        s = grade_alert_service
+        with patch.object(s,'_ensure_background_urp_login',return_value='https://a.test/'), patch.object(s,'URP_query') as factory:
+            query = factory.return_value
+            query.score_current_semester.side_effect = RuntimeError('本学期成绩查询未打开')
+            query.get_semesters.return_value = ['2025-2026学年第二学期','未知']
+            snap = s.fetch_trusted_grade_snapshot('alice','secret')
+            self.assertEqual((snap.source, snap.items), ('unconfirmed', ()))
+            query.score_by_semester.assert_not_called()
+            query.score_failed.assert_not_called()
+            query.get_semesters.return_value.append('2026-2027学年第一学期')
+            query.score_by_semester.return_value = [{'课程名':'X','成绩':'85.0','course_no':'001'}]
+            query.score_failed.return_value = {'current':[
+                {'课程名':'Y','成绩':'45','考试时间':'2026-11-10'},
+                {'课程名':'Z','成绩':'45','考试时间':'2024-11-10'},
+                {'课程名':'unknown','成绩':'45'}]}
+            snap = s.fetch_trusted_grade_snapshot('alice','secret')
+            self.assertEqual([item.course_name for item in snap.items],['X','Y'])
+            query.score_by_semester.assert_called_once_with('2026-2027学年第一学期')
+            query.score_failed.assert_called_once()
+            self.assertEqual(query.score_current_semester.call_count,2)
+
+    def test_heartbeat_renews_slow_query_and_expired_owner_fails_closed(self):
+        self._activate()
+        clock = [2000]
+        renewed = threading.Event()
+        renew = grade_alert_scheduler.renew_lease
+        def observe(*args, **kwargs):
+            ok = renew(*args, **kwargs)
+            if ok and clock[0] == 2002:
+                renewed.set()
+            return ok
+        def slow(*args):
+            clock[0] = 2002
+            self.assertTrue(renewed.wait(2))
+            clock[0] = 2004
+            return GradeSnapshot('2026-2027-1','',(), 'current')
+        self.mock_grades['alice'] = slow
+        with patch.object(grade_alert_scheduler,'renew_lease',side_effect=observe):
+            self._tick(lambda:clock[0],lease_seconds=3, personal_ttl_seconds=5)
+        self.assertEqual(self._row()['last_checked_at'], grade_alert_service._now_iso(2004))
+        def expired(*args):
+            clock[0] += 241
+            return GradeSnapshot('2026-2027-1','',(), 'current')
+        self.mock_grades['alice'] = expired
+        clock[0] = 3000
+        self.assertTrue(self._tick(lambda:clock[0],personal_ttl_seconds=5)['lease_lost'])
+        self.assertEqual(self._row()['last_checked_at'], grade_alert_service._now_iso(2004))
+
+    def test_revocation_and_stale_external_receipt_after_rebind(self):
+        user = self._activate(scores=True)
+        self._queue()
+        grade_alert_service.deliver_pending_emails(now_ts=1200)
+        uid = self._row('deliveries')['delivery_uid']
+        grade_alert_service.disable_grade_alert(user)
+        grade_alert_service.send_verification_code(user,'alice@example.com',now_ts=1400)
+        grade_alert_service.enable_grade_alert(user,email='alice@example.com',consent=True,now_ts=1410,
+            code=_extract_code(self.mailbox.sent[-1]),urp_fetcher=self._make_fetcher())
+        affected = grade_alert_service.record_external_bounce('alice@example.com',delivery_uid=uid)
+        self.assertEqual(affected,0)
+        self.assertEqual(self._row()['state'],'active')
+
+    def test_fanout_aliases_and_empty_placeholders(self):
+        self._activate('alice','X')
+        self._activate('bob','X')
+        grade_alert_service.record_active_grade_observation('alice',
+            [{'course':'X','course_no':'X','course_seq':'01','score':'80'}],now_ts=1120)
+        self.mock_grades['bob'] = [{'course':'X','course_no':'X','score':'--'}]
+        self._tick(1200)
+        self.assertEqual(self._row('fanout_tasks','bob')['status'],'pending')
+        self.mock_grades['bob'][0]['score'] = '85.00'
+        self._tick(2100)
+        self.assertEqual(self._row('fanout_tasks','bob')['status'],'done')
+        self.assertEqual(self._row('baselines','bob')['score'],'')
+        self.assertEqual(len(self.mailbox.sent),1)
+
+    def test_expired_subscription_before_smtp_stops_all_pending(self):
+        self._activate()
+        self._queue()
+        self._queue(course='Y')
+        build = grade_alert_service.build_grade_alert_email
+        def expire(*args, **kwargs):
+            with database.get_db() as conn:
+                conn.execute("DELETE FROM memberships WHERE username='alice'")
+            return build(*args, **kwargs)
+        with patch.object(grade_alert_service,'build_grade_alert_email',side_effect=expire):
+            grade_alert_service.deliver_pending_emails(now_ts=1200)
+        self.assertEqual(self._row()['state'],'expired')
+        self.assertFalse(self.mailbox.sent)
+        with database.get_db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM grade_alert_deliveries WHERE status='cancelled'").fetchone()[0],2)
+
+
+    def test_schedule_rollover_never_relabels_unchanged_old_cache(self):
+        self._activate('alice','X')
+        cfg = config_service.get_config()
+        cfg['semester_start'] = '2027-03-01'
+        config_service.save_config(cfg)
+        self._tick(1100)
+        self._tick(1200)
+        with database.get_db() as conn:
+            self.assertFalse(conn.execute('SELECT 1 FROM grade_alert_courses').fetchone())
+        self._write_schedule('alice',[{'课程名':'Y','course_no':'Y','course_seq':'02'}])
+        self._tick(1300)
+        self.assertEqual(self._row('courses')['semester_key'],'2026-2027-2')
+        self.assertEqual(self._row('courses')['course_no'],'Y')
+
+    def test_legacy_private_scores_removed_and_retention_runs(self):
+        self._activate()
+        self._queue()
+        with database.get_db() as conn:
+            conn.execute("UPDATE grade_alert_baselines SET score='85'")
+            conn.execute('UPDATE grade_alert_deliveries SET payload_json=?',
+                         (json.dumps({'items':[{'course_name':'X','score':'85'}]}),))
+        database.init_db()
+        self.assertEqual(self._row('baselines')['score'],'')
+        self.assertNotIn('"score"', self._row('deliveries')['payload_json'])
+        grade_alert_service.deliver_pending_emails(now_ts=1300)
+        self.assertEqual(grade_alert_service.cleanup_grade_alert_records(now_ts=1300+31*86400)['deliveries'],1)
+
+    def test_unconfirmed_first_open_cannot_become_an_empty_baseline(self):
+        self._bind_member('device','alice')
+        user = {'username':'alice'}
+        grade_alert_service.send_verification_code(user,'alice@example.com',now_ts=1000)
+        with self.assertRaises(grade_alert_service.GradeAlertError):
+            grade_alert_service.enable_grade_alert(user,email='alice@example.com',consent=True,now_ts=1010,
+                code=_extract_code(self.mailbox.sent[-1]),urp_fetcher=lambda *args:GradeSnapshot('2026-2027-1','',(),'unconfirmed'))
+        self.assertEqual(self._row()['baseline_ready'],0)
+
+    def test_ambiguous_transport_disconnect_requires_reconciliation(self):
+        self._activate()
+        self._queue()
+        calls = []
+        def disconnect(msg, cfg):
+            calls.append(msg['Message-ID'])
+            raise smtplib.SMTPServerDisconnected('DATA response lost')
+        for ts in (1200,2000):
+            grade_alert_service.deliver_pending_emails(now_ts=ts,mail_transport=disconnect)
+        self.assertEqual(self._row('deliveries')['status'],'unknown_outcome')
+        self.assertEqual(len(calls),1)
 
 
 if __name__ == '__main__':

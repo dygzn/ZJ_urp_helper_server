@@ -157,10 +157,9 @@ def api_grades_latest_summary(user):
         result = get_latest_semester_grade_summary(user['username'])
         try:
             from services.grade_alert_service import record_active_grade_observation
-            combined = list(result.get('passed') or []) + list((result.get('failed') or {}).get('current') or [])
             record_active_grade_observation(
                 user['username'],
-                combined,
+                result.get('passed') or [], failed_items=(result.get('failed') or {}).get('current') or [],
                 semester=result.get('semester') or '',
                 source='overview',
             )

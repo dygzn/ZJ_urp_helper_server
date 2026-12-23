@@ -329,7 +329,9 @@ log_format urp '$remote_addr [$time_local] "$request_method $urp_log_uri $server
 | `GRADE_ALERT_SMTP_USER` / `GRADE_ALERT_SMTP_PASSWORD` | 空 | SMTP 登录账号与授权码/密码。 |
 | `GRADE_ALERT_FROM_EMAIL` / `GRADE_ALERT_FROM_NAME` | 同 `SMTP_USER` / `URP 教务助手` | 发件人邮箱与显示名。 |
 | `GRADE_ALERT_SMTP_TIMEOUT` | `15` | 单次 SMTP 超时秒数（2–60）。 |
-| `GRADE_ALERT_UNSUBSCRIBE_SECRET` | 回退 `SECRET_KEY` | 退订链接与验证码哈希签名密钥。 |
+| `GRADE_ALERT_CODE_SECRET` | 兼容 `GRADE_ALERT_UNSUBSCRIBE_SECRET`，再回退 `SECRET_KEY` | 验证码 HMAC 密钥。 |
+| `GRADE_ALERT_PUBLIC_URL` | 回退 `server_url` | 必须为 HTTPS 多级域名根地址，不能含凭据、IP、路径或查询参数。 |
+| `GRADE_ALERT_RETENTION_DAYS` | `30` | 终态投递和复查任务保留天数，超期清除待对账内容及基线明文成绩。 |
 | `GRADE_ALERT_MIN_MEMBER_LEVEL` | `basic` | 最低会员等级（`basic` / `advanced`），独立于 `grades_require_member`。 |
 | `GRADE_ALERT_TICK_SECONDS` / `GRADE_ALERT_LEASE_SECONDS` | `300` / `240` | 后台轮询周期与数据库跨进程租约锁时长（秒）。 |
 | `GRADE_ALERT_MAX_CHECKS_PER_TICK` / `GRADE_ALERT_MIN_REQUEST_INTERVAL` | `12` / `1.5` | 单轮最大查分账号数与相邻查询最小间隔（秒）。 |
@@ -364,8 +366,11 @@ WantedBy=multi-user.target
 
 3. **安全与运维策略**：
    - 仅持久绑定且有效会员可显式授权开启，临时登录不支持；查分前与发信前均实时复核绑定、授权与会员有效性，解绑/退订/到期自动停查停发，密码错误或锁号单次立即熔断为 `relogin`。
-   - 默认脱敏（不展示分数、学分或学号），仅用户自选 `include_scores` 时展示分数；每封邮件带 `List-Unsubscribe` 与 `List-Unsubscribe-Post` 签名一键退订（`GET` 展示确认页防扫描器误触发，`POST` 执行退订）。
-   - 4xx/网络临时错最多指数退避重试 3 次（5m / 15m / 45m）；5xx 硬退信立即暂停订阅，连续 3 次软退信自动暂停；外部异步退信可调用 `services.grade_alert_service.record_external_bounce`。
+   - 默认脱敏（不展示分数、学分或学号），仅用户自选 `include_scores` 时展示分数；每封邮件带 `List-Unsubscribe` 与 `List-Unsubscribe-Post` 不透明随机令牌一键退订，令牌有效期 90 天，数据库仅保存摘要，换绑或授权版本变化后失效（`GET` 展示确认页防扫描器误触发，`POST` 执行退订）。
+   - 首次投递失败后最多再重试 3 次，依次等待 5、15、45 分钟。发信端认证、连接与系统策略错误不计入用户退信。明确的收件人硬退信立即暂停，连续 3 封软退信耗尽重试后暂停。处理外部回执时调用 `record_external_bounce(email, delivery_uid=...)`，使用原邮件的 `X-Grade-Alert-Delivery-ID` 核对授权版本。
+   - 投递使用稳定的 Message-ID 与 120 秒租期。任务进程重启时可安全重试仅已认领的记录。SMTP 交接中宕机、响应丢失或旧记录阶段不明时转入 `unknown_outcome`，绝不自动重发。根据邮件服务器日志核对 Message-ID 后调用 `services.grade_alert_service.reconcile_unknown_delivery(id, outcome=..., note=...)`。确认送达用 `confirmed_sent`，确认未发送且仍保留内容用 `confirmed_unsent`，无法确认或放弃用 `abandoned`。重发仍须通过当前授权检查。
+   - 交接时持有数据库事务锁，SQLite 会阻塞其他写入，需按 SMTP 时延配置超时。调度器独立续租，丢租停止查询和发信。数据库迁移跳过验证码、登录限流、退订令牌与租约，保留目标库已有订阅与已发记录。迁移前备份并停止旧 worker，迁移后旧邮件链接需改用成绩页退订。
+   - 按配置的开学日期确定学期。无法确认学期时不建基线也不发送，切换成绩来源时先静默校准。个人保底、定向复查和轮换哨兵共用低并发预算。
    - 离线验证（不连真实教务、不外发真实邮件）：`python -m unittest tests/test_grade_alerts.py`。
 
 ### MySQL / MariaDB

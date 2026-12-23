@@ -137,10 +137,29 @@ def require_saved_account_password(conn, username, password):
         raise SavedCredentialMismatch
 
 
+def lock_previous_binding(conn, identifier, *, wechat=False, new_username=None):
+    """锁顺序统一为账号、绑定。等锁期间设备如已换号则回滚，避免误删或漏撤权。"""
+    sqlite = isinstance(conn, sqlite3.Connection)
+    if sqlite and not conn.in_transaction:
+        conn.execute('BEGIN IMMEDIATE')
+    query = ('SELECT username FROM wechat_account_bindings WHERE openid = ?' if wechat
+             else 'SELECT username FROM users WHERE device_id = ?')
+    row = conn.execute(query, (identifier,)).fetchone()
+    previous = row['username'] if row else None
+    if not sqlite:
+        for name in sorted({previous, new_username} - {None, ''}):
+            conn.execute('SELECT username FROM user_account WHERE username = ? FOR UPDATE', (name,)).fetchone()
+        current = conn.execute(query + ' FOR UPDATE', (identifier,)).fetchone()
+        if (current['username'] if current else None) != previous:
+            raise RuntimeError('设备绑定已变化，请重试')
+    return previous
+
+
 def bind_user(device_id, username, password, invitation_token=None, *, verify_saved=False):
     """更新账号主表并绑定设备；账号主表是唯一凭据来源。"""
     with get_db() as conn:
         now = datetime.now().isoformat()
+        previous_username = lock_previous_binding(conn, device_id, new_username=username)
         if verify_saved:
             require_saved_account_password(conn, username, password)
         else:
@@ -163,6 +182,9 @@ def bind_user(device_id, username, password, invitation_token=None, *, verify_sa
             INSERT OR REPLACE INTO users (device_id, username, password, bind_time)
             VALUES (?, ?, ?, ?)
         ''', (device_id, username, '', now))
+        if previous_username and previous_username != username:
+            from services.grade_alert_service import handle_account_unbound
+            handle_account_unbound(previous_username, conn=conn)
         invitation_bound = False
         if invitation_token:
             from services.invitation_service import bind_invitation_by_token
@@ -188,21 +210,15 @@ def unbind_user(device_id, conn=None):
     invalidate_request_identity()
 
     def _delete_and_sync(connection):
-        row = connection.execute(
-            'SELECT username FROM users WHERE device_id = ?',
-            (device_id,)
-        ).fetchone()
+        target_username = lock_previous_binding(connection, device_id)
         cursor = connection.execute(
             'DELETE FROM users WHERE device_id = ?',
             (device_id,)
         )
         removed = cursor.rowcount > 0
-        if removed and row and row['username']:
-            try:
-                from services.grade_alert_service import handle_account_unbound
-                handle_account_unbound(row['username'], conn=connection)
-            except Exception:
-                pass
+        if removed and target_username:
+            from services.grade_alert_service import handle_account_unbound
+            handle_account_unbound(target_username, conn=connection)
         return removed
 
     if conn is not None:

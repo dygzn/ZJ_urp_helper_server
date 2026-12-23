@@ -237,7 +237,10 @@ def _create_grade_alert_schema(conn, db_type):
         consent_at VARCHAR(32),
         baseline_ready {flag} NOT NULL DEFAULT 0,
         baseline_semester VARCHAR(64) NOT NULL DEFAULT '',
+        baseline_source VARCHAR(24) NOT NULL DEFAULT '',
         baseline_updated_at VARCHAR(32),
+        schedule_mtime_ns BIGINT NOT NULL DEFAULT 0,
+        schedule_semester VARCHAR(64) NOT NULL DEFAULT '',
         last_checked_at VARCHAR(32),
         last_notified_at VARCHAR(32),
         last_sentinel_at VARCHAR(32),
@@ -246,6 +249,7 @@ def _create_grade_alert_schema(conn, db_type):
         status_message VARCHAR(255) NOT NULL DEFAULT '',
         bounce_count INTEGER NOT NULL DEFAULT 0,
         last_bounce_at VARCHAR(32),
+        version BIGINT NOT NULL DEFAULT 1,
         created_at VARCHAR(32) NOT NULL,
         updated_at VARCHAR(32) NOT NULL
     ){suffix}''')
@@ -288,19 +292,34 @@ def _create_grade_alert_schema(conn, db_type):
     ){suffix}''')
     conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_deliveries (
         id {primary_id},
+        delivery_uid VARCHAR(64) NOT NULL DEFAULT '',
         username VARCHAR(64) NOT NULL,
+        subscription_version BIGINT NOT NULL DEFAULT 0,
         email VARCHAR(255) NOT NULL,
         include_scores {flag} NOT NULL DEFAULT 0,
         payload_json {text_type} NOT NULL,
         status VARCHAR(24) NOT NULL DEFAULT 'pending',
+        handoff_stage VARCHAR(24) NOT NULL DEFAULT '',
+        sending_owner VARCHAR(128) NOT NULL DEFAULT '',
+        sending_lease_until BIGINT,
         attempts INTEGER NOT NULL DEFAULT 0,
-        max_attempts INTEGER NOT NULL DEFAULT 3,
+        max_attempts INTEGER NOT NULL DEFAULT 4,
         next_retry_at BIGINT,
         last_error VARCHAR(255) NOT NULL DEFAULT '',
         bounce_type VARCHAR(24) NOT NULL DEFAULT '',
+        reconciliation_note VARCHAR(255) NOT NULL DEFAULT '',
         created_at VARCHAR(32) NOT NULL,
         sent_at VARCHAR(32),
         updated_at VARCHAR(32) NOT NULL
+    ){suffix}''')
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_unsubscribe_tokens (
+        token_hash VARCHAR(64) PRIMARY KEY,
+        username VARCHAR(64) NOT NULL,
+        email_hash VARCHAR(64) NOT NULL,
+        subscription_version BIGINT NOT NULL DEFAULT 0,
+        expires_at BIGINT NOT NULL,
+        used_at BIGINT,
+        created_at BIGINT NOT NULL
     ){suffix}''')
     conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_notified_items (
         username VARCHAR(64) NOT NULL,
@@ -324,6 +343,15 @@ def _create_grade_alert_schema(conn, db_type):
         created_at BIGINT NOT NULL,
         updated_at BIGINT NOT NULL,
         UNIQUE (username, semester_key, trigger_group_key, trigger_course_key)
+    ){suffix}''')
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_login_limits (
+        username VARCHAR(64) PRIMARY KEY,
+        credential_id VARCHAR(64) NOT NULL,
+        window_start BIGINT NOT NULL,
+        attempts INTEGER NOT NULL,
+        owner_id VARCHAR(64) NOT NULL,
+        lease_until BIGINT NOT NULL,
+        blocked VARCHAR(24) NOT NULL
     ){suffix}''')
     conn.execute(f'''CREATE TABLE IF NOT EXISTS grade_alert_leases (
         lease_key VARCHAR(64) PRIMARY KEY,
@@ -835,6 +863,9 @@ def _create_indexes(conn):
         'CREATE INDEX idx_grade_alert_courses_group ON grade_alert_courses(semester_key, course_no, course_seq)',
         'CREATE INDEX idx_grade_alert_deliveries_status ON grade_alert_deliveries(status, next_retry_at)',
         'CREATE INDEX idx_grade_alert_deliveries_user ON grade_alert_deliveries(username, created_at)',
+        'CREATE INDEX idx_grade_alert_deliveries_sending ON grade_alert_deliveries(status, sending_lease_until)',
+        'CREATE INDEX idx_grade_alert_unsub_user ON grade_alert_unsubscribe_tokens(username)',
+        'CREATE INDEX idx_grade_alert_unsub_expires ON grade_alert_unsubscribe_tokens(expires_at)',
         'CREATE INDEX idx_grade_alert_fanout_due ON grade_alert_fanout_tasks(status, due_at)',
     ]
     for sql in indexes:
@@ -969,6 +1000,7 @@ def init_db(config_override=None, *, admin_username=None):
         _run_migrations(conn, db_config['type'])
         _drop_removed_tables(conn)
         _create_grade_alert_schema(conn, db_config['type'])
+        _migrate_grade_alert_columns(conn, db_config['type'])
         _create_indexes(conn)
         _create_wechat_account_bindings(conn, db_config['type'])
         _create_lab_credentials(conn, db_config['type'])
@@ -1149,13 +1181,9 @@ MIGRATION_TABLES = {
     'admin_service_status': ['id', 'status_text', 'accepting_orders', 'updated_at'],
     'grade_alert_subscriptions': [
         'username', 'state', 'email', 'email_hash', 'include_scores', 'consent_version', 'consent_at',
-        'baseline_ready', 'baseline_semester', 'baseline_updated_at', 'last_checked_at',
-        'last_notified_at', 'last_sentinel_at', 'next_check_after', 'pause_reason',
-        'status_message', 'bounce_count', 'last_bounce_at', 'created_at', 'updated_at',
-    ],
-    'grade_alert_verification_codes': [
-        'id', 'username', 'email', 'email_hash', 'code_hash', 'attempts', 'max_attempts',
-        'expires_at', 'used_at', 'created_at',
+        'baseline_ready', 'baseline_semester', 'baseline_source', 'baseline_updated_at', 'schedule_mtime_ns', 'schedule_semester',
+        'last_checked_at', 'last_notified_at', 'last_sentinel_at', 'next_check_after', 'pause_reason',
+        'status_message', 'bounce_count', 'last_bounce_at', 'version', 'created_at', 'updated_at',
     ],
     'grade_alert_baselines': [
         'username', 'semester', 'course_key', 'course_no', 'course_seq', 'course_name',
@@ -1165,8 +1193,9 @@ MIGRATION_TABLES = {
         'username', 'semester_key', 'course_key', 'course_no', 'course_seq', 'course_name', 'updated_at',
     ],
     'grade_alert_deliveries': [
-        'id', 'username', 'email', 'include_scores', 'payload_json', 'status', 'attempts',
-        'max_attempts', 'next_retry_at', 'last_error', 'bounce_type', 'created_at', 'sent_at', 'updated_at',
+        'id', 'delivery_uid', 'username', 'subscription_version', 'email', 'include_scores', 'payload_json',
+        'status', 'handoff_stage', 'sending_owner', 'sending_lease_until', 'attempts', 'max_attempts',
+        'next_retry_at', 'last_error', 'bounce_type', 'reconciliation_note', 'created_at', 'sent_at', 'updated_at',
     ],
     'grade_alert_notified_items': [
         'username', 'semester', 'course_key', 'score_hash', 'delivery_id', 'created_at',
@@ -1175,9 +1204,49 @@ MIGRATION_TABLES = {
         'id', 'username', 'semester_key', 'trigger_group_key', 'trigger_course_key',
         'status', 'attempt', 'max_attempts', 'due_at', 'created_at', 'updated_at',
     ],
-    'grade_alert_leases': ['lease_key', 'owner_id', 'lease_until', 'heartbeat_at'],
 }
 ACCOUNT_FIELDS = ('username', 'password', 'registered_at', 'last_bind_time', 'archived_at')
+
+
+def _migration_operation(table):
+    """迁移写入策略：旧账户副本与出成绩提醒表使用 INSERT OR IGNORE，严禁 REPLACE 覆盖目标库退订或已发记录。"""
+    if table == 'user_accounts' or table.startswith('grade_alert_'):
+        return 'INSERT OR IGNORE'
+    return 'REPLACE'
+
+
+def _migrate_grade_alert_columns(conn, db_type):
+    """幂等补齐已有出成绩提醒表新增的版本、投递租期与对账列。"""
+    migrations = [
+        "ALTER TABLE grade_alert_subscriptions ADD COLUMN baseline_source VARCHAR(24) NOT NULL DEFAULT ''",
+        "ALTER TABLE grade_alert_subscriptions ADD COLUMN schedule_semester VARCHAR(64) NOT NULL DEFAULT ''",
+        'ALTER TABLE grade_alert_subscriptions ADD COLUMN schedule_mtime_ns BIGINT NOT NULL DEFAULT 0',
+        'ALTER TABLE grade_alert_subscriptions ADD COLUMN version BIGINT NOT NULL DEFAULT 1',
+        "ALTER TABLE grade_alert_deliveries ADD COLUMN delivery_uid VARCHAR(64) NOT NULL DEFAULT ''",
+        'ALTER TABLE grade_alert_deliveries ADD COLUMN subscription_version BIGINT NOT NULL DEFAULT 0',
+        "ALTER TABLE grade_alert_deliveries ADD COLUMN handoff_stage VARCHAR(24) NOT NULL DEFAULT ''",
+        "ALTER TABLE grade_alert_deliveries ADD COLUMN sending_owner VARCHAR(128) NOT NULL DEFAULT ''",
+        'ALTER TABLE grade_alert_deliveries ADD COLUMN sending_lease_until BIGINT',
+        "ALTER TABLE grade_alert_deliveries ADD COLUMN reconciliation_note VARCHAR(255) NOT NULL DEFAULT ''",
+    ]
+    for sql in migrations:
+        _exec_ignore(conn, sql)
+    # 旧版本默认将成绩写入隐藏分数的基线与投递。升级时清除，保留正常去重指纹。
+    conn.execute("UPDATE grade_alert_baselines SET score='' WHERE score<>'' AND username IN "
+                 "(SELECT username FROM grade_alert_subscriptions WHERE include_scores=0)")
+    rows = conn.execute("SELECT id,payload_json FROM grade_alert_deliveries "
+                        "WHERE include_scores=0 AND payload_json LIKE ?", ('%"score"%',)).fetchall()
+    for row in rows:
+        try:
+            data = json.loads(row['payload_json'])
+            for item in data['items']:
+                item.pop('score', None)
+                item.pop('credit', None)
+        except (KeyError, AttributeError, TypeError, ValueError):
+            data = {}
+        conn.execute('UPDATE grade_alert_deliveries SET payload_json=? WHERE id=? AND payload_json=?',
+                     (json.dumps(data, ensure_ascii=False), row['id'], row['payload_json']))
+
 
 CHAT_MIGRATION_TABLES = {
     'chat_user_settings': ('username', 'show_student_id', 'anon_code', 'updated_at'),
@@ -1315,7 +1384,7 @@ def migrate_sqlite_to_current_database(sqlite_path=None):
                             continue
                         placeholders = ', '.join(['?'] * len(usable_columns))
                         target_table = 'user_account' if table == 'user_accounts' else table
-                        operation = 'INSERT OR IGNORE' if table == 'user_accounts' else 'REPLACE'
+                        operation = _migration_operation(table)
                         insert_sql = f"{operation} INTO {target_table} ({', '.join(usable_columns)}) VALUES ({placeholders})"
                         values = [tuple(row[col] for col in usable_columns) for row in rows]
                         if target_table == 'user_account' and 'password' in usable_columns:

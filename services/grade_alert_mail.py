@@ -1,15 +1,14 @@
-"""出成绩邮件提醒的 SMTP 安全配置、邮件构造、脱敏与签名退订模块。"""
+"""出成绩邮件提醒的 SMTP 安全配置、邮件构造、脱敏、HTTPS 域名校验与不透明退订令牌模块。"""
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import formataddr
 import hashlib
 import os
 import re
+import secrets
 import smtplib
 import ssl
-from urllib.parse import urlencode
-
-from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from urllib.parse import urlencode, urlparse
 
 
 _EMAIL_RE = re.compile(
@@ -17,8 +16,7 @@ _EMAIL_RE = re.compile(
     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
     r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
 )
-_UNSUBSCRIBE_SALT = 'grade-alert-unsubscribe-v1'
-_DEFAULT_UNSUBSCRIBE_MAX_AGE = 90 * 86400
+_DOMAIN_LABEL_RE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$')
 _TRUE_VALUES = frozenset({'1', 'true', 'yes', 'on'})
 
 
@@ -29,25 +27,64 @@ class MailConfigError(RuntimeError):
 class MailDeliveryError(RuntimeError):
     """邮件投递失败基类。"""
 
-    def __init__(self, message, *, smtp_code=None, permanent=False, bounce_type=''):
+    def __init__(
+        self,
+        message,
+        *,
+        smtp_code=None,
+        permanent=False,
+        bounce_type='',
+        is_recipient_bounce=False,
+    ):
         super().__init__(message)
         self.smtp_code = smtp_code
         self.permanent = permanent
         self.bounce_type = bounce_type
+        self.is_recipient_bounce = is_recipient_bounce
 
 
 class MailTemporaryError(MailDeliveryError):
-    """临时性投递失败（网络超时、4xx 等），允许退避重试。"""
+    """临时性投递失败基类，允许指数退避重试。"""
+
+    def __init__(self, message, *, smtp_code=None, bounce_type='system', is_recipient_bounce=False):
+        super().__init__(
+            message,
+            smtp_code=smtp_code,
+            permanent=False,
+            bounce_type=bounce_type,
+            is_recipient_bounce=is_recipient_bounce,
+        )
+
+
+class MailOutcomeUnknown(MailDeliveryError):
+    """邮件数据提交后未取得明确答复，必须对账。"""
+
+
+class MailSystemError(MailTemporaryError):
+    """SMTP 服务器/网络/认证等系统级故障，不算收件人退信。"""
 
     def __init__(self, message, *, smtp_code=None):
-        super().__init__(message, smtp_code=smtp_code, permanent=False, bounce_type='soft')
+        super().__init__(message, smtp_code=smtp_code, bounce_type='system', is_recipient_bounce=False)
+
+
+class MailSoftBounceError(MailTemporaryError):
+    """收件人级别临时拒收（450/451/452 等），重试耗尽后计为软退信。"""
+
+    def __init__(self, message, *, smtp_code=None):
+        super().__init__(message, smtp_code=smtp_code, bounce_type='soft', is_recipient_bounce=True)
 
 
 class MailPermanentError(MailDeliveryError):
-    """永久性投递失败或硬退信（5xx、收件箱拒绝等），停止重试。"""
+    """收件人级别永久拒收/硬退信（550-554 等），立即停止重试并暂停订阅。"""
 
     def __init__(self, message, *, smtp_code=None):
-        super().__init__(message, smtp_code=smtp_code, permanent=True, bounce_type='hard')
+        super().__init__(
+            message,
+            smtp_code=smtp_code,
+            permanent=True,
+            bounce_type='hard',
+            is_recipient_bounce=True,
+        )
 
 
 @dataclass(frozen=True)
@@ -111,6 +148,31 @@ def _sanitize_header_text(value):
     return re.sub(r'[\r\n\0]+', ' ', str(value or '')).strip()
 
 
+def validate_public_https_url(raw_url):
+    """要求退订与站点外链为有效公网 HTTPS 域名，禁止明文 HTTP、IP 或本地回环地址。"""
+    value = str(raw_url or '').strip().rstrip('/')
+    if not value or any(ch in value for ch in ('\r', '\n', '\0', ' ', '\t')):
+        raise MailConfigError('必须配置有效的公网 HTTPS 站点域名（server_url / GRADE_ALERT_PUBLIC_URL）')
+    try:
+        parsed = urlparse(value)
+        _ = parsed.port
+    except ValueError as exc:
+        raise MailConfigError('站点域名格式无效') from exc
+    if parsed.scheme != 'https' or parsed.username is not None or parsed.password is not None:
+        raise MailConfigError('退订与外链必须使用 HTTPS 协议且不含凭据')
+    if parsed.port == 0 or parsed.query or parsed.fragment or parsed.path or parsed.params or '\\' in value:
+        raise MailConfigError('站点根地址不能包含查询参数或片段')
+    hostname = (parsed.hostname or '').strip().lower().rstrip('.')
+    if not hostname:
+        raise MailConfigError('缺少有效的 HTTPS 域名')
+    labels = hostname.split('.')
+    if (len(hostname) > 253 or len(labels) < 2 or labels[-1].isdigit() or
+            hostname.endswith(('.local', '.localhost', '.localdomain')) or
+            not all(_DOMAIN_LABEL_RE.fullmatch(label) for label in labels)):
+        raise MailConfigError('站点域名必须为有效多级公网域名')
+    return value
+
+
 def get_smtp_config():
     """仅从环境变量读取 SMTP 配置，绝不将密码写入 config.json。"""
     enabled = _env_flag('GRADE_ALERT_ENABLED', default=False)
@@ -167,55 +229,29 @@ def validate_smtp_config(config=None):
 
 def is_grade_alert_service_available(config=None):
     try:
+        from services.config_service import get_config
         validate_smtp_config(config)
+        validate_public_https_url(os.environ.get('GRADE_ALERT_PUBLIC_URL', '').strip() or get_config().get('server_url'))
         return True
     except MailConfigError:
         return False
 
 
-def _unsubscribe_secret(secret=None):
-    value = (
-        secret
-        or os.environ.get('GRADE_ALERT_UNSUBSCRIBE_SECRET', '').strip()
-        or os.environ.get('SECRET_KEY', '').strip()
-    )
-    if not value:
-        try:
-            from flask import current_app
-            value = str(current_app.secret_key or '').strip()
-        except Exception:
-            value = ''
-    if not value:
-        raise MailConfigError('缺少退订链接签名密钥（GRADE_ALERT_UNSUBSCRIBE_SECRET 或 SECRET_KEY）')
-    return value
+def generate_opaque_unsubscribe_token():
+    """生成 256-bit 不透明随机退订标识，不含学号、邮箱或任何可解码载荷。"""
+    return secrets.token_urlsafe(32)
 
 
-def generate_unsubscribe_token(username, target_email_hash, *, secret=None):
-    serializer = URLSafeTimedSerializer(_unsubscribe_secret(secret), salt=_UNSUBSCRIBE_SALT)
-    return serializer.dumps({'u': str(username), 'e': str(target_email_hash)})
-
-
-def verify_unsubscribe_token(token, *, max_age=_DEFAULT_UNSUBSCRIBE_MAX_AGE, secret=None):
-    if not isinstance(token, str) or not token.strip() or len(token) > 1024:
-        return None
-    try:
-        serializer = URLSafeTimedSerializer(_unsubscribe_secret(secret), salt=_UNSUBSCRIBE_SALT)
-        payload = serializer.loads(token.strip(), max_age=max_age)
-    except (BadSignature, SignatureExpired, MailConfigError, ValueError, TypeError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    username = str(payload.get('u') or '').strip()
-    target_hash = str(payload.get('e') or '').strip()
-    if not username or not target_hash:
-        return None
-    return {'username': username, 'email_hash': target_hash}
+def unsubscribe_token_hash(token):
+    if not isinstance(token, str) or not token.strip() or len(token) > 256:
+        return ''
+    return hashlib.sha256(token.strip().encode('utf-8')).hexdigest()
 
 
 def build_unsubscribe_url(server_url, token):
-    base = str(server_url or '').strip().rstrip('/')
-    query = urlencode({'token': token})
-    return f'{base}/api/grade-alerts/unsubscribe?{query}' if base else f'/api/grade-alerts/unsubscribe?{query}'
+    base = validate_public_https_url(server_url)
+    query = urlencode({'token': str(token or '').strip()})
+    return f'{base}/api/grade-alerts/unsubscribe?{query}'
 
 
 def build_verification_email(to_email, code, *, ttl_minutes=10, config=None):
@@ -242,6 +278,7 @@ def build_grade_alert_email(
     include_scores=False,
     unsubscribe_url='',
     site_url='',
+    delivery_uid='',
     config=None,
 ):
     """构造合并后的出成绩提醒邮件；默认脱敏隐藏具体分数，仅自选开启时附带分数。"""
@@ -253,6 +290,12 @@ def build_grade_alert_email(
     msg['Subject'] = f'【URP 教务助手】您有 {count} 门课程发布新成绩'
     msg['From'] = formataddr((cfg.from_name, cfg.from_email))
     msg['To'] = recipient
+    if delivery_uid:
+        safe_uid = re.sub(r'[^A-Za-z0-9._-]', '', str(delivery_uid))[:64]
+        from_domain = cfg.from_email.split('@', 1)[1] if '@' in cfg.from_email else 'urp-helper.local'
+        if safe_uid:
+            msg['Message-ID'] = f'<grade-alert-{safe_uid}@{from_domain}>'
+            msg['X-Grade-Alert-Delivery-ID'] = safe_uid
     if unsubscribe_url:
         safe_unsub = _sanitize_header_text(unsubscribe_url)
         msg['List-Unsubscribe'] = f'<{safe_unsub}>'
@@ -290,24 +333,19 @@ def build_grade_alert_email(
 
 
 def _classify_smtp_error(exc):
-    """区分 4xx/网络临时错误与 5xx 永久/硬退信错误。"""
+    """严格区分收件人硬/软退信与 SMTP 服务器/认证/网络系统故障。"""
     if isinstance(exc, smtplib.SMTPRecipientsRefused):
-        codes = [code for code, _ in exc.recipients.values() if isinstance(code, int)]
-        if codes and all(400 <= code < 500 for code in codes):
-            return MailTemporaryError(f'收件服务器暂时拒收（SMTP {codes[0]}）', smtp_code=codes[0])
-        code = codes[0] if codes else 550
-        return MailPermanentError(f'收件邮箱被拒收或不存在（SMTP {code}）', smtp_code=code)
+        code, detail = next(iter(exc.recipients.values()), (None, b''))
+        if code in (450, 451, 452) and b'4.7.' not in detail:
+            return MailSoftBounceError(f'收件邮箱暂时不可投递（SMTP {code}）', smtp_code=code)
+        if code in (550, 551, 552, 553) and b'5.7.' not in detail:
+            return MailPermanentError(f'收件邮箱被拒收（SMTP {code}）', smtp_code=code)
+        return MailSystemError(f'邮件服务或策略异常（SMTP {code}）', smtp_code=code)
     if isinstance(exc, smtplib.SMTPResponseException):
-        code = getattr(exc, 'smtp_code', None)
-        if isinstance(code, int) and 500 <= code < 600:
-            # 535 认证失败是服务配置问题，不能算用户邮箱硬退信
-            if code in (530, 534, 535):
-                return MailTemporaryError(f'发信服务器认证异常（SMTP {code}）', smtp_code=code)
-            return MailPermanentError(f'邮件被永久拒收（SMTP {code}）', smtp_code=code)
-        return MailTemporaryError(f'邮件服务器暂时不可用（SMTP {code or "unknown"}）', smtp_code=code)
+        return MailSystemError(f'邮件服务异常（SMTP {exc.smtp_code}）', smtp_code=exc.smtp_code)
     if isinstance(exc, (smtplib.SMTPException, OSError, TimeoutError)):
-        return MailTemporaryError(f'邮件网络连接失败（{type(exc).__name__}）')
-    return MailTemporaryError(f'邮件发送失败（{type(exc).__name__}）')
+        return MailSystemError(f'邮件网络连接失败（{type(exc).__name__}）')
+    return MailSystemError(f'邮件发送系统异常（{type(exc).__name__}）')
 
 
 def send_email(message, *, config=None, transport=None):
@@ -318,31 +356,37 @@ def send_email(message, *, config=None, transport=None):
             return transport(message, cfg)
         except MailDeliveryError:
             raise
+        except smtplib.SMTPServerDisconnected as exc:
+            raise MailOutcomeUnknown('SMTP 交接时断线，等待对账') from exc
         except Exception as exc:
             raise _classify_smtp_error(exc) from exc
 
     tls_context = ssl.create_default_context()
+    client = None
     try:
         if cfg.security == 'ssl':
-            with smtplib.SMTP_SSL(cfg.host, cfg.port, timeout=cfg.timeout, context=tls_context) as client:
-                if cfg.username:
-                    client.login(cfg.username, cfg.password)
-                client.send_message(message)
-        elif cfg.security == 'starttls':
-            with smtplib.SMTP(cfg.host, cfg.port, timeout=cfg.timeout) as client:
+            client = smtplib.SMTP_SSL(cfg.host, cfg.port, timeout=cfg.timeout, context=tls_context)
+        else:
+            client = smtplib.SMTP(cfg.host, cfg.port, timeout=cfg.timeout)
+            if cfg.security == 'starttls':
                 client.ehlo()
                 client.starttls(context=tls_context)
                 client.ehlo()
-                if cfg.username:
-                    client.login(cfg.username, cfg.password)
-                client.send_message(message)
-        else:
-            with smtplib.SMTP(cfg.host, cfg.port, timeout=cfg.timeout) as client:
-                if cfg.username:
-                    client.login(cfg.username, cfg.password)
-                client.send_message(message)
+        if cfg.username:
+            client.login(cfg.username, cfg.password)
+        try:
+            client.send_message(message)
+        except (smtplib.SMTPServerDisconnected, OSError) as exc:
+            raise MailOutcomeUnknown('SMTP 交接时断线，等待对账') from exc
     except MailDeliveryError:
         raise
     except Exception as exc:
         raise _classify_smtp_error(exc) from exc
+    finally:
+        if client is not None:
+            # DATA 已明确成功时，QUIT 断线不应让业务重发。
+            try:
+                client.quit()
+            except (smtplib.SMTPException, OSError):
+                client.close()
     return True

@@ -4,7 +4,8 @@
 命中定向逐人确认、分批录分尾随复查、个人最大静默间隔硬保底、夜间降频限流与前台隔离。
 """
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
+import threading
 import logging
 import os
 import socket
@@ -20,6 +21,10 @@ from services.grade_alert_service import (
     GradeAlertFetchError,
     _DEFAULT_STATE_MESSAGES,
     _begin_write,
+    _lock_account_row,
+    cleanup_grade_alert_records,
+    sync_user_courses_from_schedule,
+    equivalent_course_keys,
     _cancel_user_pending_work,
     _for_update_clause,
     _now_dt,
@@ -125,36 +130,65 @@ def _parse_iso_epoch(value):
 
 def acquire_lease(lease_key, owner_id, *, lease_seconds=240, now_ts=None):
     """跨进程/多机原子抢占数据库租约锁。"""
-    ts = _now_epoch(now_ts)
-    until = ts + max(10, int(lease_seconds))
     with get_db() as conn:
         _begin_write(conn)
-        row = conn.execute(
-            'SELECT owner_id, lease_until FROM grade_alert_leases WHERE lease_key = ?' + _for_update_clause(conn),
-            (lease_key,),
-        ).fetchone()
-        if row and row['owner_id'] != owner_id and int(row['lease_until']) > ts:
+        conn.execute("INSERT OR IGNORE INTO grade_alert_leases (lease_key,owner_id,lease_until,heartbeat_at) "
+                     "VALUES (?, '', 0, 0)", (lease_key,))
+        row = conn.execute('SELECT lease_until FROM grade_alert_leases WHERE lease_key=?' + _for_update_clause(conn),
+                           (lease_key,)).fetchone()
+        ts = _now_epoch(now_ts)
+        if int(row['lease_until']) > ts:
             return False
-        conn.execute(
-            '''INSERT OR REPLACE INTO grade_alert_leases
-               (lease_key, owner_id, lease_until, heartbeat_at)
-               VALUES (?, ?, ?, ?)''',
-            (lease_key, owner_id, until, ts),
-        )
+        conn.execute('UPDATE grade_alert_leases SET owner_id=?, lease_until=?, heartbeat_at=? WHERE lease_key=?',
+                     (owner_id, ts + max(1, lease_seconds), ts, lease_key))
         return True
 
 
 def renew_lease(lease_key, owner_id, *, lease_seconds=240, now_ts=None):
-    ts = _now_epoch(now_ts)
-    until = ts + max(10, int(lease_seconds))
     with get_db() as conn:
         _begin_write(conn)
-        cursor = conn.execute(
-            'UPDATE grade_alert_leases SET lease_until = ?, heartbeat_at = ? '
-            'WHERE lease_key = ? AND owner_id = ?',
-            (until, ts, lease_key, owner_id),
-        )
-        return cursor.rowcount == 1
+        row = conn.execute('SELECT owner_id,lease_until FROM grade_alert_leases WHERE lease_key=?' +
+                           _for_update_clause(conn), (lease_key,)).fetchone()
+        ts = _now_epoch(now_ts)
+        if not row or row['owner_id'] != owner_id or row['lease_until'] <= ts:
+            return False
+        conn.execute('UPDATE grade_alert_leases SET lease_until=?, heartbeat_at=? WHERE lease_key=? AND owner_id=?',
+                     (ts + max(1, lease_seconds), ts, lease_key, owner_id))
+        return True
+
+
+class LeaseLost(Exception):
+    pass
+
+
+class _TickLease:
+    """网络查询期间独立续租，写入时在同一事务锁定租约并校验持有者和实时期限。"""
+    def __init__(self, owner, seconds, clock):
+        self.owner, self.seconds, self.clock = owner, seconds, clock
+        self.stop = threading.Event()
+        self.lost = threading.Event()
+        self.thread = threading.Thread(target=self.heartbeat, daemon=True)
+
+    def heartbeat(self):
+        while not self.stop.wait(max(.1, self.seconds / 3)):
+            try:
+                if renew_lease(SCHEDULER_LEASE_KEY, self.owner, lease_seconds=self.seconds, now_ts=self.clock):
+                    continue
+            except Exception:
+                _logger.exception('grade_alert_heartbeat_failed')
+            self.lost.set()
+            break
+
+    def verify(self, conn=None):
+        if conn is None:
+            with get_db() as owned:
+                return self.verify(owned)
+        row = conn.execute('SELECT owner_id, lease_until FROM grade_alert_leases WHERE lease_key=?' +
+                           _for_update_clause(conn), (SCHEDULER_LEASE_KEY,)).fetchone()
+        if self.lost.is_set() or not row or row['owner_id'] != self.owner or row['lease_until'] <= _now_epoch(self.clock):
+            self.lost.set()
+            raise LeaseLost
+        return True
 
 
 def release_lease(lease_key, owner_id):
@@ -166,52 +200,55 @@ def release_lease(lease_key, owner_id):
         )
 
 
-def _check_query_eligibility(username, *, now_ts):
+def _check_query_eligibility(conn, username, *, now_ts, expected_version=None, expected_password=None):
     """查分前实时复核本人绑定、订阅授权与会员有效性；失效立即收敛状态并停查停发。"""
     ts = _now_epoch(now_ts)
     iso = _now_iso(ts)
-    with get_db() as conn:
-        _begin_write(conn)
-        sub = conn.execute(
-            'SELECT * FROM grade_alert_subscriptions WHERE username = ?' + _for_update_clause(conn),
-            (username,),
-        ).fetchone()
-        if not sub or sub['state'] != 'active' or int(sub['baseline_ready'] or 0) != 1:
-            return False, None, 'inactive'
+    _lock_account_row(conn, username)
+    sub = conn.execute(
+        'SELECT * FROM grade_alert_subscriptions WHERE username = ?' + _for_update_clause(conn),
+        (username,),
+    ).fetchone()
+    if not sub or sub['state'] != 'active' or int(sub['baseline_ready'] or 0) != 1:
+        return False, None, 'inactive'
+    if expected_version is not None and sub['version'] != expected_version:
+        return False, None, 'stale'
+    next_after = _parse_iso_epoch(sub['next_check_after'])
+    if next_after > ts:
+        return False, None, 'backoff'
+    bound, stored_password = has_persistent_binding(conn, username, locking=True)
+    if not bound or not stored_password:
+        conn.execute(
+            "UPDATE grade_alert_subscriptions SET version = version + 1, state = 'unbound', pause_reason = 'account_unbound', "
+            "status_message = ?, updated_at = ? WHERE username = ?",
+            (_DEFAULT_STATE_MESSAGES['unbound'], iso, username),
+        )
+        _cancel_user_pending_work(conn, username, reason='account_unbound', now_iso=iso, now_ts=ts)
+        return False, None, 'unbound'
+    member_ok, _, _ = check_grade_alert_membership(conn, username)
+    if not member_ok:
+        conn.execute(
+            "UPDATE grade_alert_subscriptions SET version = version + 1, state = 'expired', pause_reason = 'membership_expired', "
+            "status_message = ?, updated_at = ? WHERE username = ?",
+            (_DEFAULT_STATE_MESSAGES['expired'], iso, username),
+        )
+        _cancel_user_pending_work(conn, username, reason='membership_expired', now_iso=iso, now_ts=ts)
+        return False, None, 'expired'
+    if expected_password is not None and stored_password != expected_password:
+        return False, None, 'stale'
+    return True, stored_password, sub['version']
 
-        next_after = _parse_iso_epoch(sub['next_check_after'])
-        if next_after > ts:
-            return False, None, 'backoff'
 
-        bound, stored_password = has_persistent_binding(conn, username)
-        if not bound or not stored_password:
-            conn.execute(
-                "UPDATE grade_alert_subscriptions SET state = 'unbound', pause_reason = 'account_unbound', "
-                "status_message = ?, updated_at = ? WHERE username = ?",
-                (_DEFAULT_STATE_MESSAGES['unbound'], iso, username),
-            )
-            _cancel_user_pending_work(conn, username, reason='account_unbound', now_iso=iso, now_ts=ts)
-            return False, None, 'unbound'
-
-        member_ok, _, _ = check_grade_alert_membership(conn, username)
-        if not member_ok:
-            conn.execute(
-                "UPDATE grade_alert_subscriptions SET state = 'expired', pause_reason = 'membership_expired', "
-                "status_message = ?, updated_at = ? WHERE username = ?",
-                (_DEFAULT_STATE_MESSAGES['expired'], iso, username),
-            )
-            _cancel_user_pending_work(conn, username, reason='membership_expired', now_iso=iso, now_ts=ts)
-            return False, None, 'expired'
-
-        return True, stored_password, 'ok'
-
-
-def _apply_fetch_failure(username, exc, *, cfg, now_ts):
+def _apply_fetch_failure(username, exc, *, cfg, now_ts, lease, version, password):
     """按故障类型执行熔断（密码错误/锁号）或退避（未评教/拒访/临时故障）。"""
     ts = _now_epoch(now_ts)
     iso = _now_iso(ts)
     with get_db() as conn:
         _begin_write(conn)
+        lease.verify(conn)
+        if not _check_query_eligibility(conn, username, now_ts=now_ts, expected_version=version,
+                                        expected_password=password)[0]:
+            return
         if exc.kind in ('credentials', 'locked'):
             reason = 'account_locked' if exc.kind == 'locked' else 'credentials_rejected'
             msg = (
@@ -220,14 +257,14 @@ def _apply_fetch_failure(username, exc, *, cfg, now_ts):
                 else '教务密码已变更或校验未通过，提醒已自动暂停，请重新验证登录后再开启。'
             )
             conn.execute(
-                "UPDATE grade_alert_subscriptions SET state = 'relogin', pause_reason = ?, "
+                "UPDATE grade_alert_subscriptions SET version = version + 1, state = 'relogin', pause_reason = ?, "
                 "status_message = ?, updated_at = ? WHERE username = ? AND state = 'active'",
                 (reason, msg, iso, username),
             )
             _cancel_user_pending_work(conn, username, reason=reason, now_iso=iso, now_ts=ts)
         elif exc.kind == 'access_denied':
             conn.execute(
-                "UPDATE grade_alert_subscriptions SET state = 'paused', pause_reason = 'access_denied', "
+                "UPDATE grade_alert_subscriptions SET version = version + 1, state = 'paused', pause_reason = 'access_denied', "
                 "status_message = '教务系统提示当前账号无成绩查询权限，提醒已自动暂停。', updated_at = ? "
                 "WHERE username = ? AND state = 'active'",
                 (iso, username),
@@ -321,8 +358,8 @@ def _select_sentinel_plan(conn, semester_key, *, sentinel_interval, now_ts, urp_
             if not cover:
                 continue
             last_sentinel = _parse_iso_epoch(eligible_subs[uname]['last_sentinel_at'])
-            # 分值排序：覆盖待查组数越多越优；同覆盖数优先最久未当哨兵（LRU 轮换），同轮换周期优先有热 Cookie
-            score = (len(cover), -last_sentinel, 1 if _is_warm(uname) else 0)
+            # 分值排序：先轮换，再优化覆盖和热 Cookie，避免交叉选课者长期独占
+            score = (-last_sentinel, len(cover), 1 if _is_warm(uname) else 0)
             if best_score is None or score > best_score:
                 best_score = score
                 best_user = uname
@@ -343,28 +380,25 @@ def _process_single_user_check(
     app_config,
     now_ts,
     urp_fetcher=None,
+    lease,
     fanout_task_ids=None,
 ):
     """执行单用户的资格复核、URP 查分、本人基线 diff 合并入队与哨兵扇出。"""
-    eligible, stored_password, reason = _check_query_eligibility(username, now_ts=now_ts)
+    with get_db() as conn:
+        _begin_write(conn)
+        lease.verify(conn)
+        eligible, stored_password, reason = _check_query_eligibility(conn, username, now_ts=now_ts)
     if not eligible:
-        if fanout_task_ids and reason in ('inactive', 'unbound', 'expired'):
-            with get_db() as conn:
-                _begin_write(conn)
-                for tid in fanout_task_ids:
-                    conn.execute(
-                        "UPDATE grade_alert_fanout_tasks SET status = 'expired', updated_at = ? WHERE id = ?",
-                        (_now_epoch(now_ts), tid),
-                    )
         return {'checked': False, 'reason': reason, 'detected': 0, 'fanout': 0, 'transient': False}
 
     try:
+        lease.verify()
         snapshot = fetch_trusted_grade_snapshot(
             username, stored_password, config=app_config, urp_fetcher=urp_fetcher,
         )
     except GradeAlertFetchError as exc:
         _logger.warning('grade_alert_check_failed role=%s kind=%s', role, exc.kind)
-        _apply_fetch_failure(username, exc, cfg=cfg, now_ts=now_ts)
+        _apply_fetch_failure(username, exc, cfg=cfg, now_ts=now_ts, lease=lease, version=reason, password=stored_password)
         return {
             'checked': True,
             'reason': exc.kind,
@@ -377,6 +411,11 @@ def _process_single_user_check(
     iso = _now_iso(ts)
     with get_db() as conn:
         _begin_write(conn)
+        lease.verify(conn)
+        if (snapshot.source == 'unconfirmed' or snapshot.semester_key != current_semester_key() or not snapshot.semester_key or
+                not _check_query_eligibility(conn, username, now_ts=now_ts, expected_version=reason,
+                                             expected_password=stored_password)[0]):
+            return {'checked': True, 'reason': 'stale', 'detected': 0, 'fanout': 0, 'transient': False}
         # 若此前处于短暂退避或未评教提示，恢复正常状态说明
         conn.execute(
             "UPDATE grade_alert_subscriptions SET next_check_after = NULL, "
@@ -386,10 +425,10 @@ def _process_single_user_check(
             (1 if role == 'sentinel' else 0, iso, iso, username),
         )
         detected, delivery_id = diff_snapshot_and_queue_delivery(
-            conn, username, snapshot, now_ts=ts, notify_self=True,
+            conn, username, snapshot, now_ts=ts, notify_self=True, expected_version=reason,
         )
         fanout_enqueued = 0
-        if detected and role in ('sentinel', 'personal'):
+        if detected:
             fanout_enqueued = enqueue_fanout_for_detected(
                 conn, username, snapshot.semester_key, detected, now_ts=ts,
             )
@@ -398,10 +437,11 @@ def _process_single_user_check(
         if fanout_task_ids:
             detected_keys = {item.course_key for item in detected}
             baseline_rows = conn.execute(
-                'SELECT course_key FROM grade_alert_baselines WHERE username = ? AND semester = ?',
+                'SELECT * FROM grade_alert_baselines WHERE username = ? AND semester = ?',
                 (username, snapshot.semester_key),
             ).fetchall()
-            baseline_keys = {row['course_key'] for row in baseline_rows}
+            baseline_keys = {key for row in baseline_rows for key in equivalent_course_keys(row)}
+            no_sequence = {row['course_no'] for row in baseline_rows if row['course_no'] and not row['course_seq']}
             for tid in fanout_task_ids:
                 task = conn.execute(
                     'SELECT * FROM grade_alert_fanout_tasks WHERE id = ?',
@@ -410,7 +450,10 @@ def _process_single_user_check(
                 if not task or task['status'] != 'pending':
                     continue
                 tkey = task['trigger_course_key']
-                found_course = (not tkey and bool(detected)) or (tkey in detected_keys) or (tkey in baseline_keys)
+                found_course = (
+                    (not tkey and bool(detected)) or tkey in detected_keys or tkey in baseline_keys
+                    or (tkey.startswith('cno:') and tkey[4:].partition('|')[0] in no_sequence)
+                )
                 new_attempt = int(task['attempt']) + 1
                 max_attempts = int(task['max_attempts'] or 3)
                 if found_course or new_attempt >= max_attempts:
@@ -448,7 +491,7 @@ def run_scheduler_tick(
     """执行单轮低并发出成绩提醒调度（带跨进程租约锁）。"""
     cfg = scheduler_config or load_scheduler_config()
     ts = _now_epoch(now_ts)
-    owner = owner_id or default_owner_id()
+    owner = f'{(owner_id or default_owner_id())[:90]}:{uuid.uuid4().hex}'
     summary = {
         'acquired_lease': False,
         'skipped_unavailable': False,
@@ -470,136 +513,106 @@ def run_scheduler_tick(
         return summary
     summary['acquired_lease'] = True
 
+    lease = _TickLease(owner, cfg.lease_seconds, now_ts)
+    lease.thread.start()
     try:
         app_config = get_config()
         semester_key = current_semester_key(app_config)
+        if not semester_key:
+            summary['skipped_unknown_semester'] = True
+            return summary
         urp_url = normalize_urp_url(get_current_urp_url())
         factor = cfg.night_multiplier if summary['night_mode'] else 1
-        sentinel_interval = cfg.sentinel_interval_seconds * factor
-        personal_ttl = cfg.personal_ttl_seconds * factor
+        checked = set()
+        failures = 0
 
-        budget = cfg.max_checks_per_tick
-        checked_users = set()
-        consecutive_transient = 0
-        requests_made = 0
+        def available():
+            return len(checked) < cfg.max_checks_per_tick and failures < cfg.max_consecutive_transient
 
-        def _pace():
-            nonlocal requests_made
-            if requests_made > 0 and cfg.min_request_interval > 0:
-                sleep_fn(cfg.min_request_interval)
-            requests_made += 1
-
-        def _run_due_fanout():
-            nonlocal budget, consecutive_transient
-            if budget <= 0 or consecutive_transient >= cfg.max_consecutive_transient:
+        def check(name, role, task_ids=None):
+            nonlocal failures
+            if name in checked or not available():
                 return
-            with get_db() as conn:
-                rows = conn.execute(
-                    "SELECT id, username FROM grade_alert_fanout_tasks "
-                    "WHERE status = 'pending' AND due_at <= ? ORDER BY due_at ASC, id ASC",
-                    (ts,),
-                ).fetchall()
-            grouped = {}
-            for row in rows:
-                grouped.setdefault(row['username'], []).append(int(row['id']))
-            for uname, task_ids in grouped.items():
-                if budget <= 0 or consecutive_transient >= cfg.max_consecutive_transient:
+            if checked and cfg.min_request_interval:
+                sleep_fn(cfg.min_request_interval)
+            result = _process_single_user_check(name, role=role, cfg=cfg, app_config=app_config,
+                now_ts=now_ts, urp_fetcher=urp_fetcher, fanout_task_ids=task_ids, lease=lease)
+            if result['checked']:
+                checked.add(name)
+                summary[role + '_checks'] += 1
+                summary['detected_items'] += result['detected']
+                summary['fanout_enqueued'] += result['fanout']
+                failures = failures + 1 if result['transient'] else 0
+
+        def fanout():
+            # 新发现的其他课程也可触发本轮确认。每人每轮最多一次。
+            while available():
+                now = _now_epoch(now_ts)
+                with get_db() as conn:
+                    rows = conn.execute(
+                        "SELECT t.id,t.username,s.next_check_after FROM grade_alert_fanout_tasks t "
+                        "JOIN grade_alert_subscriptions s ON s.username=t.username "
+                        "WHERE t.status='pending' AND t.due_at<=? AND t.semester_key=? "
+                        "AND s.state='active' AND s.baseline_ready=1 ORDER BY t.due_at,t.id",
+                        (now, semester_key)).fetchall()
+                grouped = {}
+                for row in rows:
+                    if row['username'] not in checked and _parse_iso_epoch(row['next_check_after']) <= now:
+                        grouped.setdefault(row['username'], []).append(row['id'])
+                before = len(checked)
+                for name, ids in grouped.items():
+                    if not available():
+                        break
+                    check(name, 'fanout', ids)
+                if before == len(checked):
                     break
-                if uname in checked_users:
-                    continue
-                _pace()
-                result = _process_single_user_check(
-                    uname, role='fanout', cfg=cfg, app_config=app_config,
-                    now_ts=ts, urp_fetcher=urp_fetcher, fanout_task_ids=task_ids,
-                )
-                checked_users.add(uname)
-                if result['checked']:
-                    budget -= 1
-                    summary['fanout_checks'] += 1
-                    summary['detected_items'] += result['detected']
-                    if result['transient']:
-                        consecutive_transient += 1
-                    else:
-                        consecutive_transient = 0
 
-        # 阶段 1：先执行到期的定向复查与分批录分尾随复查
-        _run_due_fanout()
-
-        # 阶段 2：个人最大静默间隔 TTL 硬保底（保障选修、重修、补考、孤立课零永久漏报）
-        if budget > 0 and consecutive_transient < cfg.max_consecutive_transient:
+        with get_db() as conn:
+            _begin_write(conn)
+            lease.verify(conn)
+            conn.execute("UPDATE grade_alert_fanout_tasks SET status='expired', updated_at=? "
+                         "WHERE status='pending' AND semester_key<>?", (ts, semester_key))
+            rows = conn.execute("SELECT username,last_checked_at,next_check_after FROM grade_alert_subscriptions "
+                                "WHERE state='active' AND baseline_ready=1 ORDER BY COALESCE(last_checked_at,''),username").fetchall()
+        personal = []
+        for row in rows:
+            if _parse_iso_epoch(row['next_check_after']) > ts:
+                continue
+            name = row['username']
             with get_db() as conn:
-                sub_rows = conn.execute(
-                    "SELECT username, last_checked_at, next_check_after "
-                    "FROM grade_alert_subscriptions WHERE state = 'active' AND baseline_ready = 1 "
-                    "ORDER BY COALESCE(last_checked_at, '') ASC"
-                ).fetchall()
-            due_personal = [
-                row['username'] for row in sub_rows
-                if row['username'] not in checked_users
-                and _parse_iso_epoch(row['next_check_after']) <= ts
-                and (ts - _parse_iso_epoch(row['last_checked_at'])) >= personal_ttl
-            ]
-            for uname in due_personal:
-                if budget <= 0 or consecutive_transient >= cfg.max_consecutive_transient:
-                    break
-                _pace()
-                result = _process_single_user_check(
-                    uname, role='personal', cfg=cfg, app_config=app_config,
-                    now_ts=ts, urp_fetcher=urp_fetcher,
-                )
-                checked_users.add(uname)
-                if result['checked']:
-                    budget -= 1
-                    summary['personal_checks'] += 1
-                    summary['detected_items'] += result['detected']
-                    summary['fanout_enqueued'] += result['fanout']
-                    if result['transient']:
-                        consecutive_transient += 1
-                    else:
-                        consecutive_transient = 0
-
-        # 阶段 3：教学班最小覆盖集温热哨兵轮换（缺失课表按核实 7 位班号前缀分组）
-        if budget > 0 and consecutive_transient < cfg.max_consecutive_transient:
+                _begin_write(conn)
+                lease.verify(conn)
+                sync_user_courses_from_schedule(conn, name, config=app_config, now_ts=now_ts)
+            if not row['last_checked_at'] or ts - _parse_iso_epoch(row['last_checked_at']) >= cfg.personal_ttl_seconds * factor:
+                personal.append(name)
+        # 留出至少一个最久未查的个人名额，剩余先给到期定向复查。
+        if personal:
+            check(personal[0], 'personal')
+        fanout()
+        for name in personal[1:]:
+            if not available():
+                break
+            check(name, 'personal')
+        if available():
             with get_db() as conn:
-                sentinels = _select_sentinel_plan(
-                    conn, semester_key, sentinel_interval=sentinel_interval, now_ts=ts, urp_url=urp_url,
-                )
-            for uname in sentinels:
-                if budget <= 0 or consecutive_transient >= cfg.max_consecutive_transient:
+                sentinels = _select_sentinel_plan(conn, semester_key,
+                    sentinel_interval=cfg.sentinel_interval_seconds * factor, now_ts=_now_epoch(now_ts), urp_url=urp_url)
+            for name in sentinels:
+                if not available():
                     break
-                if uname in checked_users:
-                    continue
-                _pace()
-                result = _process_single_user_check(
-                    uname, role='sentinel', cfg=cfg, app_config=app_config,
-                    now_ts=ts, urp_fetcher=urp_fetcher,
-                )
-                checked_users.add(uname)
-                if result['checked']:
-                    budget -= 1
-                    summary['sentinel_checks'] += 1
-                    summary['detected_items'] += result['detected']
-                    summary['fanout_enqueued'] += result['fanout']
-                    if result['transient']:
-                        consecutive_transient += 1
-                    else:
-                        consecutive_transient = 0
-
-        # 若哨兵或个人保底刚触发了同教学班扇出且本轮尚有预算，立刻执行一轮定向逐人确认
-        if summary['fanout_enqueued'] > 0 and budget > 0 and consecutive_transient < cfg.max_consecutive_transient:
-            _run_due_fanout()
-
-        if consecutive_transient >= cfg.max_consecutive_transient:
-            summary['aborted_transient'] = True
-
-        # 阶段 4：发信前复核并投递合并提醒邮件（含重试与退信处理）
-        renew_lease(SCHEDULER_LEASE_KEY, owner, lease_seconds=cfg.lease_seconds, now_ts=ts)
-        summary['deliveries'] = deliver_pending_emails(
-            limit=cfg.delivery_batch_limit,
-            mail_transport=mail_transport,
-            smtp_config=smtp_config,
-            now_ts=ts,
-        )
-        return summary
+                check(name, 'sentinel')
+        if summary['fanout_enqueued']:
+            fanout()
+        summary['aborted_transient'] = failures >= cfg.max_consecutive_transient
+        lease.verify()
+        summary['deliveries'] = deliver_pending_emails(limit=cfg.delivery_batch_limit, mail_transport=mail_transport,
+            smtp_config=smtp_config, now_ts=now_ts, owner_id=owner, lease_verifier=lease.verify)
+        lease.verify()
+        cleanup_grade_alert_records(now_ts=now_ts, lease_verifier=lease.verify)
+    except LeaseLost:
+        summary['lease_lost'] = True
     finally:
+        lease.stop.set()
+        lease.thread.join()
         release_lease(SCHEDULER_LEASE_KEY, owner)
+    return summary

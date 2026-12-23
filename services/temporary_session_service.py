@@ -46,7 +46,7 @@ def save_temporary_session(device_id, username, cookies, url=None, *, verify_pas
     from services.config_service import get_current_urp_url, normalize_urp_url, urp_url_fingerprint
     from urp.session_store import _filter_user_cookies, save_user_cookies
 
-    from services.user_service import invalidate_request_identity, require_saved_account_password
+    from services.user_service import invalidate_request_identity, lock_previous_binding, require_saved_account_password
     invalidate_request_identity()
     target_url = normalize_urp_url(url or get_current_urp_url())
     origin = urp_url_fingerprint(target_url)
@@ -68,6 +68,7 @@ def save_temporary_session(device_id, username, cookies, url=None, *, verify_pas
             )
         expires_at = int(time.time()) + TEMPORARY_SESSION_SECONDS
         with get_db() as conn:
+            old_bound_username = lock_previous_binding(conn, device_id, new_username=username)
             if verify_password is not None:
                 require_saved_account_password(conn, username, verify_password)
             old = conn.execute(
@@ -75,7 +76,10 @@ def save_temporary_session(device_id, username, cookies, url=None, *, verify_pas
                 (device_id,),
             ).fetchone()
             # 用户选择不保存时，此设备之前的持久绑定也不能在到期后重新生效。
-            conn.execute('DELETE FROM users WHERE device_id = ?', (device_id,))
+            deleted_bound = conn.execute('DELETE FROM users WHERE device_id = ?', (device_id,)).rowcount > 0
+            if deleted_bound and old_bound_username:
+                from services.grade_alert_service import handle_account_unbound
+                handle_account_unbound(old_bound_username, conn=conn)
             conn.execute('''INSERT OR REPLACE INTO temporary_sessions
                 (device_id, session_id, username, expires_at)
                 VALUES (?, ?, ?, ?)''',

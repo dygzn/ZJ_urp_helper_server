@@ -265,9 +265,8 @@ def grades(account, kind):
                 username, result.get('grades'), semester=request.args.get('semester', '').strip(), source='passed',
             )
         elif kind == 'latest_summary':
-            combined = list(result.get('passed') or []) + list((result.get('failed') or {}).get('current') or [])
             record_active_grade_observation(
-                username, combined, semester=result.get('semester') or '', source='overview',
+                username, result.get('passed') or [], failed_items=(result.get('failed') or {}).get('current') or [], semester=result.get('semester') or '', source='overview',
             )
     except Exception:
         pass
