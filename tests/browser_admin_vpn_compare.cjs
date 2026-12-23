@@ -237,6 +237,147 @@ async function runInitialGetPostRace(browser, width, colorScheme, getFailsWith50
     }
 }
 
+// 3. P2-3 回归：完整 POST 与延迟 GET 乱序（含双向），旧响应绝不能把较新 verified lines/routes 回退为 quarantined
+async function runFullPostVsDelayedGetMonotonicity(browser, width, colorScheme) {
+    const context = await browser.newContext({ viewport: { width, height: 960 }, colorScheme });
+    try {
+        const settings = {
+            transport: 'zerotier',
+            direct_urls: [9001, 9002].map(port => ({ url: `http://192.168.16.207:${port}/`, enabled: true })),
+        };
+        const makePayload = (status9001, version, ts) => {
+            const comp = makeComparison([9001, 9002].map(port => ({
+                service: 'URP 教务系统',
+                label: `教务 ${port} 端口`,
+                host: '192.168.16.207',
+                port,
+                url: `http://192.168.16.207:${port}/`,
+                enabled: true,
+                zerotier: { status: 'ok', latency_ms: 12, checked_at: ts, expires_at: ts + 150, stale: false, source: 'direct_probe', reason: '' },
+                v5vpn: { status: 'ok', latency_ms: 18, checked_at: ts, expires_at: ts + 150, runtime_checked_at: ts, stale: false, source: 'daemon_cache', daemon_state: 'online', daemon_offline: false, reason: '' },
+            })), { snapshotTs: ts + 1 });
+            const lines = comp.rows.map((row, idx) => {
+                const st = idx === 0 ? status9001 : 'verified';
+                const q = st === 'quarantined';
+                return {
+                    ...row,
+                    runtime: {
+                        transport_mode: 'zerotier',
+                        effective_transport: 'zerotier',
+                        status: st,
+                        status_label: q ? '可达但已隔离' : '登录已验证',
+                        quarantined: q,
+                        reachable_but_quarantined: q,
+                        can_recover: q,
+                        recovery: q ? 'manual' : null,
+                        recovery_transport: q ? 'zerotier' : null,
+                        degraded_transports: q ? ['zerotier'] : [],
+                        quarantine_reason: q ? '旧隔离记录' : '',
+                        channels: {},
+                        in_flight: 0,
+                        today_attempts: 10,
+                        attempts_today: 10,
+                        attempts_15m: 3,
+                        success_15m: q ? 1 : 3,
+                        timeouts_15m: q ? 2 : 0,
+                        failures_15m: 0,
+                        rejections_15m: 0,
+                        p95_ms: 120,
+                    },
+                };
+            });
+            return {
+                success: true,
+                settings,
+                config_version: version,
+                v5vpn: { online: true, ports: [9001, 9002], latency_ms: 18, checked_at: ts },
+                routes: lines.map(l => ({ url: l.url, kind: 'direct', status: l.runtime.status, in_flight: 0, attempts_today: 10, attempts_15m: 3, success_15m: l.runtime.success_15m, timeouts_15m: l.runtime.timeouts_15m, failures_15m: 0, rejections_15m: 0, p95_ms: 120 })),
+                lines,
+                vpn_comparison: comp,
+                generated_at: new Date((ts + 1) * 1000).toISOString(),
+            };
+        };
+
+        let getCount = 0;
+        let postCount = 0;
+        let releaseInitialGet;
+        const initialGetHeld = new Promise(resolve => { releaseInitialGet = resolve; });
+        let initialGetStartedResolve;
+        const initialGetStarted = new Promise(resolve => { initialGetStartedResolve = resolve; });
+
+        let releaseSecondPost;
+        const secondPostHeld = new Promise(resolve => { releaseSecondPost = resolve; });
+        let secondPostStartedResolve;
+        const secondPostStarted = new Promise(resolve => { secondPostStartedResolve = resolve; });
+
+        await context.route('**/*', async route => {
+            const req = route.request();
+            const pathname = new URL(req.url()).pathname;
+            if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
+            if (pathname.startsWith('/static/')) return route.fulfill({ path: root + pathname });
+            if (pathname === '/api/admin/auth') return route.fulfill({ json: { success: true } });
+            if (pathname === '/api/admin/config') return route.fulfill({ json: { success: true, config: {} } });
+            if (pathname === '/api/admin/urp-routing') {
+                getCount += 1;
+                if (getCount === 1) {
+                    initialGetStartedResolve();
+                    await initialGetHeld;
+                    // 旧 GET 携带旧的 quarantined 状态
+                    return route.fulfill({ json: makePayload('quarantined', 'ver-1', BASE_TS) });
+                }
+                // 较新的 GET 携带 verified 状态
+                return route.fulfill({ json: makePayload('verified', 'ver-1', BASE_TS + 20) });
+            }
+            if (pathname === '/api/admin/urp-routing/vpn-health') {
+                postCount += 1;
+                if (postCount === 1) {
+                    // 较新的完整 POST 携带 verified 状态（全部字段齐全）
+                    return route.fulfill({ json: makePayload('verified', 'ver-1', BASE_TS + 10) });
+                }
+                // 第二次 POST 模拟在途较旧响应（quarantined），将被更新的 GET 抢先完成
+                secondPostStartedResolve();
+                await secondPostHeld;
+                return route.fulfill({ json: makePayload('quarantined', 'ver-1', BASE_TS + 12) });
+            }
+            return route.fulfill({ json: { success: false } });
+        });
+
+        const page = await context.newPage();
+        page.setDefaultTimeout(4000);
+        const errs = [];
+        page.on('pageerror', e => errs.push(e.message));
+        await openConfigTab(page);
+        await initialGetStarted;
+
+        // 方向 A：完整 POST（seq=2, verified）先返回，随后放行旧 GET（seq=1, quarantined）
+        await page.locator('#urp-vpn-compare-refresh').click();
+        const row9001 = page.locator('#urp-lines-table tr.urp-line-row[data-line-url="http://192.168.16.207:9001/"]');
+        await row9001.getByText('登录已验证', { exact: true }).waitFor();
+        assert.equal(await row9001.locator('.urp-routing-recover').count(), 0);
+
+        releaseInitialGet();
+        await page.waitForTimeout(100);
+        // 延迟返回的旧 GET 绝不能把完整 POST 的 verified 回退为 quarantined，也不得重新出现恢复按钮
+        assert.equal(await row9001.getByText('登录已验证', { exact: true }).count(), 1);
+        assert.equal(await row9001.getByText('可达但已隔离').count(), 0);
+        assert.equal(await row9001.locator('.urp-routing-recover').count(), 0);
+
+        // 方向 B：POST（seq=3, quarantined）在途，较新 GET（seq=4, verified）先返回，随后放行延迟 POST（seq=3）
+        await page.locator('#urp-vpn-compare-refresh').click();
+        await secondPostStarted;
+        await page.locator('#sysconfig-refresh-snapshot').click();
+        await page.waitForFunction(() => urpVpnCompareState.snapshotSeqs.lines >= 4);
+        releaseSecondPost();
+        await page.waitForTimeout(100);
+        assert.equal(await row9001.getByText('登录已验证', { exact: true }).count(), 1);
+        assert.equal(await row9001.getByText('可达但已隔离').count(), 0);
+        assert.equal(await row9001.locator('.urp-routing-recover').count(), 0);
+        assert.deepEqual(errs, []);
+    } finally {
+        await context.close();
+    }
+}
+
 (async () => {
     const browser = await chromium.launch({ channel: 'chrome', headless: true });
     try {
@@ -244,8 +385,9 @@ async function runInitialGetPostRace(browser, width, colorScheme, getFailsWith50
             await runExpiryAndStaleFallback(browser, width, colorScheme);
             await runInitialGetPostRace(browser, width, colorScheme, false);
             await runInitialGetPostRace(browser, width, colorScheme, true);
+            await runFullPostVsDelayedGetMonotonicity(browser, width, colorScheme);
         }
-        console.log('双 VPN 连通性与竞态边界浏览器回归通过（1440px/390px，含 150s 过期、旧快照降级、首屏竞态与 503 显式报错）');
+        console.log('双 VPN 连通性与竞态边界浏览器回归通过（1440px/390px，含 150s 过期、旧快照降级、首屏竞态、完整 POST 与延迟 GET 乱序保护与 503 显式报错）');
     } finally {
         await browser.close();
     }

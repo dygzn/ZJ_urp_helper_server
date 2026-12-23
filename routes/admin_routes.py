@@ -590,12 +590,15 @@ def _build_urp_routing_payload(
     saved=False,
     generated_at=None,
 ):
-    from services.urp_routing_store import can_probe_url, get_login_metrics, get_route_channel_states
+    from services.urp_routing_store import (
+        can_probe_url, get_login_metrics, get_route_channel_states, get_routing_store_schema_status,
+    )
     from services.urp_transport import inspect_v5vpn_runtime
     from services.urp_vpn_health import build_unified_lines, get_vpn_port_comparison
 
     generated_at = generated_at or datetime.now(BEIJING_TIME)
     ts = generated_at.timestamp()
+    schema_status = get_routing_store_schema_status()
     if v5vpn_runtime is None:
         v5vpn_runtime = inspect_v5vpn_runtime(now=ts)
     if v5vpn is None:
@@ -640,6 +643,9 @@ def _build_urp_routing_payload(
         'vpn_comparison': vpn_comparison,
         'generated_at': generated_at.isoformat(),
     }
+    if schema_status.get('needs_migration'):
+        body['store_migration_required'] = True
+        body['store_schema_version'] = schema_status['version']
     if vpn_comparison_error:
         body['vpn_comparison_error'] = vpn_comparison_error
     if metrics_unavailable:
@@ -665,8 +671,14 @@ def admin_urp_routing():
         if not isinstance(payload, dict):
             return jsonify(success=False, message='线路配置格式无效，请刷新后台后再保存。'), 400
         expected_version = payload.get('config_version')
-        if expected_version is not None and (not isinstance(expected_version, str) or not expected_version.strip()):
-            return jsonify(success=False, message='配置版本标识无效。'), 400
+        if request.method == 'PATCH':
+            if not isinstance(expected_version, str) or not expected_version.strip():
+                return jsonify(success=False, message='缺少有效的配置版本标识，请刷新后台后再保存。'), 400
+            expected_version = expected_version.strip()
+        elif expected_version is not None:
+            if not isinstance(expected_version, str) or not expected_version.strip():
+                return jsonify(success=False, message='配置版本标识无效。'), 400
+            expected_version = expected_version.strip()
 
         if request.method == 'POST':
             allowed_keys = {'transport', 'direct_urls', 'config_version'}

@@ -769,7 +769,8 @@ background: var(--ui-accent);
 :where(body.urp-admin) .urp-ttl-badge[hidden],
 :where(body.urp-admin) .urp-dirty-badge[hidden],
 :where(body.urp-admin) .urp-disabled-lines-hint[hidden],
-:where(body.urp-admin) .urp-channel-summary[hidden] {
+:where(body.urp-admin) .urp-channel-summary[hidden],
+:where(body.urp-admin) .urp-drawer-footer button[hidden] {
     display: none !important;
 }
 

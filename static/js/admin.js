@@ -64,9 +64,11 @@ function adminCloseModal(modal, restoreFocus = true, { force = false } = {}) {
             return false;
         }
         if (urpRoutingState.settings) {
-            fillUrpRoutingForm(urpRoutingState.settings);
+            fillUrpRoutingForm(urpRoutingState.settings, urpRoutingState.configVersion);
         } else {
+            urpRoutingState.draftConflict = false;
             setUrpRoutingDirty(false);
+            syncUrpDrawerControls();
         }
     }
     if (modal.id === 'urp-recovery-modal') modal.querySelector('form').reset();
@@ -1142,6 +1144,8 @@ const urpRoutingState = {
     dirty: false,
     settings: null,
     configVersion: null,
+    draftBaseVersion: null,
+    draftConflict: false,
     routes: [],
     lines: null,
     v5vpn: null,
@@ -1158,6 +1162,15 @@ const urpVpnCompareState = {
     lastAppliedConfigSeq: 0,
     lastConfigChangeSeq: 0,
     lastUpdateToken: 0,
+    snapshotSeqs: {
+        settings: 0,
+        configVersion: 0,
+        routes: 0,
+        lines: 0,
+        v5vpn: 0,
+        generatedAt: 0,
+        comparison: 0,
+    },
     pendingConfigSync: false,
     expiryTimer: null,
     ttlTickTimer: null,
@@ -1228,6 +1241,37 @@ function setUrpOverviewMessage(text, { error = false, warning = false } = {}) {
     el.setAttribute('role', error ? 'alert' : 'status');
 }
 
+function isUrpRoutingReady() {
+    return Boolean(
+        urpRoutingState.loaded
+        && urpRoutingState.settings
+        && typeof urpRoutingState.configVersion === 'string'
+        && urpRoutingState.configVersion.trim()
+    );
+}
+
+function syncUrpDrawerControls({ saving = false } = {}) {
+    const ready = isUrpRoutingReady();
+    const conflict = Boolean(urpRoutingState.draftConflict);
+    const hasDraftVersion = typeof urpRoutingState.draftBaseVersion === 'string'
+        && Boolean(urpRoutingState.draftBaseVersion.trim());
+    const form = document.getElementById('urp-routing-form');
+    const fields = form?.querySelector('fieldset');
+    const addBtn = document.getElementById('urp-routing-add');
+    const saveBtn = document.getElementById('urp-drawer-save');
+    const reloadBtn = document.getElementById('urp-drawer-reload');
+    if (fields) fields.disabled = saving || !ready || conflict;
+    if (addBtn) addBtn.disabled = saving || !ready || conflict;
+    if (saveBtn) {
+        saveBtn.disabled = saving || !ready || !hasDraftVersion || conflict;
+        saveBtn.textContent = saving ? '保存中…' : '保存地址列表';
+    }
+    if (reloadBtn) {
+        reloadBtn.hidden = !conflict;
+        reloadBtn.disabled = saving || !ready;
+    }
+}
+
 function setUrpRoutingDirty(isDirty) {
     urpRoutingState.dirty = Boolean(isDirty);
     const badge = document.getElementById('urp-drawer-dirty-badge');
@@ -1235,6 +1279,7 @@ function setUrpRoutingDirty(isDirty) {
 }
 
 function markUrpRoutingDirty() {
+    if (!isUrpRoutingReady() || urpRoutingState.draftConflict) return;
     setUrpRoutingDirty(true);
     setUrpRoutingMessage('urp-routing-config-status', '');
 }
@@ -1270,27 +1315,29 @@ function appendUrpDirectLine({ url, enabled }) {
     return input;
 }
 
-function fillUrpRoutingForm(settings) {
+function fillUrpRoutingForm(settings, baseVersion = urpRoutingState.configVersion) {
     const container = document.getElementById('urp-routing-direct-lines');
     if (!container) return;
     container.replaceChildren();
     (settings?.direct_urls || []).forEach(appendUrpDirectLine);
     updateUrpDirectLineLabels();
+    urpRoutingState.draftBaseVersion = (typeof baseVersion === 'string' && baseVersion.trim())
+        ? baseVersion.trim()
+        : null;
+    urpRoutingState.draftConflict = false;
     setUrpRoutingDirty(false);
-    const fields = document.querySelector('#urp-routing-form fieldset');
-    if (fields) fields.disabled = false;
+    syncUrpDrawerControls();
     setUrpRoutingMessage('urp-routing-config-status', '');
 }
 
 function openUrpLinesDrawer() {
     const drawer = document.getElementById('urp-lines-drawer');
     if (!drawer) return;
-    if (!urpRoutingState.dirty && urpRoutingState.settings) {
-        fillUrpRoutingForm(urpRoutingState.settings);
+    if (!urpRoutingState.dirty && !urpRoutingState.draftConflict && urpRoutingState.settings) {
+        fillUrpRoutingForm(urpRoutingState.settings, urpRoutingState.configVersion);
     }
-    const fields = document.querySelector('#urp-routing-form fieldset');
-    if (fields) fields.disabled = !urpRoutingState.loaded;
-    if (!urpRoutingState.loaded) {
+    syncUrpDrawerControls({ saving: urpRoutingState.requestKind === 'patch_urls' });
+    if (!isUrpRoutingReady()) {
         setUrpRoutingMessage('urp-routing-config-status', '线路配置尚未加载完成，请先刷新快照。', true);
     }
     adminOpenModal(drawer, 'input[name="direct_url"]');
@@ -1299,14 +1346,22 @@ function openUrpLinesDrawer() {
 function initializeUrpRoutingForm() {
     const form = document.getElementById('urp-routing-form');
     if (!form) return;
+    syncUrpDrawerControls();
     form.addEventListener('input', markUrpRoutingDirty);
     form.addEventListener('change', markUrpRoutingDirty);
 
     document.getElementById('urp-routing-add')?.addEventListener('click', () => {
+        if (!isUrpRoutingReady() || urpRoutingState.draftConflict) return;
         const input = appendUrpDirectLine({ url: '', enabled: true });
         updateUrpDirectLineLabels();
         markUrpRoutingDirty();
         input.focus();
+    });
+
+    document.getElementById('urp-drawer-reload')?.addEventListener('click', () => {
+        if (!isUrpRoutingReady()) return;
+        fillUrpRoutingForm(urpRoutingState.settings, urpRoutingState.configVersion);
+        setUrpRoutingMessage('urp-routing-config-status', '已重新加载最新配置，可继续编辑并保存。');
     });
 
     document.getElementById('urp-manage-lines-btn')?.addEventListener('click', openUrpLinesDrawer);
@@ -1351,6 +1406,25 @@ function initializeUrpRoutingForm() {
 
     form.addEventListener('submit', event => {
         event.preventDefault();
+        if (!isUrpRoutingReady()) {
+            setUrpRoutingMessage('urp-routing-config-status', '线路配置尚未加载完成，请先刷新快照后再保存。', true);
+            syncUrpDrawerControls();
+            return;
+        }
+        if (urpRoutingState.draftConflict) {
+            setUrpRoutingMessage(
+                'urp-routing-config-status',
+                '线路配置已被其他会话更新，请先点击「重新加载最新配置」后再编辑提交。',
+                true,
+            );
+            syncUrpDrawerControls();
+            return;
+        }
+        if (!urpRoutingState.draftBaseVersion) {
+            setUrpRoutingMessage('urp-routing-config-status', '缺少有效的草稿配置版本，请刷新快照后再保存。', true);
+            syncUrpDrawerControls();
+            return;
+        }
         const directUrls = Array.from(form.querySelectorAll('.urp-routing-direct-line'), line => ({
             url: line.querySelector('[name="direct_url"]').value.trim(),
             enabled: line.querySelector('[name="enabled"]').checked,
@@ -1633,7 +1707,7 @@ function renderModeBar(settings, { busy = false } = {}) {
     buttons.forEach(btn => {
         const active = btn.dataset.transport === transport;
         btn.setAttribute('aria-checked', String(active));
-        btn.disabled = busy || !urpRoutingState.loaded;
+        btn.disabled = busy || !isUrpRoutingReady();
     });
     const desc = document.getElementById('urp-mode-summary-desc');
     if (desc) {
@@ -2320,6 +2394,77 @@ function markUrpOverviewStale(reasonText) {
     setUrpOverviewMessage(`${reasonText || '刷新失败'}，当前显示为旧快照，请重试。`, { error: true });
 }
 
+function applyUrpSnapshotState(data, requestSeq, {
+    allowComparison = true,
+    forceFillDraft = false,
+} = {}) {
+    const seqs = urpVpnCompareState.snapshotSeqs;
+    const applyField = (fieldKey, hasValue, setter) => {
+        if (!hasValue) return false;
+        // 统一单调序号检查：旧响应只能补齐尚未初始化（seq === 0）的缺失字段，绝不回退较新快照。
+        if (seqs[fieldKey] > 0 && requestSeq < seqs[fieldKey]) return false;
+        setter();
+        if (requestSeq > seqs[fieldKey]) seqs[fieldKey] = requestSeq;
+        return true;
+    };
+
+    const settingsApplied = applyField('settings', Boolean(data?.settings), () => {
+        urpRoutingState.settings = data.settings;
+        urpRoutingState.loaded = true;
+    });
+    const versionApplied = applyField(
+        'configVersion',
+        typeof data?.config_version === 'string' && Boolean(data.config_version.trim()),
+        () => {
+            urpRoutingState.configVersion = data.config_version.trim();
+        },
+    );
+    const routesApplied = applyField('routes', Array.isArray(data?.routes), () => {
+        urpRoutingState.routes = data.routes;
+    });
+    const linesApplied = applyField('lines', Array.isArray(data?.lines), () => {
+        urpRoutingState.lines = data.lines;
+    });
+    const v5vpnApplied = applyField('v5vpn', Boolean(data?.v5vpn), () => {
+        urpRoutingState.v5vpn = data.v5vpn;
+    });
+    const generatedAtApplied = applyField('generatedAt', Boolean(data?.generated_at), () => {
+        urpRoutingState.generatedAt = data.generated_at;
+    });
+    let comparisonApplied = false;
+    if (allowComparison && data?.vpn_comparison) {
+        comparisonApplied = applyField('comparison', true, () => {
+            applyVpnComparisonData(data.vpn_comparison);
+        });
+    }
+
+    if (forceFillDraft || ((settingsApplied || versionApplied) && !urpRoutingState.dirty && !urpRoutingState.draftConflict)) {
+        if (urpRoutingState.settings) {
+            fillUrpRoutingForm(urpRoutingState.settings, urpRoutingState.configVersion);
+        }
+    } else {
+        syncUrpDrawerControls({ saving: urpRoutingState.requestKind === 'patch_urls' });
+    }
+
+    const anyApplied = Boolean(
+        settingsApplied || versionApplied || routesApplied || linesApplied
+        || v5vpnApplied || generatedAtApplied || comparisonApplied
+    );
+    if (anyApplied && requestSeq > urpVpnCompareState.lastAppliedConfigSeq) {
+        urpVpnCompareState.lastAppliedConfigSeq = requestSeq;
+    }
+    return {
+        anyApplied,
+        settingsApplied,
+        versionApplied,
+        routesApplied,
+        linesApplied,
+        v5vpnApplied,
+        generatedAtApplied,
+        comparisonApplied,
+    };
+}
+
 async function refreshUrpVpnComparison() {
     if (urpVpnCompareState.request || !adminSession) return;
     const controller = new AbortController();
@@ -2341,29 +2486,23 @@ async function refreshUrpVpnComparison() {
         }
         const incomingKey = canonicalConfigKey(data.settings?.direct_urls || data.vpn_comparison.rows);
         const remoteConfigChanged = urpVpnCompareState.expectedConfigKey !== null
-            && incomingKey !== urpVpnCompareState.expectedConfigKey;
-        urpVpnCompareState.expectedConfigKey = incomingKey;
-        if (requestSeq > urpVpnCompareState.lastAppliedConfigSeq) {
-            urpVpnCompareState.lastAppliedConfigSeq = requestSeq;
+            && incomingKey !== null
+            && incomingKey !== urpVpnCompareState.expectedConfigKey
+            && requestSeq >= urpVpnCompareState.snapshotSeqs.settings;
+        if (incomingKey !== null && requestSeq >= urpVpnCompareState.snapshotSeqs.settings) {
+            urpVpnCompareState.expectedConfigKey = incomingKey;
         }
         if (remoteConfigChanged && requestSeq > urpVpnCompareState.lastConfigChangeSeq) {
             urpVpnCompareState.lastConfigChangeSeq = requestSeq;
         }
+
+        const applied = applyUrpSnapshotState(data, requestSeq, { allowComparison: true });
+        if (!applied.anyApplied) {
+            return;
+        }
         urpVpnCompareState.lastUpdateToken += 1;
 
-        if (data.settings) {
-            urpRoutingState.settings = data.settings;
-            urpRoutingState.loaded = true;
-            if (!urpRoutingState.dirty) fillUrpRoutingForm(data.settings);
-        }
-        if (data.config_version) urpRoutingState.configVersion = data.config_version;
-        if (Array.isArray(data.routes)) urpRoutingState.routes = data.routes;
-        if (Array.isArray(data.lines)) urpRoutingState.lines = data.lines;
-        if (data.v5vpn) urpRoutingState.v5vpn = data.v5vpn;
-        if (data.generated_at) urpRoutingState.generatedAt = data.generated_at;
-
-        applyVpnComparisonData(data.vpn_comparison);
-        if (typeof data.cooldown_remaining_s === 'number') {
+        if (applied.comparisonApplied && typeof data.cooldown_remaining_s === 'number') {
             setUrpProbeCooldown(data.cooldown_remaining_s);
         }
 
@@ -2376,7 +2515,7 @@ async function refreshUrpVpnComparison() {
             setUrpOverviewMessage(`冷却期内已复用最近缓存结果（${data.cooldown_remaining_s || 1} 秒后可重新探测）。`, { warning: true });
         } else if (remoteConfigChanged) {
             if (urpRoutingState.dirty) {
-                setUrpOverviewMessage('服务端线路配置已在其他会话更新，总览已同步，您抽屉中未保存的修改已保留。', { warning: true });
+                setUrpOverviewMessage('服务端线路配置已在其他会话更新，总览已同步，您抽屉中未保存的修改已保留（提交时将校验版本冲突）。', { warning: true });
             }
             if (!urpRoutingState.request) {
                 urpVpnCompareState.pendingConfigSync = false;
@@ -2400,7 +2539,7 @@ async function refreshUrpVpnComparison() {
 }
 
 function switchUrpTransportMode(transport) {
-    if (!adminSession || !urpRoutingState.loaded) return;
+    if (!adminSession || !isUrpRoutingReady()) return;
     if (urpRoutingState.settings?.transport === transport) return;
     if (urpRoutingState.request && urpRoutingState.requestKind !== 'read') return;
     if (urpRoutingState.request && urpRoutingState.requestKind === 'read') {
@@ -2429,6 +2568,33 @@ async function requestUrpRouting({
     const isMutation = isPatchMode || isPatchUrls || isRecovery;
     const requestKind = isPatchMode ? 'patch_mode' : isPatchUrls ? 'patch_urls' : isRecovery ? 'recovery' : 'read';
 
+    // 强拦截未加载态与冲突草稿：绝不取消在途 GET，也绝不发送无版本或借用新版本的 PATCH。
+    if (isPatchMode && !isUrpRoutingReady()) {
+        setUrpOverviewMessage('线路配置尚未加载完成，请先刷新快照后再切换模式。', { error: true });
+        return;
+    }
+    if (isPatchUrls) {
+        if (!isUrpRoutingReady()) {
+            setUrpRoutingMessage('urp-routing-config-status', '线路配置尚未加载完成，请先刷新快照后再保存。', true);
+            syncUrpDrawerControls();
+            return;
+        }
+        if (urpRoutingState.draftConflict) {
+            setUrpRoutingMessage(
+                'urp-routing-config-status',
+                '线路配置已被其他会话更新，请先点击「重新加载最新配置」后再编辑提交。',
+                true,
+            );
+            syncUrpDrawerControls();
+            return;
+        }
+        if (typeof urpRoutingState.draftBaseVersion !== 'string' || !urpRoutingState.draftBaseVersion.trim()) {
+            setUrpRoutingMessage('urp-routing-config-status', '缺少有效的草稿配置版本，请刷新快照后再保存。', true);
+            syncUrpDrawerControls();
+            return;
+        }
+    }
+
     // 修复并发点击静默吞掉问题：用户主动点击「刷新快照」时，若前序为只读 GET 则取消旧请求立即重发；若为写操作则排队补刷。
     if (urpRoutingState.request) {
         if (!isMutation && userInitiated) {
@@ -2452,15 +2618,14 @@ async function requestUrpRouting({
     }
 
     const drawer = document.getElementById('urp-lines-drawer');
-    const form = document.getElementById('urp-routing-form');
-    const fields = form?.querySelector('fieldset');
-    const submitBtn = document.getElementById('urp-drawer-save');
     const snapshotBtn = document.getElementById('sysconfig-refresh-snapshot');
     const recoveryButtons = document.querySelectorAll('.urp-routing-recover');
 
     const controller = new AbortController();
     const requestSeq = ++urpVpnCompareState.nextSeq;
     const startedUpdateToken = urpVpnCompareState.lastUpdateToken;
+    const submittedDraftVersion = isPatchUrls ? urpRoutingState.draftBaseVersion.trim() : null;
+    const submittedModeVersion = isPatchMode ? urpRoutingState.configVersion.trim() : null;
     urpRoutingState.request = controller;
     urpRoutingState.requestKind = requestKind;
 
@@ -2474,11 +2639,7 @@ async function requestUrpRouting({
     } else if (isPatchUrls) {
         urpVpnCompareState.pendingConfigSync = false;
         abortUrpVpnCompareRequest(requestSeq);
-        if (fields) fields.disabled = true;
-        if (submitBtn) {
-            submitBtn.disabled = true;
-            submitBtn.textContent = '保存中…';
-        }
+        syncUrpDrawerControls({ saving: true });
         setUrpRoutingMessage('urp-routing-config-status', '正在保存直连地址列表…');
     } else if (isRecovery) {
         setUrpOverviewMessage('正在执行登录验证并恢复线路…');
@@ -2507,35 +2668,41 @@ async function requestUrpRouting({
         } else if (isPatchMode) {
             options.method = 'PATCH';
             options.headers = { 'Content-Type': 'application/json' };
-            const body = { transport: patchTransport };
-            if (urpRoutingState.configVersion) body.config_version = urpRoutingState.configVersion;
-            options.body = JSON.stringify(body);
+            options.body = JSON.stringify({
+                transport: patchTransport,
+                config_version: submittedModeVersion,
+            });
         } else if (isPatchUrls) {
             options.method = 'PATCH';
             options.headers = { 'Content-Type': 'application/json' };
-            const body = { direct_urls: patchDirectUrls };
-            if (urpRoutingState.configVersion) body.config_version = urpRoutingState.configVersion;
-            options.body = JSON.stringify(body);
+            options.body = JSON.stringify({
+                direct_urls: patchDirectUrls,
+                config_version: submittedDraftVersion,
+            });
         }
 
         const response = await adminFetch('/api/admin/urp-routing', options);
         const data = await response.json();
         if (controller.signal.aborted) return;
 
-        // 处理 409 乐观锁配置版本冲突：自动同步最新快照，不破坏用户未保存抽屉编辑
+        // 处理 409 乐观锁配置版本冲突：同步全局最新快照，但锁定冲突草稿，禁止直接沿用新版本重发旧草稿。
         if (response.status === 409 && data?.code === 'config_version_conflict') {
-            if (data.settings) {
-                urpRoutingState.settings = data.settings;
-                urpRoutingState.loaded = true;
-            }
-            if (data.config_version) urpRoutingState.configVersion = data.config_version;
-            if (Array.isArray(data.routes)) urpRoutingState.routes = data.routes;
-            if (Array.isArray(data.lines)) urpRoutingState.lines = data.lines;
-            if (data.v5vpn) urpRoutingState.v5vpn = data.v5vpn;
-            if (data.vpn_comparison) applyVpnComparisonData(data.vpn_comparison);
-            renderUrpOverview({ staleRefresh: false, preserveMessage: true });
-            const conflictMsg = data.message || '线路配置已被其他会话修改，已同步最新快照，请确认后重试。';
             if (isPatchUrls) {
+                urpRoutingState.draftConflict = true;
+            }
+            applyUrpSnapshotState(data, requestSeq, {
+                allowComparison: true,
+                forceFillDraft: false,
+            });
+            if (data.settings) {
+                urpVpnCompareState.expectedConfigKey = canonicalConfigKey(data.settings.direct_urls);
+            }
+            renderUrpOverview({ staleRefresh: false, preserveMessage: true });
+            const conflictMsg = isPatchUrls
+                ? '线路配置已被其他会话更新，当前草稿基于旧版本无法直接保存，请点击「重新加载最新配置」后再编辑提交。'
+                : (data.message || '线路配置已被其他会话修改，已同步最新快照，请确认后重试。');
+            if (isPatchUrls) {
+                syncUrpDrawerControls({ saving: false });
                 setUrpRoutingMessage('urp-routing-config-status', conflictMsg, true);
             } else {
                 setUrpOverviewMessage(conflictMsg, { warning: true });
@@ -2564,64 +2731,50 @@ async function requestUrpRouting({
         }
 
         const savedKey = canonicalConfigKey(data.settings?.direct_urls);
-        const configChanged = urpVpnCompareState.expectedConfigKey !== null && savedKey !== urpVpnCompareState.expectedConfigKey;
+        const configChanged = urpVpnCompareState.expectedConfigKey !== null
+            && savedKey !== null
+            && savedKey !== urpVpnCompareState.expectedConfigKey;
 
-        // 统一顺序判断：已被更新响应取代的旧只读 GET 不得覆盖新配置或对照表，但首屏未加载时允许初始化配置
+        // 统一顺序判断：旧只读 GET 只能补齐缺失字段（如首屏未加载配置），绝不得回退较新快照的 lines/routes/runtime/comparison。
         if (!isMutation && requestSeq < urpVpnCompareState.lastAppliedConfigSeq) {
             if (configChanged) {
                 urpVpnCompareState.pendingConfigSync = true;
                 return;
             }
-            if (!urpRoutingState.loaded && data.settings) {
-                urpRoutingState.settings = data.settings;
-                urpRoutingState.loaded = true;
-                if (data.config_version) urpRoutingState.configVersion = data.config_version;
-                fillUrpRoutingForm(data.settings);
+            const partialApplied = applyUrpSnapshotState(data, requestSeq, {
+                allowComparison: false,
+                forceFillDraft: false,
+            });
+            if (partialApplied.anyApplied) {
+                renderUrpOverview({ staleRefresh: false });
             }
-            if (Array.isArray(data.routes)) urpRoutingState.routes = data.routes;
-            if (Array.isArray(data.lines)) urpRoutingState.lines = data.lines;
-            if (data.v5vpn) urpRoutingState.v5vpn = data.v5vpn;
-            if (data.generated_at) urpRoutingState.generatedAt = data.generated_at;
-            renderUrpOverview({ staleRefresh: false });
             return;
         }
 
-        urpRoutingState.settings = data.settings || urpRoutingState.settings;
-        urpRoutingState.loaded = Boolean(urpRoutingState.settings);
-        if (data.config_version) urpRoutingState.configVersion = data.config_version;
-        if (Array.isArray(data.routes)) urpRoutingState.routes = data.routes;
-        if (Array.isArray(data.lines)) urpRoutingState.lines = data.lines;
-        if (data.v5vpn) urpRoutingState.v5vpn = data.v5vpn;
-        if (data.generated_at) urpRoutingState.generatedAt = data.generated_at;
+        const shouldApplyComparison = isPatchMode || isPatchUrls || configChanged
+            || (!keepComparison && !urpVpnCompareState.request && urpVpnCompareState.lastUpdateToken === startedUpdateToken);
 
-        urpVpnCompareState.expectedConfigKey = savedKey;
-        if (requestSeq > urpVpnCompareState.lastAppliedConfigSeq) {
-            urpVpnCompareState.lastAppliedConfigSeq = requestSeq;
+        applyUrpSnapshotState(data, requestSeq, {
+            allowComparison: shouldApplyComparison && Boolean(data.vpn_comparison),
+            forceFillDraft: isPatchUrls,
+        });
+
+        if (savedKey !== null && requestSeq >= urpVpnCompareState.snapshotSeqs.settings) {
+            urpVpnCompareState.expectedConfigKey = savedKey;
         }
         if (isPatchMode || isPatchUrls || configChanged) {
             abortUrpVpnCompareRequest(requestSeq);
             urpVpnCompareState.lastUpdateToken += 1;
         }
 
-        const shouldApplyComparison = isPatchMode || isPatchUrls || configChanged
-            || (!keepComparison && !urpVpnCompareState.request && urpVpnCompareState.lastUpdateToken === startedUpdateToken);
-
         let comparisonErrorText = '';
-        if (shouldApplyComparison) {
-            if (data.vpn_comparison) {
-                applyVpnComparisonData(data.vpn_comparison);
-            } else if ('vpn_comparison' in data || data.vpn_comparison_error) {
-                comparisonErrorText = data.vpn_comparison_error || '双线路连通状态暂不可用，请稍后刷新。';
-                if (isPatchMode || isPatchUrls || configChanged || !urpVpnCompareState.data) {
-                    applyVpnComparisonData(null);
-                } else {
-                    markUrpOverviewStale(comparisonErrorText);
-                }
+        if (shouldApplyComparison && !data.vpn_comparison && ('vpn_comparison' in data || data.vpn_comparison_error)) {
+            comparisonErrorText = data.vpn_comparison_error || '双线路连通状态暂不可用，请稍后刷新。';
+            if (isPatchMode || isPatchUrls || configChanged || !urpVpnCompareState.data) {
+                applyVpnComparisonData(null);
+            } else {
+                markUrpOverviewStale(comparisonErrorText);
             }
-        }
-
-        if (isPatchUrls || !urpRoutingState.dirty) {
-            if (urpRoutingState.settings) fillUrpRoutingForm(urpRoutingState.settings);
         }
 
         const hasExplicitFeedback = Boolean(comparisonErrorText || recoverResult || isPatchMode || isPatchUrls || data.message);
@@ -2670,11 +2823,7 @@ async function requestUrpRouting({
             urpRoutingState.requestKind = null;
             snapshotBtn?.removeAttribute('aria-disabled');
             document.querySelectorAll('.urp-routing-recover').forEach(btn => btn.removeAttribute('aria-disabled'));
-            if (submitBtn) {
-                submitBtn.disabled = false;
-                submitBtn.textContent = '保存地址列表';
-            }
-            if (fields) fields.disabled = !urpRoutingState.loaded;
+            syncUrpDrawerControls({ saving: false });
             if (urpRoutingState.settings) {
                 renderModeBar(urpRoutingState.settings, { busy: false });
             }

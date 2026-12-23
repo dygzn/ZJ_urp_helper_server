@@ -19,7 +19,7 @@ from flask import current_app, g, has_request_context, request
 from services.personal_schedule_service import effective_schedule, context_user, decode_school_schedule, parse_time, CHINA
 from database import get_db
 from services.config_service import (
-    get_config, get_current_urp_url, load_json_file, normalize_urp_url,
+    get_config, get_current_urp_url, get_urp_routing, load_json_file, normalize_urp_url,
     set_request_urp_url, urp_login_candidates, urp_url_fingerprint, use_config_snapshot,
 )
 from services import urp_routing_store
@@ -392,6 +392,58 @@ def _session_urp_url(username, temporary, candidates, preferred):
     return default
 
 
+def _close_urp_session(urp):
+    session = getattr(urp, 'x', None)
+    close = getattr(session, 'close', None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
+@contextmanager
+def _lease_transport_context(target_url, lease, config=None):
+    """按租约与当前非隔离通道集合配置传输层，禁止回退到隔离中的备用线路。"""
+    from services.urp_transport import use_allowed_transports, use_forced_transport
+    routing_cfg = (config.get('urp_routing') if isinstance(config, dict) else None) or get_urp_routing()
+    mode = routing_cfg.get('transport', 'zerotier')
+    forced = None
+    allowed = None
+    if mode in ('zerotier', 'v5vpn'):
+        forced = mode
+        allowed = (mode,)
+    elif mode == 'auto':
+        if lease is not None and lease.transport == 'v5vpn':
+            forced = 'v5vpn'
+            allowed = ('v5vpn',)
+        else:
+            try:
+                available = urp_routing_store.get_available_transports(target_url, mode='auto')
+            except (OSError, sqlite3.Error):
+                available = ('zerotier', 'v5vpn')
+            if lease is not None and lease.transport == 'zerotier':
+                allowed = ('zerotier', 'v5vpn') if 'v5vpn' in available else ('zerotier',)
+            elif available == ('v5vpn',):
+                forced = 'v5vpn'
+                allowed = ('v5vpn',)
+            elif available:
+                allowed = available
+            else:
+                allowed = ('zerotier',)
+    with use_forced_transport(forced), use_allowed_transports(allowed):
+        yield
+
+
+def _actual_session_transport(urp, lease):
+    from services.urp_transport import get_session_transport
+    default = getattr(lease, 'transport', 'zerotier')
+    session = getattr(urp, 'x', None)
+    if session is None:
+        return getattr(lease, 'transport', None)
+    return get_session_transport(session, default=default)
+
+
 def _try_interactive_login(username, password, candidates, tracked, source, deadline, config):
     from urp import URP_login
     remaining = deadline - time.monotonic()
@@ -412,10 +464,7 @@ def _try_interactive_login(username, password, candidates, tracked, source, dead
             if time.monotonic() >= deadline:
                 result = (False, _LOGIN_TIMEOUT_MESSAGE, None)
             else:
-                from services.urp_transport import use_forced_transport
-                mode = (config.get('urp_routing') or {}).get('transport', 'zerotier')
-                forced = lease.transport if (mode == 'auto' and lease is not None and lease.transport == 'v5vpn') else None
-                with _limit_login_deadline(deadline), use_config_snapshot(config), use_forced_transport(forced):
+                with _limit_login_deadline(deadline), use_config_snapshot(config), _lease_transport_context(target_url, lease, config):
                     helper = URP_login(target_url, username, password, persist_cookies=False)
                     try:
                         result = helper.login()
@@ -442,7 +491,8 @@ def _try_interactive_login(username, password, candidates, tracked, source, dead
         message = _LOGIN_TIMEOUT_MESSAGE
         if getattr(helper, 'waiting_for_upstream', False) is True:
             message = UpstreamUnavailableMessage(message, reason='timeout')
-        _settle_login_route(lease, False, message, release=False)
+        actual_transport = _actual_session_transport(helper, lease)
+        _settle_login_route(lease, False, message, release=False, transport=actual_transport)
         pending.add_done_callback(lambda _: _release_login_route(lease))
         return (False, message, None), target_url, lease
 
@@ -453,8 +503,7 @@ def _try_interactive_login(username, password, candidates, tracked, source, dead
     except Exception:
         logging.getLogger(__name__).warning('教务登录服务异常')
         result = generic_error
-    from services.urp_transport import get_session_transport
-    actual_transport = get_session_transport(helper.x, default=getattr(lease, 'transport', 'zerotier')) if helper is not None else None
+    actual_transport = _actual_session_transport(helper, lease)
     _settle_login_route(lease, result[0], result[1], transport=actual_transport)
     return result, target_url, lease
 
@@ -502,7 +551,7 @@ def urp_login(username, password, persist_cookies=True, url=None):
         except (OSError, sqlite3.Error):
             logging.getLogger(__name__).warning('无法确认全部教务线路状态')
     if all_unavailable:
-        return False, AllLoginRoutesUnavailable(str(message)), None
+        return False, AllLoginRoutesUnavailable(str(message), reason=getattr(message, 'reason', 'unavailable')), None
     return False, message, None
 
 
@@ -547,17 +596,23 @@ def check_login_status(username, password, cookies=None, url=None, *, failed_rou
         current_version = user_cookie_version(username, target_url)
         skip_probe = bool(expired_cookie_version and current_version and current_version == expired_cookie_version)
         login_url, lease = _reserve_login_route(alternatives, tracked, 'automatic') if switch else (None, None)
-        urp = None if login_url else URP_login(target_url, username, password, stored_password=True)
+        urp = None
+        if not login_url:
+            with _lease_transport_context(target_url, None):
+                urp = URP_login(target_url, username, password, stored_password=True)
         if not login_url and not skip_probe and urp.is_logined():
             verified_at = time.time()
             _remember_login(key, verified_at)
             _record_session_verified(username, target_url, verified_at)
             _login_failures.pop(key, None)
-            return True, _LoginDetails(urp.x.cookies.get_dict(), url=target_url)
+            cookies_dict = urp.x.cookies.get_dict()
+            _close_urp_session(urp)
+            return True, _LoginDetails(cookies_dict, url=target_url)
 
         uncertain = False if skip_probe else (getattr(urp, 'login_check_uncertain', False) is True)
         if uncertain and temporary:
             probe_uncertain = bool(getattr(urp, 'probe_uncertain', False))
+            _close_urp_session(urp)
             return _login_failure(
                 key,
                 '教务连接暂不可用，请稍后重试。',
@@ -565,27 +620,35 @@ def check_login_status(username, password, cookies=None, url=None, *, failed_rou
                 probe_uncertain=probe_uncertain,
             )
         if temporary:
+            _close_urp_session(urp)
             return False, {}
 
         if not login_url:
             login_url, lease = _reserve_login_route(candidates, tracked, 'automatic')
             if not login_url:
+                _close_urp_session(urp)
                 return _login_failure(key, _NO_LOGIN_ROUTE, retryable=True)
             invalidate_login_cache(username, target_url)
             # 仅在明确失效时清理 Cookie。切换成绩线路不代表原登录失效。
             if not uncertain:
                 delete_user_cookies(username, target_url)
+        relogin_urp = None
         try:
-            if login_url == target_url:
-                _clear_session_cookies(urp)
-            else:
-                urp = URP_login(login_url, username, password, stored_password=True)
-            success, message, new_cookies = urp.login()
+            _close_urp_session(urp)
+            with _lease_transport_context(login_url, lease):
+                relogin_urp = URP_login(login_url, username, password, stored_password=True)
+                _clear_session_cookies(relogin_urp)
+                success, message, new_cookies = relogin_urp.login()
         except Exception:
-            _settle_login_route(lease, False, None)
+            actual_transport = _actual_session_transport(relogin_urp, lease)
+            _close_urp_session(relogin_urp)
+            _settle_login_route(lease, False, None, transport=actual_transport)
             logging.getLogger(__name__).warning('教务重新登录异常')
             return _login_failure(key, '登录服务暂时出现异常，请稍后重试或联系管理员。', retryable=True)
-        _settle_login_route(lease, success, message)
+        actual_transport = _actual_session_transport(relogin_urp, lease)
+        final_cookies = new_cookies or relogin_urp.x.cookies.get_dict()
+        _close_urp_session(relogin_urp)
+        _settle_login_route(lease, success, message, transport=actual_transport)
         if not success:
             rejected = message in (
                 _LOGIN_FAILURE_MESSAGES['credentials'],
@@ -599,7 +662,7 @@ def check_login_status(username, password, cookies=None, url=None, *, failed_rou
         verified_at = time.time()
         _remember_login(_status_key(username, login_url), verified_at)
         _record_session_verified(username, login_url, verified_at)
-        return True, _LoginDetails(new_cookies or urp.x.cookies.get_dict(), relogged=True, url=login_url)
+        return True, _LoginDetails(final_cookies, relogged=True, url=login_url)
 
 
 def _get_freshman_year():

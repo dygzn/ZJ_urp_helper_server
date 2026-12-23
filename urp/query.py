@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import sqlite3
 import time
 from collections import defaultdict
 from functools import wraps
@@ -23,7 +24,7 @@ from urp.login import (
     _response_text,
 )
 from services.temporary_session_service import user_data_file, current_temporary_session
-from services.config_service import normalize_urp_url, save_json_file
+from services.config_service import get_urp_routing, normalize_urp_url, save_json_file
 from services.urp_transport import configure_urp_transport
 from urp.session_store import load_user_cookies
 
@@ -243,7 +244,15 @@ class URP_query:
         self.url = normalize_urp_url(url)
         self.account = account
         self.x = requests.session()
-        configure_urp_transport(self.x, self.url)
+        allowed_transports = None
+        if get_urp_routing().get('transport') == 'auto':
+            try:
+                from services import urp_routing_store
+                available = urp_routing_store.get_available_transports(self.url, mode='auto')
+                allowed_transports = available if available else ('zerotier',)
+            except (OSError, sqlite3.Error):
+                allowed_transports = None
+        configure_urp_transport(self.x, self.url, allowed_transports=allowed_transports)
         user_cookies, self._cookie_version = load_user_cookies(
             self.account,
             self.url,

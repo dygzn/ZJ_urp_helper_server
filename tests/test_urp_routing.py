@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -343,6 +344,285 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         states = urp_routing_store.get_route_channel_states(self.config['urp_routing'], now=205)
         self.assertEqual(states[DIRECT[0]]['channels']['v5vpn']['status'], 'verified')
         self.assertEqual(states[DIRECT[0]]['channels']['zerotier']['status'], 'quarantined')
+
+    def test_patch_requires_non_empty_config_version_while_post_remains_compatible(self):
+        self.app.register_blueprint(admin_bp)
+        client = self.app.test_client()
+        headers = {'X-Admin-Key': 'test-operations-key'}
+        with patch.dict(os.environ, {'ADMIN_KEY': headers['X-Admin-Key']}), \
+                patch('services.config_service.CONFIG_FILE', str(self.root / 'config.json')):
+            config_service.save_config(self.config)
+            for bad_payload in (
+                {'direct_urls': []},
+                {'direct_urls': [], 'config_version': ''},
+                {'direct_urls': [], 'config_version': '   '},
+                {'transport': 'auto'},
+            ):
+                res = client.patch('/api/admin/urp-routing', headers=headers, json=bad_payload)
+                self.assertEqual(res.status_code, 400)
+                self.assertFalse(res.json['success'])
+            # 确认全站直连线路未被清空
+            saved = config_service.get_urp_routing(fresh=True)
+            self.assertEqual(len(saved['direct_urls']), len(DIRECT))
+            # 旧版 POST 无 config_version 保持兼容
+            post_res = client.post('/api/admin/urp-routing', headers=headers, json=saved)
+            self.assertEqual(post_res.status_code, 200)
+
+    def test_auto_relogin_same_url_and_query_honor_v5vpn_lease_without_touching_quarantined_zerotier(self):
+        import socket
+        from services import urp_transport
+        from urp.session_store import save_user_cookies
+
+        runtime_dir = self.root / 'v5vpn'
+        runtime_dir.mkdir()
+        (runtime_dir / 'status.json').write_text(json.dumps({
+            'online': True, 'ports': [9001], 'latency_ms': 15, 'checked_at': int(time.time()),
+        }), encoding='utf-8')
+        self.config['urp_routing'] = {
+            'transport': 'auto',
+            'direct_urls': [{'url': DIRECT[0], 'enabled': True}],
+        }
+        # 9001: ZeroTier 隔离，V5VPN 已验证
+        urp_routing_store.finish_route_probe(urp_routing_store.claim_route_probe(DIRECT[0], now=100, transport='zerotier'), success=False)
+        urp_routing_store.finish_route_probe(urp_routing_store.claim_route_probe(DIRECT[0], now=161, transport='v5vpn'), success=True)
+        save_user_cookies('student', DIRECT[0], {'JSESSIONID': 'expired'})
+
+        observed = []
+
+        class SpyLogin:
+            def __init__(self, url, account, password, **kwargs):
+                self.url = url
+                self.x = requests.Session()
+                urp_transport.configure_urp_transport(self.x, self.url)
+                self.login_check_uncertain = False
+                observed.append((url, urp_transport.get_session_transport(self.x)))
+
+            def is_logined(self):
+                return False
+
+            def login(self):
+                self.x.cookies.set('JSESSIONID', 'fresh-v5')
+                return True, '登录成功', {'JSESSIONID': 'fresh-v5'}
+
+        with patch.object(urp_transport, '_RUNTIME', runtime_dir), \
+                self.app.test_request_context(), \
+                patch('urp.URP_login', SpyLogin):
+            ok, details = urp_service.check_login_status('student', 'pw')
+            self.assertTrue(ok)
+            self.assertEqual(details.url, DIRECT[0])
+            # 探测与自动重登均严格走 v5vpn，绝不走已隔离的 zerotier
+            self.assertTrue(observed)
+            self.assertTrue(all(ch == 'v5vpn' for _, ch in observed), msg=f'observed={observed}')
+
+            # 后续独立新建的 URP_query 也直接选用 v5vpn，不重试已隔离直连
+            query = URP_query(DIRECT[0], 'student')
+            self.addCleanup(query.x.close)
+            self.assertEqual(urp_transport.get_session_transport(query.x), 'v5vpn')
+            # 模拟直连抛出断言异常，证明 V5VPN 查询绝不触碰直连 TCP
+            listener = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+            listener.bind(str(runtime_dir / '9001.sock'))
+            listener.listen(2)
+            listener.settimeout(2)
+
+            def serve_once():
+                with listener.accept()[0] as conn:
+                    conn.settimeout(2)
+                    conn.recv(4096)
+                    conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok')
+
+            worker = threading.Thread(target=serve_once, daemon=True)
+            worker.start()
+            self.addCleanup(worker.join, 2)
+            with patch('urllib3.connection.HTTPConnection._new_conn', side_effect=AssertionError('不应尝试已隔离的 ZeroTier')):
+                resp = query.x.get(DIRECT[0], timeout=2)
+            self.assertEqual(resp.text, 'ok')
+
+    def test_auto_relogin_cross_url_switch_and_query_use_target_v5vpn_channel(self):
+        from services import urp_transport
+        from urp.session_store import save_user_cookies
+
+        runtime_dir = self.root / 'v5vpn-cross'
+        runtime_dir.mkdir()
+        (runtime_dir / 'status.json').write_text(json.dumps({
+            'online': True, 'ports': [9001, 9002], 'latency_ms': 15, 'checked_at': int(time.time()),
+        }), encoding='utf-8')
+        self.config['urp_routing'] = {
+            'transport': 'auto',
+            'direct_urls': [
+                {'url': DIRECT[0], 'enabled': True},
+                {'url': DIRECT[1], 'enabled': True},
+            ],
+        }
+        # 9001 原来已验证，9002 的 ZeroTier 已隔离而 V5VPN 已验证
+        urp_routing_store.finish_route_probe(urp_routing_store.claim_route_probe(DIRECT[0], now=100, transport='zerotier'), success=True)
+        urp_routing_store.finish_route_probe(urp_routing_store.claim_route_probe(DIRECT[1], now=161, transport='zerotier'), success=False)
+        urp_routing_store.finish_route_probe(urp_routing_store.claim_route_probe(DIRECT[1], now=222, transport='v5vpn'), success=True)
+        urp_routing_store.remember_affinity('student', DIRECT[0], 230)
+        save_user_cookies('student', DIRECT[0], {'JSESSIONID': 'old-9001'})
+
+        relogin_seen = []
+
+        class CrossUrlLogin:
+            def __init__(self, url, account, password, **kwargs):
+                self.url = url
+                self.x = requests.Session()
+                urp_transport.configure_urp_transport(self.x, self.url)
+                relogin_seen.append((url, urp_transport.get_session_transport(self.x)))
+
+            def login(self):
+                self.x.cookies.set('JSESSIONID', 'fresh-9002-v5')
+                return True, '登录成功', {'JSESSIONID': 'fresh-9002-v5'}
+
+        with patch.object(urp_transport, '_RUNTIME', runtime_dir), \
+                self.app.test_request_context(), \
+                patch('urp.URP_login', CrossUrlLogin):
+            ok, details = urp_service.check_login_status('student', 'pw', failed_route=DIRECT[0])
+            self.assertTrue(ok)
+            self.assertEqual(details.url, DIRECT[1])
+            self.assertEqual(relogin_seen, [(DIRECT[1], 'v5vpn')])
+
+            query_9002 = URP_query(DIRECT[1], 'student')
+            self.addCleanup(query_9002.x.close)
+            self.assertEqual(urp_transport.get_session_transport(query_9002.x), 'v5vpn')
+
+    def test_interactive_login_never_falls_back_to_quarantined_v5vpn(self):
+        from urllib3.exceptions import NewConnectionError
+        from services import urp_transport
+
+        runtime_dir = self.root / 'v5vpn-q'
+        runtime_dir.mkdir()
+        (runtime_dir / 'status.json').write_text(json.dumps({
+            'online': True, 'ports': [9001], 'latency_ms': 12, 'checked_at': int(time.time()),
+        }), encoding='utf-8')
+        self.config['urp_routing'] = {
+            'transport': 'auto',
+            'direct_urls': [{'url': DIRECT[0], 'enabled': True}],
+        }
+        # ZeroTier 已验证，V5VPN 已隔离（但守护进程仍在线）
+        urp_routing_store.finish_route_probe(urp_routing_store.claim_route_probe(DIRECT[0], now=100, transport='zerotier'), success=True)
+        urp_routing_store.finish_route_probe(urp_routing_store.claim_route_probe(DIRECT[0], now=161, transport='v5vpn'), success=False)
+
+        with patch.object(urp_transport, '_RUNTIME', runtime_dir), \
+                self.app.test_request_context(), \
+                patch('urllib3.connection.HTTPConnection._new_conn', side_effect=NewConnectionError(None, 'zt down')), \
+                patch.object(urp_transport._V5Connection, '_new_conn', side_effect=AssertionError('禁止回退已隔离的 V5VPN')):
+            ok, msg, cookies = urp_service.urp_login('student', 'pw', persist_cookies=False)
+
+        self.assertFalse(ok)
+        self.assertIsNone(cookies)
+        self.assertIsInstance(msg, UpstreamUnavailableMessage)
+        states = urp_routing_store.get_route_channel_states(self.config['urp_routing'])
+        self.assertEqual(states[DIRECT[0]]['channels']['zerotier']['status'], 'quarantined')
+        self.assertEqual(states[DIRECT[0]]['channels']['v5vpn']['status'], 'quarantined')
+
+    def test_interactive_login_timeout_after_v5vpn_fallback_quarantines_v5vpn_not_zerotier(self):
+        import socket
+        from urllib3.exceptions import NewConnectionError
+        from services import urp_transport
+
+        runtime_dir = self.root / 'v5vpn-timeout'
+        runtime_dir.mkdir()
+        (runtime_dir / 'status.json').write_text(json.dumps({
+            'online': True, 'ports': [9001], 'latency_ms': 12, 'checked_at': int(time.time()),
+        }), encoding='utf-8')
+        self.config['urp_routing'] = {
+            'transport': 'auto',
+            'direct_urls': [{'url': DIRECT[0], 'enabled': True}],
+        }
+        # ZeroTier 与 V5VPN 均已验证，允许直连建连失败后回退 V5VPN
+        urp_routing_store.finish_route_probe(urp_routing_store.claim_route_probe(DIRECT[0], now=100, transport='zerotier'), success=True)
+        urp_routing_store.finish_route_probe(urp_routing_store.claim_route_probe(DIRECT[0], now=161, transport='v5vpn'), success=True)
+
+        listener = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        listener.bind(str(runtime_dir / '9001.sock'))
+        listener.listen(2)
+        listener.settimeout(3)
+        release_socket = threading.Event()
+
+        def hang_upstream():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(2)
+                try:
+                    conn.recv(4096)
+                except OSError:
+                    pass
+                release_socket.wait(3)
+
+        worker = threading.Thread(target=hang_upstream, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 3)
+        self.addCleanup(release_socket.set)
+
+        try:
+            with patch.object(urp_transport, '_RUNTIME', runtime_dir), \
+                    self.app.test_request_context(), \
+                    patch.object(urp_service, 'INTERACTIVE_LOGIN_TIMEOUT', 0.25), \
+                    patch('urllib3.connection.HTTPConnection._new_conn', side_effect=NewConnectionError(None, 'zt connect refused')):
+                ok, msg, cookies = urp_service.urp_login('student', 'pw', persist_cookies=False)
+        finally:
+            release_socket.set()
+
+        self.assertFalse(ok)
+        self.assertIsNone(cookies)
+        self.assertIsInstance(msg, UpstreamUnavailableMessage)
+        self.assertEqual(msg.reason, 'timeout')
+        # 切入 V5VPN 后等待上游超时：必须隔离 v5vpn，不得把 zerotier 记反隔离！
+        states = urp_routing_store.get_route_channel_states(self.config['urp_routing'])
+        self.assertEqual(states[DIRECT[0]]['channels']['v5vpn']['status'], 'quarantined')
+        self.assertEqual(states[DIRECT[0]]['channels']['zerotier']['status'], 'verified')
+
+    def test_v6_db_get_and_vpn_health_post_never_migrate_or_clear_route_verification(self):
+        import sqlite3
+        from contextlib import closing
+        from services import urp_vpn_health
+
+        db_path = self.root / 'v6_routing.db'
+        with closing(sqlite3.connect(db_path)) as conn, conn:
+            conn.executescript('''
+                CREATE TABLE login_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, source TEXT NOT NULL,
+                    started_at REAL NOT NULL, released INTEGER NOT NULL DEFAULT 0, outcome TEXT, latency_ms INTEGER
+                );
+                CREATE TABLE route_health (url TEXT PRIMARY KEY, consecutive_failures INTEGER NOT NULL, cooldown_until REAL, probe_id INTEGER);
+                CREATE TABLE login_affinity (digest BLOB PRIMARY KEY, url TEXT NOT NULL, started_at REAL NOT NULL);
+                CREATE TABLE route_verification (url TEXT PRIMARY KEY, state TEXT NOT NULL, checked_at REAL NOT NULL);
+                CREATE TABLE route_probe_lock (id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, started_at REAL NOT NULL);
+                CREATE TABLE route_probe_history (url TEXT PRIMARY KEY, attempted_at REAL NOT NULL);
+                CREATE TABLE route_probe_pause (id INTEGER PRIMARY KEY CHECK (id = 1), until_at REAL NOT NULL);
+                CREATE TABLE manual_probe_pause (id INTEGER PRIMARY KEY CHECK (id = 1), until_at REAL NOT NULL);
+                CREATE TABLE vpn_line_health (transport TEXT NOT NULL, url TEXT NOT NULL, status TEXT NOT NULL, checked_at REAL NOT NULL, latency_ms INTEGER, reason TEXT NOT NULL DEFAULT '', PRIMARY KEY (transport, url));
+                CREATE TABLE vpn_line_invalidations (transport TEXT NOT NULL, url TEXT NOT NULL, invalidated_at REAL NOT NULL, PRIMARY KEY (transport, url));
+                PRAGMA user_version = 6;
+            ''')
+            conn.execute('INSERT INTO route_verification VALUES (?, ?, ?)', (DIRECT[0], 'verified', 1700000000.0))
+
+        self.app.register_blueprint(admin_bp)
+        client = self.app.test_client()
+        headers = {'X-Admin-Key': 'test-operations-key'}
+        with patch.dict(os.environ, {'ADMIN_KEY': 'test-operations-key', 'URP_ROUTING_DB_PATH': str(db_path)}), \
+                patch.object(urp_vpn_health, 'probe_zerotier_url', return_value={'status': 'ok', 'latency_ms': 10, 'reason': ''}):
+            get_resp = client.get('/api/admin/urp-routing', headers=headers)
+            self.assertEqual(get_resp.status_code, 200)
+            self.assertTrue(get_resp.json.get('store_migration_required'))
+            health_get = client.get('/api/admin/urp-routing/vpn-health', headers=headers)
+            self.assertEqual(health_get.status_code, 200)
+            health_post = client.post('/api/admin/urp-routing/vpn-health', headers=headers)
+            self.assertEqual(health_post.status_code, 200)
+
+        with closing(sqlite3.connect(db_path)) as conn:
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 6)
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM route_verification').fetchone()[0], 1)
+
+        # 空路径下 GET 绝不创建文件
+        missing_db = self.root / 'missing_routing.db'
+        with patch.dict(os.environ, {'ADMIN_KEY': 'test-operations-key', 'URP_ROUTING_DB_PATH': str(missing_db)}):
+            resp = client.get('/api/admin/urp-routing', headers=headers)
+            self.assertEqual(resp.status_code, 200)
+            self.assertFalse(missing_db.exists())
 
 
 if __name__ == '__main__':

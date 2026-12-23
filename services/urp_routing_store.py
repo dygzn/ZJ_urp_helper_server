@@ -8,6 +8,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 
 _DEFAULT_PATH = Path(__file__).resolve().parents[1] / 'data' / 'urp_routing.db'
@@ -25,8 +26,17 @@ _PROBE_INTERVAL = 60
 _ROUTE_RECHECK_INTERVAL = 300
 _ROUTE_VERIFICATION_TTL = 900
 _PHYSICAL_TRANSPORTS = frozenset({'zerotier', 'v5vpn'})
+ROUTING_STORE_SCHEMA_VERSION = 7
 VPN_HEALTH_COOLDOWN_SECONDS = 30
 VPN_HEALTH_LEASE_SECONDS = 25
+
+
+class RoutingStoreMigrationRequired(sqlite3.OperationalError):
+    """现有教务线路状态库版本低于 v7，需由启动或显式迁移步骤升级。"""
+
+
+class VpnHealthLeaseLostError(RuntimeError):
+    """当前探活任务已失去跨进程租约锁，禁止继续落库。"""
 
 _SCHEMA = '''
 BEGIN IMMEDIATE;
@@ -69,6 +79,129 @@ class LoginLease:
 def _table_columns(connection, table_name):
     rows = connection.execute(f'PRAGMA table_info({table_name})').fetchall()
     return {row['name'] for row in rows}
+
+
+def _table_exists(connection, table_name):
+    return connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone() is not None
+
+
+def _ensure_vpn_health_lock_table(connection):
+    connection.execute('''
+        CREATE TABLE IF NOT EXISTS vpn_health_probe_lock (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            owner TEXT NOT NULL DEFAULT '',
+            started_at REAL NOT NULL DEFAULT 0,
+            lease_until REAL NOT NULL DEFAULT 0,
+            last_completed_at REAL NOT NULL DEFAULT 0,
+            pending_reprobe INTEGER NOT NULL DEFAULT 0
+        )
+    ''')
+    lock_cols = _table_columns(connection, 'vpn_health_probe_lock')
+    if 'pending_reprobe' not in lock_cols:
+        connection.execute('ALTER TABLE vpn_health_probe_lock ADD COLUMN pending_reprobe INTEGER NOT NULL DEFAULT 0')
+
+
+def _create_fresh_v7_schema(connection):
+    """仅对全新空库（user_version=0）直接建立 v7 表结构。"""
+    connection.execute('BEGIN IMMEDIATE')
+    try:
+        connection.execute('''
+            CREATE TABLE IF NOT EXISTS login_attempts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url TEXT NOT NULL,
+                source TEXT NOT NULL,
+                started_at REAL NOT NULL,
+                released INTEGER NOT NULL DEFAULT 0,
+                outcome TEXT,
+                latency_ms INTEGER
+            )
+        ''')
+        connection.execute('CREATE INDEX IF NOT EXISTS login_attempts_by_time ON login_attempts (started_at)')
+        connection.execute('CREATE INDEX IF NOT EXISTS login_attempts_by_route ON login_attempts (url, started_at)')
+        connection.execute(
+            'CREATE INDEX IF NOT EXISTS login_attempts_active ON login_attempts (url, started_at) WHERE released = 0'
+        )
+        connection.execute('''
+            CREATE TABLE IF NOT EXISTS route_health (
+                url TEXT PRIMARY KEY,
+                consecutive_failures INTEGER NOT NULL,
+                cooldown_until REAL,
+                probe_id INTEGER
+            )
+        ''')
+        connection.execute('''
+            CREATE TABLE IF NOT EXISTS login_affinity (
+                digest BLOB PRIMARY KEY,
+                url TEXT NOT NULL,
+                started_at REAL NOT NULL
+            )
+        ''')
+        connection.execute('''
+            CREATE TABLE IF NOT EXISTS route_verification (
+                transport TEXT NOT NULL,
+                url TEXT NOT NULL,
+                state TEXT NOT NULL,
+                checked_at REAL NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (transport, url)
+            )
+        ''')
+        connection.execute('''
+            CREATE TABLE IF NOT EXISTS route_probe_lock (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                transport TEXT NOT NULL DEFAULT 'zerotier',
+                url TEXT NOT NULL,
+                started_at REAL NOT NULL
+            )
+        ''')
+        connection.execute('''
+            CREATE TABLE IF NOT EXISTS route_probe_history (
+                transport TEXT NOT NULL,
+                url TEXT NOT NULL,
+                attempted_at REAL NOT NULL,
+                PRIMARY KEY (transport, url)
+            )
+        ''')
+        connection.execute('''
+            CREATE TABLE IF NOT EXISTS route_probe_pause (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                until_at REAL NOT NULL
+            )
+        ''')
+        connection.execute('''
+            CREATE TABLE IF NOT EXISTS manual_probe_pause (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                until_at REAL NOT NULL
+            )
+        ''')
+        connection.execute('''
+            CREATE TABLE IF NOT EXISTS vpn_line_health (
+                transport TEXT NOT NULL,
+                url TEXT NOT NULL,
+                status TEXT NOT NULL,
+                checked_at REAL NOT NULL,
+                latency_ms INTEGER,
+                reason TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (transport, url)
+            )
+        ''')
+        connection.execute('''
+            CREATE TABLE IF NOT EXISTS vpn_line_invalidations (
+                transport TEXT NOT NULL,
+                url TEXT NOT NULL,
+                invalidated_at REAL NOT NULL,
+                PRIMARY KEY (transport, url)
+            )
+        ''')
+        _ensure_vpn_health_lock_table(connection)
+        connection.execute(f'PRAGMA user_version = {ROUTING_STORE_SCHEMA_VERSION}')
+        connection.execute('COMMIT')
+    except Exception:
+        connection.execute('ROLLBACK')
+        raise
 
 
 def _migrate_to_v7(connection):
@@ -144,16 +277,8 @@ def _migrate_to_v7(connection):
             ''')
             connection.execute('DROP TABLE route_probe_history_legacy_v6')
 
-        connection.execute('''
-            CREATE TABLE IF NOT EXISTS vpn_health_probe_lock (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                owner TEXT NOT NULL DEFAULT '',
-                started_at REAL NOT NULL DEFAULT 0,
-                lease_until REAL NOT NULL DEFAULT 0,
-                last_completed_at REAL NOT NULL DEFAULT 0
-            )
-        ''')
-        connection.execute('PRAGMA user_version = 7')
+        _ensure_vpn_health_lock_table(connection)
+        connection.execute(f'PRAGMA user_version = {ROUTING_STORE_SCHEMA_VERSION}')
         connection.execute('COMMIT')
     except Exception:
         connection.execute('ROLLBACK')
@@ -164,26 +289,47 @@ def _resolve_db_path(db_path=None):
     return Path(db_path or os.environ.get('URP_ROUTING_DB_PATH') or _DEFAULT_PATH)
 
 
-@contextmanager
-def _transaction(*, write=False, db_path=None, require_existing=False):
+def _sqlite_uri(path, mode):
+    return f'file:{quote(path.as_posix(), safe="/")}?mode={mode}'
+
+
+def initialize_routing_store(*, db_path=None):
+    """显式初始化或幂等升级教务线路状态库至 v7（应在应用启动或显式部署迁移时调用）。"""
     path = _resolve_db_path(db_path)
-    if require_existing:
-        if not path.exists():
-            raise FileNotFoundError(str(path))
-        conn_target = f'file:{path.as_posix()}?mode=rw'
-        conn_kwargs = {'uri': True}
-    else:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        conn_target = path
-        conn_kwargs = {}
-    with closing(sqlite3.connect(conn_target, timeout=0.15, isolation_level=None, **conn_kwargs)) as connection, connection:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=0.5, isolation_level=None)) as connection, connection:
         connection.row_factory = sqlite3.Row
-        version = connection.execute('PRAGMA user_version').fetchone()[0]
+        previous_version = connection.execute('PRAGMA user_version').fetchone()[0]
+        version = previous_version
         if version == 0:
-            connection.executescript(_SCHEMA)
+            _create_fresh_v7_schema(connection)
+            return {'version': ROUTING_STORE_SCHEMA_VERSION, 'migrated_from': 0}
         if version < 4:
             connection.executescript('''
                 BEGIN IMMEDIATE;
+                CREATE TABLE IF NOT EXISTS login_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    url TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    started_at REAL NOT NULL,
+                    released INTEGER NOT NULL DEFAULT 0,
+                    outcome TEXT,
+                    latency_ms INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS login_attempts_by_time ON login_attempts (started_at);
+                CREATE INDEX IF NOT EXISTS login_attempts_by_route ON login_attempts (url, started_at);
+                CREATE INDEX IF NOT EXISTS login_attempts_active ON login_attempts (url, started_at) WHERE released = 0;
+                CREATE TABLE IF NOT EXISTS route_health (
+                    url TEXT PRIMARY KEY,
+                    consecutive_failures INTEGER NOT NULL,
+                    cooldown_until REAL,
+                    probe_id INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS login_affinity (
+                    digest BLOB PRIMARY KEY,
+                    url TEXT NOT NULL,
+                    started_at REAL NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS route_verification (
                     url TEXT PRIMARY KEY, state TEXT NOT NULL, checked_at REAL NOT NULL
                 );
@@ -202,6 +348,7 @@ def _transaction(*, write=False, db_path=None, require_existing=False):
                 PRAGMA user_version = 4;
                 COMMIT;
             ''')
+            version = 4
         if version < 5:
             connection.executescript('''
                 BEGIN IMMEDIATE;
@@ -217,6 +364,7 @@ def _transaction(*, write=False, db_path=None, require_existing=False):
                 PRAGMA user_version = 5;
                 COMMIT;
             ''')
+            version = 5
         if version < 6:
             connection.executescript('''
                 BEGIN IMMEDIATE;
@@ -229,9 +377,107 @@ def _transaction(*, write=False, db_path=None, require_existing=False):
                 PRAGMA user_version = 6;
                 COMMIT;
             ''')
-        if version < 7:
+            version = 6
+        if version < ROUTING_STORE_SCHEMA_VERSION:
             _migrate_to_v7(connection)
-        connection.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
+        else:
+            connection.execute('BEGIN IMMEDIATE')
+            try:
+                _ensure_vpn_health_lock_table(connection)
+                connection.execute('COMMIT')
+            except Exception:
+                connection.execute('ROLLBACK')
+                raise
+    return {'version': ROUTING_STORE_SCHEMA_VERSION, 'migrated_from': previous_version}
+
+
+migrate_routing_store = initialize_routing_store
+
+
+@contextmanager
+def _read_connection(*, db_path=None, require_existing=False):
+    """严格只读连接：库文件不存在时不建库，存在时以 SQLite URI mode=ro 打开，绝不写库或迁移。"""
+    path = _resolve_db_path(db_path)
+    if not path.exists():
+        if require_existing:
+            raise FileNotFoundError(str(path))
+        yield None, 0
+        return
+    with closing(sqlite3.connect(
+        _sqlite_uri(path, 'ro'), timeout=0.15, isolation_level=None, uri=True,
+    )) as connection, connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute('BEGIN')
+        version = connection.execute('PRAGMA user_version').fetchone()[0]
+        yield connection, version
+
+
+def get_routing_store_schema_status(*, db_path=None):
+    """只读检查状态库存在性与 schema 版本，绝不建库、绝不迁移。"""
+    path = _resolve_db_path(db_path)
+    if not path.exists():
+        return {
+            'exists': False,
+            'version': 0,
+            'target_version': ROUTING_STORE_SCHEMA_VERSION,
+            'needs_migration': False,
+        }
+    with _read_connection(db_path=db_path) as (connection, version):
+        return {
+            'exists': connection is not None,
+            'version': int(version),
+            'target_version': ROUTING_STORE_SCHEMA_VERSION,
+            'needs_migration': 0 < int(version) < ROUTING_STORE_SCHEMA_VERSION,
+        }
+
+
+@contextmanager
+def _transaction(*, write=False, db_path=None, require_existing=False, vpn_health_only=False):
+    if not write:
+        with _read_connection(db_path=db_path, require_existing=require_existing) as (connection, _version):
+            yield connection
+        return
+    path = _resolve_db_path(db_path)
+    if require_existing:
+        if not path.exists():
+            raise FileNotFoundError(str(path))
+        conn_target = _sqlite_uri(path, 'rw')
+        conn_kwargs = {'uri': True}
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn_target = path
+        conn_kwargs = {}
+    with closing(sqlite3.connect(conn_target, timeout=0.15, isolation_level=None, **conn_kwargs)) as connection, connection:
+        connection.row_factory = sqlite3.Row
+        version = connection.execute('PRAGMA user_version').fetchone()[0]
+        if version == 0:
+            _create_fresh_v7_schema(connection)
+            version = ROUTING_STORE_SCHEMA_VERSION
+        elif version < ROUTING_STORE_SCHEMA_VERSION:
+            if vpn_health_only and version >= 6:
+                # 在未显式迁移的 v6 旧库上执行无凭据探活：绝不触碰 route_verification，绝不升 user_version。
+                connection.execute('BEGIN IMMEDIATE')
+                try:
+                    _ensure_vpn_health_lock_table(connection)
+                    connection.execute('COMMIT')
+                except Exception:
+                    connection.execute('ROLLBACK')
+                    raise
+            else:
+                raise RoutingStoreMigrationRequired(
+                    f'教务线路状态库当前为 v{version}，需显式执行迁移初始化至 v{ROUTING_STORE_SCHEMA_VERSION}。'
+                )
+        elif vpn_health_only:
+            lock_cols = _table_columns(connection, 'vpn_health_probe_lock')
+            if not lock_cols or 'pending_reprobe' not in lock_cols:
+                connection.execute('BEGIN IMMEDIATE')
+                try:
+                    _ensure_vpn_health_lock_table(connection)
+                    connection.execute('COMMIT')
+                except Exception:
+                    connection.execute('ROLLBACK')
+                    raise
+        connection.execute('BEGIN IMMEDIATE')
         yield connection
 
 
@@ -292,7 +538,9 @@ def can_probe_url(url):
     )
 
 
-def _verified_detail(connection, transport, url, *, now=None):
+def _verified_detail(connection, transport, url, *, now=None, schema_version=ROUTING_STORE_SCHEMA_VERSION):
+    if connection is None or schema_version < ROUTING_STORE_SCHEMA_VERSION:
+        return {'status': 'unverified', 'checked_at': None, 'reason': ''}
     phys = _normalize_physical_transport(transport)
     row = connection.execute(
         'SELECT state, checked_at, reason FROM route_verification WHERE transport = ? AND url = ?',
@@ -310,8 +558,8 @@ def _verified_detail(connection, transport, url, *, now=None):
     return {'status': row['state'], 'checked_at': checked_at, 'reason': reason}
 
 
-def _verified_status(connection, transport, url, *, now=None):
-    return _verified_detail(connection, transport, url, now=now)['status']
+def _verified_status(connection, transport, url, *, now=None, schema_version=ROUTING_STORE_SCHEMA_VERSION):
+    return _verified_detail(connection, transport, url, now=now, schema_version=schema_version)['status']
 
 
 def _verification_record(connection, transport, url, state, now, *, reason=''):
@@ -485,25 +733,56 @@ def all_routes_in_cooldown(urls, *, now=None, require_verified=None, transport=N
         return False
     require_verified = verification_enabled(urls=urls) if require_verified is None else require_verified
     placeholders = ','.join('?' for _ in urls)
-    with _transaction() as connection:
+    with _read_connection() as (connection, version):
+        if connection is None or version == 0:
+            return False
         if require_verified:
+            if version < ROUTING_STORE_SCHEMA_VERSION:
+                return False
             mode = _active_mode(transport)
             if mode in _PHYSICAL_TRANSPORTS:
-                return all(_verified_status(connection, mode, url) == 'quarantined' for url in urls)
+                return all(_verified_status(connection, mode, url, schema_version=version) == 'quarantined' for url in urls)
             v5_ports = _v5vpn_online_ports(now) if v5vpn_ports is None else frozenset(v5vpn_ports)
             for url in urls:
-                zt_q = _verified_status(connection, 'zerotier', url) == 'quarantined'
+                zt_q = _verified_status(connection, 'zerotier', url, schema_version=version) == 'quarantined'
                 if not zt_q:
                     return False
-                if _auto_v5_applicable(url, v5_ports) and _verified_status(connection, 'v5vpn', url) != 'quarantined':
+                if _auto_v5_applicable(url, v5_ports) and _verified_status(connection, 'v5vpn', url, schema_version=version) != 'quarantined':
                     return False
             return True
+        if not _table_exists(connection, 'route_health'):
+            return False
         now = time.time() if now is None else now
         failures = connection.execute(
             f'SELECT COUNT(*) FROM route_health WHERE url IN ({placeholders}) AND cooldown_until > ?',
             (*urls, now),
         ).fetchone()[0]
     return failures == len(urls)
+
+
+def get_available_transports(url, *, mode=None, now=None, v5vpn_ports=None, db_path=None):
+    """只读返回指定线路在当前模式下未处于隔离态的可用物理通道有序元组（zerotier 优先于 v5vpn）。"""
+    from services.config_service import normalize_urp_url
+    normalized = normalize_urp_url(url)
+    active_mode = _active_mode(mode)
+    with _read_connection(db_path=db_path) as (connection, version):
+        if active_mode in _PHYSICAL_TRANSPORTS:
+            if connection is None or version < ROUTING_STORE_SCHEMA_VERSION:
+                return (active_mode,)
+            if _verified_status(connection, active_mode, normalized, schema_version=version) == 'quarantined':
+                return ()
+            return (active_mode,)
+
+        v5_ports = _v5vpn_online_ports(now) if v5vpn_ports is None else frozenset(v5vpn_ports)
+        v5_ok = _auto_v5_applicable(normalized, v5_ports)
+        if connection is None or version < ROUTING_STORE_SCHEMA_VERSION:
+            return ('zerotier', 'v5vpn') if v5_ok else ('zerotier',)
+        available = []
+        if _verified_status(connection, 'zerotier', normalized, schema_version=version) != 'quarantined':
+            available.append('zerotier')
+        if v5_ok and _verified_status(connection, 'v5vpn', normalized, schema_version=version) != 'quarantined':
+            available.append('v5vpn')
+        return tuple(available)
 
 
 def _in_flight(connection, url, now):
@@ -653,7 +932,9 @@ def get_affinity(identity):
     if not identity:
         return None
     digest = hashlib.sha256(identity.encode('utf-8')).digest()
-    with _transaction() as connection:
+    with _read_connection() as (connection, version):
+        if connection is None or version < 1 or not _table_exists(connection, 'login_affinity'):
+            return None
         affinity = connection.execute('SELECT url FROM login_affinity WHERE digest = ?', (digest,)).fetchone()
     return affinity['url'] if affinity else None
 
@@ -670,7 +951,22 @@ def remember_affinity(identity, url, started_at):
         ''', (digest, url, started_at))
 
 
+def _empty_route_metrics():
+    return {
+        'in_flight': 0,
+        'attempts_15m': 0,
+        'attempts_today': 0,
+        'success_15m': 0,
+        'timeouts_15m': 0,
+        'failures_15m': 0,
+        'rejections_15m': 0,
+        'p95_ms': None,
+    }
+
+
 def _route_metrics(connection, url, now, today):
+    if connection is None or not _table_exists(connection, 'login_attempts'):
+        return _empty_route_metrics()
     recent = now - _METRIC_WINDOW
     counts = connection.execute('''
         SELECT COUNT(CASE WHEN started_at >= :recent THEN 1 END) AS attempts_15m,
@@ -693,9 +989,12 @@ def _route_metrics(connection, url, now, today):
     }
 
 
-def _evaluate_effective_channel(connection, url, enabled, mode, now, v5_ports, *, require_verified=True):
-    zt_detail = _verified_detail(connection, 'zerotier', url, now=now)
-    v5_detail = _verified_detail(connection, 'v5vpn', url, now=now)
+def _evaluate_effective_channel(
+    connection, url, enabled, mode, now, v5_ports, *,
+    require_verified=True, schema_version=ROUTING_STORE_SCHEMA_VERSION,
+):
+    zt_detail = _verified_detail(connection, 'zerotier', url, now=now, schema_version=schema_version)
+    v5_detail = _verified_detail(connection, 'v5vpn', url, now=now, schema_version=schema_version)
     v5_ok = _auto_v5_applicable(url, v5_ports)
 
     if not enabled:
@@ -710,7 +1009,8 @@ def _evaluate_effective_channel(connection, url, enabled, mode, now, v5_ports, *
         }
 
     if not require_verified:
-        status = _status(_health(connection, url, now), now)
+        health = _health(connection, url, now) if (connection is not None and _table_exists(connection, 'route_health')) else None
+        status = _status(health, now)
         return {
             'status': status,
             'effective_transport': _normalize_physical_transport(mode),
@@ -799,7 +1099,7 @@ def _evaluate_effective_channel(connection, url, enabled, mode, now, v5_ports, *
 
 
 def get_login_metrics(settings, *, now=None, require_verified=None, v5vpn_ports=None):
-    """读取当前配置下各条路径的一致快照，今日统计按上海时间零点滚动。"""
+    """只读返回当前配置下各条路径的一致快照，今日统计按上海时间零点滚动，绝不建库或触发迁移。"""
     now = time.time() if now is None else now
     today = datetime.fromtimestamp(now, _SHANGHAI_TIME).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     routes = [(item['url'], 'direct', item['enabled']) for item in settings['direct_urls']]
@@ -808,27 +1108,29 @@ def get_login_metrics(settings, *, now=None, require_verified=None, v5vpn_ports=
     v5_ports = _v5vpn_online_ports(now) if (mode == 'auto' and v5vpn_ports is None) else frozenset(v5vpn_ports or ())
 
     rows = []
-    with _transaction() as connection:
+    with _read_connection() as (connection, version):
         for url, kind, enabled in routes:
             evaluated = _evaluate_effective_channel(
-                connection, url, enabled, mode, now, v5_ports, require_verified=require_verified,
+                connection, url, enabled, mode, now, v5_ports,
+                require_verified=require_verified, schema_version=version,
             )
             rows.append({'url': url, 'kind': kind, 'status': evaluated['status'], **_route_metrics(connection, url, now, today)})
     return rows
 
 
 def get_route_channel_states(settings, *, now=None, v5vpn_ports=None):
-    """只读返回当前配置下每条线路在各通道的详细验证与隔离状态。"""
+    """只读返回当前配置下每条线路在各通道的详细验证与隔离状态，绝不建库或触发迁移。"""
     now = time.time() if now is None else now
     mode = settings.get('transport', 'zerotier')
     v5_ports = _v5vpn_online_ports(now) if (mode == 'auto' and v5vpn_ports is None) else frozenset(v5vpn_ports or ())
     states = {}
-    with _transaction() as connection:
+    with _read_connection() as (connection, version):
         for item in settings.get('direct_urls') or []:
             url = item['url']
             enabled = bool(item.get('enabled'))
             evaluated = _evaluate_effective_channel(
-                connection, url, enabled, mode, now, v5_ports, require_verified=True,
+                connection, url, enabled, mode, now, v5_ports,
+                require_verified=True, schema_version=version,
             )
             rec_transport = evaluated['recovery_transport']
             can_recover = bool(enabled and rec_transport is not None)
@@ -845,11 +1147,24 @@ _LINE_HEALTH_TRANSPORTS = frozenset({'zerotier', 'v5vpn'})
 _LINE_HEALTH_STATES = frozenset({'ok', 'failed'})
 
 
-def record_vpn_line_health(transport, url, *, status, checked_at, latency_ms=None, reason='', now=None, db_path=None, require_existing=False):
+def _assert_active_vpn_health_lease(connection, lease_owner, current):
+    if lease_owner is None:
+        return
+    row = connection.execute(
+        'SELECT owner, lease_until FROM vpn_health_probe_lock WHERE id = 1'
+    ).fetchone()
+    if row is None or str(row['owner'] or '') != str(lease_owner) or float(row['lease_until'] or 0) <= current:
+        raise VpnHealthLeaseLostError('探活租约已失效或被其他进程接管，放弃写入。')
+
+
+def record_vpn_line_health(
+    transport, url, *, status, checked_at, latency_ms=None, reason='',
+    now=None, db_path=None, require_existing=False, require_lease_owner=None,
+):
     """按 (transport, url) 独立记录线路探测结果。
 
     必须在取得 SQLite 写锁（BEGIN IMMEDIATE）后再读取当前可信时钟，
-    仅允许覆盖更旧记录或相对持锁当前时钟明显异常的未来/非正记录。
+    可选在同一事务内校验租约所有权，失主立即放弃写入。
     """
     if transport not in _LINE_HEALTH_TRANSPORTS:
         raise ValueError('仅支持分别记录 zerotier 或 v5vpn 线路状态')
@@ -858,8 +1173,9 @@ def record_vpn_line_health(transport, url, *, status, checked_at, latency_ms=Non
     latency = None if latency_ms is None else max(0, int(latency_ms))
     clean_reason = str(reason or '')[:200]
     checked = float(checked_at)
-    with _transaction(write=True, db_path=db_path, require_existing=require_existing) as connection:
+    with _transaction(write=True, db_path=db_path, require_existing=require_existing, vpn_health_only=True) as connection:
         locked_now = time.time() if now is None else float(now)
+        _assert_active_vpn_health_lease(connection, require_lease_owner, locked_now)
         trusted_now = max(checked, locked_now)
         cursor = connection.execute('''
             INSERT INTO vpn_line_health (transport, url, status, checked_at, latency_ms, reason)
@@ -876,11 +1192,16 @@ def record_vpn_line_health(transport, url, *, status, checked_at, latency_ms=Non
         return bool(cursor.rowcount)
 
 
-def clear_vpn_line_health(transport, url, *, before_or_at=None, now=None, db_path=None, require_existing=False):
-    """清除指定 (transport, url) 的旧探测结果，持写锁后取时避免跨进程误删更新记录。"""
+def clear_vpn_line_health(
+    transport, url, *, before_or_at=None, now=None, db_path=None,
+    require_existing=False, require_lease_owner=None,
+):
+    """清除指定 (transport, url) 的旧探测结果，持写锁后取时并可选校验租约所有权。"""
     if transport not in _LINE_HEALTH_TRANSPORTS:
         raise ValueError('仅支持清除 zerotier 或 v5vpn 线路状态')
-    with _transaction(write=True, db_path=db_path, require_existing=require_existing) as connection:
+    with _transaction(write=True, db_path=db_path, require_existing=require_existing, vpn_health_only=True) as connection:
+        locked_now = time.time() if now is None else float(now)
+        _assert_active_vpn_health_lease(connection, require_lease_owner, locked_now)
         if before_or_at is None:
             connection.execute(
                 'DELETE FROM vpn_line_health WHERE transport = ? AND url = ?',
@@ -888,7 +1209,6 @@ def clear_vpn_line_health(transport, url, *, before_or_at=None, now=None, db_pat
             )
         else:
             cutoff = float(before_or_at)
-            locked_now = time.time() if now is None else float(now)
             trusted_now = max(cutoff, locked_now)
             connection.execute(
                 'DELETE FROM vpn_line_health WHERE transport = ? AND url = ? '
@@ -897,13 +1217,17 @@ def clear_vpn_line_health(transport, url, *, before_or_at=None, now=None, db_pat
             )
 
 
-def mark_vpn_line_invalidated(transport, url, *, invalidated_at, now=None, db_path=None, require_existing=False):
+def mark_vpn_line_invalidated(
+    transport, url, *, invalidated_at, now=None, db_path=None,
+    require_existing=False, require_lease_owner=None,
+):
     """记录线路失效时间点，使离线/失效前的旧成功（含尚未落库的在途探测）在恢复后不再被复用。"""
     if transport not in _LINE_HEALTH_TRANSPORTS:
         raise ValueError('仅支持标记 zerotier 或 v5vpn 线路失效')
     at_ts = float(invalidated_at)
-    with _transaction(write=True, db_path=db_path, require_existing=require_existing) as connection:
+    with _transaction(write=True, db_path=db_path, require_existing=require_existing, vpn_health_only=True) as connection:
         locked_now = time.time() if now is None else float(now)
+        _assert_active_vpn_health_lease(connection, require_lease_owner, locked_now)
         trusted_now = max(at_ts, locked_now)
         connection.execute('''
             INSERT INTO vpn_line_invalidations (transport, url, invalidated_at)
@@ -917,9 +1241,11 @@ def mark_vpn_line_invalidated(transport, url, *, invalidated_at, now=None, db_pa
 
 
 def load_vpn_line_invalidations(urls=(), *, db_path=None, require_existing=False):
-    """按 (transport, url) 读取线路失效时间点。"""
+    """严格只读按 (transport, url) 读取线路失效时间点。"""
     urls = tuple(dict.fromkeys(urls))
-    with _transaction(db_path=db_path, require_existing=require_existing) as connection:
+    with _read_connection(db_path=db_path, require_existing=require_existing) as (connection, version):
+        if connection is None or version < 6 or not _table_exists(connection, 'vpn_line_invalidations'):
+            return {}
         if urls:
             placeholders = ','.join('?' for _ in urls)
             rows = connection.execute(
@@ -939,9 +1265,11 @@ def load_vpn_line_invalidations(urls=(), *, db_path=None, require_existing=False
 
 
 def load_vpn_line_health(urls=(), *, db_path=None, require_existing=False):
-    """按 (transport, url) 读取已记录的双线路探测结果。"""
+    """严格只读按 (transport, url) 读取已记录的双线路探测结果。"""
     urls = tuple(dict.fromkeys(urls))
-    with _transaction(db_path=db_path, require_existing=require_existing) as connection:
+    with _read_connection(db_path=db_path, require_existing=require_existing) as (connection, version):
+        if connection is None or version < 5 or not _table_exists(connection, 'vpn_line_health'):
+            return {}
         if urls:
             placeholders = ','.join('?' for _ in urls)
             rows = connection.execute(
@@ -967,26 +1295,31 @@ def acquire_vpn_health_probe_lease(
     lease_seconds=VPN_HEALTH_LEASE_SECONDS,
     cooldown_seconds=VPN_HEALTH_COOLDOWN_SECONDS,
     force=False,
+    mark_pending_on_busy=False,
     db_path=None,
     require_existing=False,
 ):
-    """跨进程 SQLite 原子租约锁 + 冷却期保护，防止多 Gunicorn Worker 并发或高频探活。"""
-    with _transaction(write=True, db_path=db_path, require_existing=require_existing) as connection:
+    """跨进程 SQLite 原子租约锁 + 冷却期保护；抢锁失败且带 mark_pending_on_busy 时原子标记待补测。"""
+    with _transaction(write=True, db_path=db_path, require_existing=require_existing, vpn_health_only=True) as connection:
         current = time.time() if now is None else float(now)
         row = connection.execute(
-            'SELECT owner, started_at, lease_until, last_completed_at FROM vpn_health_probe_lock WHERE id = 1'
+            'SELECT owner, started_at, lease_until, last_completed_at, pending_reprobe '
+            'FROM vpn_health_probe_lock WHERE id = 1'
         ).fetchone()
         if row is not None:
             active_owner = str(row['owner'] or '')
             lease_until = float(row['lease_until'] or 0)
             last_completed = float(row['last_completed_at'] or 0)
             if active_owner and lease_until > current:
+                if mark_pending_on_busy:
+                    connection.execute('UPDATE vpn_health_probe_lock SET pending_reprobe = 1 WHERE id = 1')
                 remaining = max(1, int(math.ceil(lease_until - current)))
                 return {
                     'acquired': False,
                     'in_progress': True,
                     'reused_cached': True,
                     'cooldown_remaining_s': remaining,
+                    'pending_marked': bool(mark_pending_on_busy),
                 }
             if (not force and cooldown_seconds > 0 and last_completed > 0
                     and 0 <= current - last_completed < cooldown_seconds):
@@ -996,18 +1329,20 @@ def acquire_vpn_health_probe_lease(
                     'in_progress': False,
                     'reused_cached': True,
                     'cooldown_remaining_s': remaining,
+                    'pending_marked': False,
                 }
         else:
             last_completed = 0.0
 
         lease_until = current + max(1.0, float(lease_seconds))
         connection.execute('''
-            INSERT INTO vpn_health_probe_lock (id, owner, started_at, lease_until, last_completed_at)
-            VALUES (1, ?, ?, ?, ?)
+            INSERT INTO vpn_health_probe_lock (id, owner, started_at, lease_until, last_completed_at, pending_reprobe)
+            VALUES (1, ?, ?, ?, ?, 0)
             ON CONFLICT(id) DO UPDATE SET
                 owner = excluded.owner,
                 started_at = excluded.started_at,
-                lease_until = excluded.lease_until
+                lease_until = excluded.lease_until,
+                pending_reprobe = 0
         ''', (str(owner), current, lease_until, last_completed))
         return {
             'acquired': True,
@@ -1016,31 +1351,58 @@ def acquire_vpn_health_probe_lease(
             'cooldown_remaining_s': 0,
             'owner': str(owner),
             'started_at': current,
+            'lease_until': lease_until,
+            'pending_marked': False,
         }
 
 
-def release_vpn_health_probe_lease(owner, *, completed=True, now=None, db_path=None, require_existing=False):
-    """释放跨进程探活租约锁，可选记录完成时间以触发冷却窗口。"""
-    with _transaction(write=True, db_path=db_path, require_existing=require_existing) as connection:
+def renew_vpn_health_probe_lease(
+    owner, *, now=None, lease_seconds=VPN_HEALTH_LEASE_SECONDS, db_path=None, require_existing=False,
+):
+    """按 owner 条件续租跨进程探活租约；若已过期或已被其他进程接管则返回 False。"""
+    with _transaction(write=True, db_path=db_path, require_existing=require_existing, vpn_health_only=True) as connection:
         current = time.time() if now is None else float(now)
-        if completed:
+        new_until = current + max(1.0, float(lease_seconds))
+        cursor = connection.execute('''
+            UPDATE vpn_health_probe_lock
+            SET lease_until = ?
+            WHERE id = 1 AND owner = ? AND lease_until > ?
+        ''', (new_until, str(owner), current))
+        return bool(cursor.rowcount)
+
+
+def release_vpn_health_probe_lease(owner, *, completed=True, now=None, db_path=None, require_existing=False):
+    """释放跨进程探活租约锁并返回真实释放状态与待补测标记。"""
+    with _transaction(write=True, db_path=db_path, require_existing=require_existing, vpn_health_only=True) as connection:
+        current = time.time() if now is None else float(now)
+        row = connection.execute(
+            'SELECT owner, lease_until, pending_reprobe FROM vpn_health_probe_lock WHERE id = 1'
+        ).fetchone()
+        if row is None or str(row['owner'] or '') != str(owner):
+            return {'released': False, 'pending_reprobe': False}
+        lease_active = float(row['lease_until'] or 0) > current
+        pending_reprobe = bool(row['pending_reprobe'])
+        if completed and lease_active:
             connection.execute('''
                 UPDATE vpn_health_probe_lock
-                SET owner = '', lease_until = 0, last_completed_at = ?
+                SET owner = '', lease_until = 0, last_completed_at = ?, pending_reprobe = 0
                 WHERE id = 1 AND owner = ?
             ''', (current, str(owner)))
-        else:
-            connection.execute('''
-                UPDATE vpn_health_probe_lock
-                SET owner = '', lease_until = 0
-                WHERE id = 1 AND owner = ?
-            ''', (str(owner),))
+            return {'released': True, 'pending_reprobe': pending_reprobe}
+        connection.execute('''
+            UPDATE vpn_health_probe_lock
+            SET owner = '', lease_until = 0, pending_reprobe = 0
+            WHERE id = 1 AND owner = ?
+        ''', (str(owner),))
+        return {'released': bool(lease_active and not completed), 'pending_reprobe': pending_reprobe}
 
 
 def get_vpn_health_probe_state(*, now=None, cooldown_seconds=VPN_HEALTH_COOLDOWN_SECONDS, db_path=None, require_existing=False):
-    """只读查询当前跨进程探活进行中状态及剩余冷却秒数。"""
+    """严格只读查询当前跨进程探活进行中状态及剩余冷却秒数。"""
     current = time.time() if now is None else float(now)
-    with _transaction(db_path=db_path, require_existing=require_existing) as connection:
+    with _read_connection(db_path=db_path, require_existing=require_existing) as (connection, _version):
+        if connection is None or not _table_exists(connection, 'vpn_health_probe_lock'):
+            return {'in_progress': False, 'cooldown_remaining_s': 0, 'last_completed_at': None}
         row = connection.execute(
             'SELECT owner, lease_until, last_completed_at FROM vpn_health_probe_lock WHERE id = 1'
         ).fetchone()

@@ -69,11 +69,16 @@ def static_versioned(filename):
 
 
 def initialize_database():
-    """初始化当前配置的业务数据库。"""
+    """初始化当前配置的业务数据库及教务线路状态库。"""
     try:
         init_db(admin_username=app.config['ADMIN_USERNAME'])
     except Exception as e:
         print(f"数据库初始化失败，请进入管理员后台检查数据库配置: {e}")
+    try:
+        from services.urp_routing_store import initialize_routing_store
+        initialize_routing_store()
+    except Exception as e:
+        print(f"教务线路状态库初始化失败: {e}")
 
 
 # 初始化数据库

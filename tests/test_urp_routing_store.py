@@ -46,7 +46,7 @@ class RoutingStoreTests(unittest.TestCase):
 
     def test_existing_data_verification_still_counts_as_successful_login(self):
         url = URLS[0]
-        routing.get_login_metrics(self.settings, now=NOW, require_verified=True)
+        routing.initialize_routing_store()
         with closing(sqlite3.connect(self.path)) as connection, connection:
             connection.execute(
                 'INSERT INTO route_verification (transport, url, state, checked_at, reason) VALUES (?, ?, ?, ?, ?)',
@@ -55,8 +55,27 @@ class RoutingStoreTests(unittest.TestCase):
         self.assertEqual(routing.get_login_metrics(self.settings, now=NOW, require_verified=True)[0]['status'], 'verified')
         self.assertIsNotNone(routing.reserve_login([url], source='web', now=NOW, require_verified=True))
 
-    def test_legacy_v6_route_verification_table_migrates_idempotently_to_unverified(self):
-        # 模拟生产旧版 SQLite（user_version=6，route_verification 仅以 url 为主键含历史隔离记录）。
+    def test_readonly_reads_never_create_db_or_migrate_legacy_v6(self):
+        # 1. 空库路径：全部只读接口绝不创建数据库文件或目录。
+        missing_path = self.path.parent / 'nonexistent' / 'routing.db'
+        with patch.dict(os.environ, {'URP_ROUTING_DB_PATH': str(missing_path)}):
+            self.assertFalse(missing_path.exists())
+            metrics = routing.get_login_metrics(self.settings, now=NOW)
+            self.assertEqual(len(metrics), len(URLS))
+            self.assertTrue(all(row['status'] == 'unverified' for row in metrics))
+            self.assertEqual(len(routing.get_route_channel_states(self.settings, now=NOW)), len(URLS))
+            self.assertEqual(routing.load_vpn_line_health(URLS), {})
+            self.assertEqual(routing.load_vpn_line_invalidations(URLS), {})
+            self.assertFalse(routing.get_vpn_health_probe_state(now=NOW)['in_progress'])
+            self.assertFalse(routing.all_routes_in_cooldown(URLS, now=NOW, require_verified=True))
+            self.assertEqual(routing.get_available_transports(URLS[0], mode='zerotier'), ('zerotier',))
+            status = routing.get_routing_store_schema_status()
+            self.assertFalse(status['exists'])
+            self.assertFalse(status['needs_migration'])
+            self.assertFalse(missing_path.exists())
+            self.assertFalse(missing_path.parent.exists())
+
+        # 2. 真实 v6 旧库（含 1 条 route_verification）：只读路径绝不升 user_version，也绝不清空旧记录。
         legacy_url = 'http://192.168.16.207:9002/'
         with closing(sqlite3.connect(self.path)) as conn, conn:
             conn.executescript('''
@@ -75,18 +94,81 @@ class RoutingStoreTests(unittest.TestCase):
                 CREATE TABLE vpn_line_invalidations (transport TEXT NOT NULL, url TEXT NOT NULL, invalidated_at REAL NOT NULL, PRIMARY KEY (transport, url));
                 PRAGMA user_version = 6;
             ''')
-            conn.execute('INSERT INTO route_verification VALUES (?, ?, ?)', (legacy_url, 'quarantined', NOW - 10))
+            conn.execute('INSERT INTO route_verification VALUES (?, ?, ?)', (legacy_url, 'verified', NOW - 10))
 
-        # 触发迁移（可重复调用保持幂等），旧来源不明记录不得隔离 ZeroTier 或 V5VPN。
         zt_settings = {'transport': 'zerotier', 'direct_urls': [{'url': legacy_url, 'enabled': True}]}
         v5_settings = {'transport': 'v5vpn', 'direct_urls': [{'url': legacy_url, 'enabled': True}]}
+        # 只读读取不得归属旧状态到具体通道，也不得修改库
         self.assertEqual(routing.get_login_metrics(zt_settings, now=NOW)[0]['status'], 'unverified')
         self.assertEqual(routing.get_login_metrics(v5_settings, now=NOW)[0]['status'], 'unverified')
-        # 再次执行迁移检查幂等
+        self.assertEqual(routing.get_route_channel_states(zt_settings, now=NOW)[legacy_url]['status'], 'unverified')
+        schema_before = routing.get_routing_store_schema_status()
+        self.assertTrue(schema_before['needs_migration'])
+        self.assertEqual(schema_before['version'], 6)
+
+        with closing(sqlite3.connect(self.path)) as conn:
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 6)
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM route_verification').fetchone()[0], 1)
+
+        # 未显式迁移前，路由写入（如 reserve_login）拒绝隐式破坏性迁移
+        with self.assertRaises(routing.RoutingStoreMigrationRequired):
+            routing.reserve_login([legacy_url], source='web', now=NOW, require_verified=True)
+
+        # 3. 显式调用 initialize_routing_store() / migrate_routing_store() 幂等升级至 v7
+        first_mig = routing.initialize_routing_store()
+        self.assertEqual(first_mig['migrated_from'], 6)
+        self.assertEqual(first_mig['version'], 7)
+        second_mig = routing.migrate_routing_store()
+        self.assertEqual(second_mig['migrated_from'], 7)
+        self.assertEqual(second_mig['version'], 7)
+        self.assertFalse(routing.get_routing_store_schema_status()['needs_migration'])
         with closing(sqlite3.connect(self.path)) as conn:
             self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 7)
             cols = {row[1] for row in conn.execute('PRAGMA table_info(route_verification)').fetchall()}
             self.assertTrue({'transport', 'url', 'state', 'checked_at', 'reason'}.issubset(cols))
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM route_verification').fetchone()[0], 0)
+
+    def test_vpn_health_lease_renewal_owner_fencing_and_pending_reprobe(self):
+        url = 'http://192.168.16.207:9001/'
+        lease_a = routing.acquire_vpn_health_probe_lease(owner='worker-a', now=100.0, lease_seconds=25)
+        self.assertTrue(lease_a['acquired'])
+
+        # 续租成功延长租约；非 owner 续租失败
+        self.assertTrue(routing.renew_vpn_health_probe_lease('worker-a', now=115.0, lease_seconds=25))
+        self.assertFalse(routing.renew_vpn_health_probe_lease('worker-b', now=116.0, lease_seconds=25))
+
+        # 租约有效期内抢锁失败且带 mark_pending_on_busy=True 会原子标记待补测
+        busy_b = routing.acquire_vpn_health_probe_lease(
+            owner='worker-b', now=120.0, lease_seconds=25, force=True, mark_pending_on_busy=True,
+        )
+        self.assertFalse(busy_b['acquired'])
+        self.assertTrue(busy_b['in_progress'])
+        self.assertTrue(busy_b['pending_marked'])
+
+        # 过期后（140.0 = 115 + 25）worker-b 成功接管，worker-a 失主续租、写入与释放均被拒绝
+        lease_b = routing.acquire_vpn_health_probe_lease(owner='worker-b', now=140.0, lease_seconds=25)
+        self.assertTrue(lease_b['acquired'])
+        self.assertFalse(routing.renew_vpn_health_probe_lease('worker-a', now=141.0, lease_seconds=25))
+        with self.assertRaises(routing.VpnHealthLeaseLostError):
+            routing.record_vpn_line_health(
+                'zerotier', url, status='ok', checked_at=139.0, latency_ms=10,
+                now=141.0, require_lease_owner='worker-a',
+            )
+        self.assertEqual(routing.load_vpn_line_health([url]), {})
+        rel_a = routing.release_vpn_health_probe_lease('worker-a', completed=True, now=142.0)
+        self.assertFalse(rel_a['released'])
+        # 真实锁状态仍由 worker-b 持有
+        state = routing.get_vpn_health_probe_state(now=142.0)
+        self.assertTrue(state['in_progress'])
+
+        # 再次标记 pending，worker-b 正常释放时原子取回并清空 pending_reprobe
+        busy_c = routing.acquire_vpn_health_probe_lease(
+            owner='worker-c', now=143.0, force=True, mark_pending_on_busy=True,
+        )
+        self.assertTrue(busy_c['pending_marked'])
+        rel_b = routing.release_vpn_health_probe_lease('worker-b', completed=True, now=144.0)
+        self.assertTrue(rel_b['released'])
+        self.assertTrue(rel_b['pending_reprobe'])
 
     def test_per_transport_quarantine_and_auto_mode_fallback_isolation(self):
         url_9002 = 'http://192.168.16.207:9002/'

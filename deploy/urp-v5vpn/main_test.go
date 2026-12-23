@@ -58,27 +58,60 @@ func TestRevocation(t *testing.T) {
 
 func TestBuildStatusPayloadIncludesPortDetails(t *testing.T) {
 	ms := int64(18)
-	raw := buildStatusPayload([]int{9001}, 18, map[string]portDetail{
-		"9001": {Status: "ok", LatencyMs: &ms, CheckedAt: 1700000001, Reason: ""},
-		"9002": {Status: "failed", LatencyMs: nil, CheckedAt: 1700000002, Reason: "上游返回 HTTP 503"},
-	}, 1700000002)
+	raw := buildStatusPayloadWithSession([]int{9001}, 18, map[string]portDetail{
+		"9001": {Status: "ok", LatencyMs: &ms, CheckedAt: 1700000001, Reason: "", ValidationLevel: validationLevelStrictForm},
+		"9002": {Status: "failed", LatencyMs: nil, CheckedAt: 1700000002, Reason: "上游返回 HTTP 503", ValidationLevel: validationLevelStrictForm},
+	}, 1700000002, 1700000000)
 	var parsed struct {
-		Online      bool                  `json:"online"`
-		Ports       []int                 `json:"ports"`
-		LatencyMs   int64                 `json:"latency_ms"`
-		CheckedAt   int64                 `json:"checked_at"`
-		PortDetails map[string]portDetail `json:"port_details"`
+		Online           bool                  `json:"online"`
+		Ports            []int                 `json:"ports"`
+		LatencyMs        int64                 `json:"latency_ms"`
+		CheckedAt        int64                 `json:"checked_at"`
+		SessionStartedAt int64                 `json:"session_started_at"`
+		ValidationLevel  string                `json:"validation_level"`
+		PortDetails      map[string]portDetail `json:"port_details"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		t.Fatalf("unmarshal failed: %v", err)
 	}
-	if !parsed.Online || len(parsed.Ports) != 1 || parsed.Ports[0] != 9001 || parsed.LatencyMs != 18 || parsed.CheckedAt != 1700000002 {
+	if !parsed.Online || len(parsed.Ports) != 1 || parsed.Ports[0] != 9001 || parsed.LatencyMs != 18 || parsed.CheckedAt != 1700000002 || parsed.SessionStartedAt != 1700000000 {
 		t.Fatalf("unexpected aggregate fields: %+v", parsed)
 	}
-	if parsed.PortDetails["9001"].Status != "ok" || parsed.PortDetails["9001"].LatencyMs == nil || *parsed.PortDetails["9001"].LatencyMs != 18 {
+	if parsed.ValidationLevel != validationLevelStrictForm {
+		t.Fatalf("expected strict validation level, got %q", parsed.ValidationLevel)
+	}
+	if parsed.PortDetails["9001"].Status != "ok" || parsed.PortDetails["9001"].LatencyMs == nil || *parsed.PortDetails["9001"].LatencyMs != 18 || parsed.PortDetails["9001"].ValidationLevel != validationLevelStrictForm {
 		t.Fatalf("unexpected 9001 detail: %+v", parsed.PortDetails["9001"])
 	}
 	if parsed.PortDetails["9002"].Status != "failed" || parsed.PortDetails["9002"].LatencyMs != nil || parsed.PortDetails["9002"].Reason == "" {
 		t.Fatalf("unexpected 9002 detail: %+v", parsed.PortDetails["9002"])
+	}
+}
+
+func TestVerifyLoginPageHTMLStrictForm(t *testing.T) {
+	target := "http://192.168.16.207:9001/"
+	cases := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"valid_relative", `<form name="loginForm" action="loginAction.do"></form>`, true},
+		{"valid_path_query", `<FORM method="post" name="loginForm" action="/urp/loginAction.do?from=1"></FORM>`, true},
+		{"valid_same_origin", `<form name='loginForm' action='http://192.168.16.207:9001/loginAction.do'></form>`, true},
+		{"comment_spoof", `<html><!-- <form name="loginForm" action="loginAction.do"></form> --></html>`, false},
+		{"comment_action_spoof", `<form name="loginForm" action="/maintenance.do"></form><!-- loginAction.do -->`, false},
+		{"template_spoof", `<template><form name="loginForm" action="loginAction.do"></form></template>`, false},
+		{"noscript_spoof", `<noscript><form name="loginForm" action="loginAction.do"></form></noscript>`, false},
+		{"script_spoof", `<script>var x = '<form name="loginForm" action="loginAction.do"></form>';</script>`, false},
+		{"case_mismatch_name", `<form name="loginform" action="loginAction.do"></form>`, false},
+		{"padded_name", `<form name=" loginForm " action="loginAction.do"></form>`, false},
+		{"cross_origin_action", `<form name="loginForm" action="https://other.invalid/loginAction.do"></form>`, false},
+		{"cross_port_action", `<form name="loginForm" action="http://192.168.16.207:9002/loginAction.do"></form>`, false},
+		{"invalid_action_path", `<form name="loginForm" action="/other.do"></form>`, false},
+	}
+	for _, tc := range cases {
+		if got := verifyLoginPageHTML([]byte(tc.body), target); got != tc.want {
+			t.Errorf("%s: verifyLoginPageHTML(%q) = %v, want %v", tc.name, tc.body, got, tc.want)
+		}
 	}
 }

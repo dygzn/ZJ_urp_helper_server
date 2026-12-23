@@ -11,7 +11,7 @@ Design invariants:
 - Uses an isolated credential-free session verifying an active URP login form; never touches production route_verification state.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 import hashlib
 from html.parser import HTMLParser
@@ -41,6 +41,9 @@ _logger = logging.getLogger(__name__)
 _SHANGHAI_TIME = timezone(timedelta(hours=8), 'Asia/Shanghai')
 LINE_HEALTH_TTL = urp_transport.V5VPN_STATUS_TTL
 PROBE_TIMEOUT = (2.0, 3.0)
+PROBE_REQUEST_BUDGET_SECONDS = 6.0
+PROBE_BATCH_BUDGET_SECONDS = 20.0
+MAX_FOLLOWUP_REPROBES = 2
 MAX_BODY_BYTES = 512 * 1024
 
 _ZEROTIER_NOTE = '经服务器系统路由检测，未确认具体网卡'
@@ -218,10 +221,51 @@ class _URPLoginPageParser(HTMLParser):
             self.inert_depth -= 1
 
 
-def _read_bounded_body(response):
+def _set_response_socket_timeout(response, timeout_seconds):
+    try:
+        raw = getattr(response, 'raw', None)
+        fp = getattr(raw, '_fp', None)
+        inner_fp = getattr(fp, 'fp', None)
+        sock = getattr(getattr(inner_fp, 'raw', None), '_sock', None) or getattr(inner_fp, '_sock', None)
+        if sock is not None and hasattr(sock, 'settimeout'):
+            sock.settimeout(max(0.05, float(timeout_seconds)))
+    except Exception:
+        pass
+
+
+def _read_bounded_body(response, *, deadline=None):
     chunks = []
     remaining = MAX_BODY_BYTES
+    fp = getattr(getattr(response, 'raw', None), '_fp', None)
+    use_read1 = (
+        deadline is not None
+        and fp is not None
+        and callable(getattr(fp, 'read1', None))
+        and not response.headers.get('Content-Encoding')
+    )
+    if deadline is not None:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise requests.exceptions.ReadTimeout('读取响应超时')
+        _set_response_socket_timeout(response, left)
+    if use_read1:
+        while remaining > 0:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise requests.exceptions.ReadTimeout('读取响应超时')
+            _set_response_socket_timeout(response, left)
+            chunk = fp.read1(min(16384, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b''.join(chunks)
     for chunk in response.iter_content(chunk_size=16384):
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise requests.exceptions.ReadTimeout('读取响应超时')
+            _set_response_socket_timeout(response, left)
         if not chunk:
             continue
         if len(chunk) > remaining:
@@ -245,13 +289,13 @@ def _decode_html(body, encoding):
     return body.decode('utf-8', errors='replace')
 
 
-def _verify_login_page(response, target_url):
+def _verify_login_page(response, target_url, *, deadline=None):
     code = response.status_code
     if 300 <= code < 400:
         return False, f'返回重定向（HTTP {code}），未跟随'
     if code != 200:
         return False, f'上游返回 HTTP {code}'
-    body = _read_bounded_body(response)
+    body = _read_bounded_body(response, deadline=deadline)
     text = _decode_html(body, getattr(response, 'encoding', None))
     parser = _URPLoginPageParser(_normalized_origin(target_url))
     parser.feed(text)
@@ -261,23 +305,39 @@ def _verify_login_page(response, target_url):
     return False, '响应内容不是教务登录页'
 
 
-def _run_http_probe(url, adapter, *, timeout=PROBE_TIMEOUT, transport='zerotier'):
+def _clamp_timeout(timeout, budget):
+    if budget is None:
+        return timeout
+    limit = max(0.05, float(budget))
+    if isinstance(timeout, tuple) and len(timeout) == 2:
+        return (min(float(timeout[0]), limit), min(float(timeout[1]), limit))
+    if isinstance(timeout, (int, float)):
+        return min(float(timeout), limit)
+    return timeout
+
+
+def _run_http_probe(
+    url, adapter, *, timeout=PROBE_TIMEOUT, transport='zerotier',
+    request_budget=PROBE_REQUEST_BUDGET_SECONDS,
+):
     session = requests.Session()
     session.trust_env = False
     session.mount('http://', adapter)
     session.mount('https://', adapter)
     started = time.monotonic()
+    deadline = (started + float(request_budget)) if request_budget is not None else None
+    effective_timeout = _clamp_timeout(timeout, request_budget)
     try:
         with session.get(
             url,
-            timeout=timeout,
+            timeout=effective_timeout,
             allow_redirects=False,
             verify=True,
             proxies={},
             stream=True,
-            headers={'Connection': 'close'},
+            headers={'Connection': 'close', 'Accept-Encoding': 'identity'},
         ) as response:
-            ok, reason = _verify_login_page(response, url)
+            ok, reason = _verify_login_page(response, url, deadline=deadline)
             latency_ms = max(0, round((time.monotonic() - started) * 1000))
             return {
                 'status': 'ok' if ok else 'failed',
@@ -292,25 +352,34 @@ def _run_http_probe(url, adapter, *, timeout=PROBE_TIMEOUT, transport='zerotier'
     except requests.exceptions.SSLError:
         return {'status': 'failed', 'latency_ms': None, 'reason': 'TLS 证书校验失败'}
     except requests.exceptions.ConnectionError as exc:
+        if deadline is not None and time.monotonic() >= deadline:
+            return {'status': 'failed', 'latency_ms': None, 'reason': '读取响应超时'}
         default = '无法连接 V5VPN 本地套接字' if transport == 'v5vpn' else '无法建立直连连接'
         return {'status': 'failed', 'latency_ms': None, 'reason': _extract_probe_reason(exc, default)}
     except requests.RequestException:
+        if deadline is not None and time.monotonic() >= deadline:
+            return {'status': 'failed', 'latency_ms': None, 'reason': '读取响应超时'}
         return {'status': 'failed', 'latency_ms': None, 'reason': '检测请求异常'}
     except (UnicodeError, ValueError):
         return {'status': 'failed', 'latency_ms': None, 'reason': '响应头或响应内容编码异常'}
     except Exception:
+        if deadline is not None and time.monotonic() >= deadline:
+            return {'status': 'failed', 'latency_ms': None, 'reason': '读取响应超时'}
         return {'status': 'failed', 'latency_ms': None, 'reason': '检测响应解析异常'}
     finally:
         session.close()
 
 
-def probe_zerotier_url(url, *, timeout=PROBE_TIMEOUT):
+def probe_zerotier_url(url, *, timeout=PROBE_TIMEOUT, request_budget=PROBE_REQUEST_BUDGET_SECONDS):
     """Probe a single configured URL directly via OS routing without fallback or credentials."""
     normalized = normalize_urp_url(url)
-    return _run_http_probe(normalized, _DirectProbeAdapter(normalized), timeout=timeout, transport='zerotier')
+    return _run_http_probe(
+        normalized, _DirectProbeAdapter(normalized),
+        timeout=timeout, transport='zerotier', request_budget=request_budget,
+    )
 
 
-def probe_v5vpn_url(url, runtime, *, timeout=PROBE_TIMEOUT):
+def probe_v5vpn_url(url, runtime, *, timeout=PROBE_TIMEOUT, request_budget=PROBE_REQUEST_BUDGET_SECONDS):
     """Probe a single configured campus URL strictly through its local V5VPN Unix socket."""
     normalized = normalize_urp_url(url)
     port = campus_transport_port(normalized)
@@ -318,7 +387,10 @@ def probe_v5vpn_url(url, runtime, *, timeout=PROBE_TIMEOUT):
         return None
     if runtime['state'] != 'online' or port not in runtime['ports']:
         return None
-    return _run_http_probe(normalized, _V5ProbeAdapter(normalized, port), timeout=timeout, transport='v5vpn')
+    return _run_http_probe(
+        normalized, _V5ProbeAdapter(normalized, port),
+        timeout=timeout, transport='v5vpn', request_budget=request_budget,
+    )
 
 
 def _service_meta(row):
@@ -375,7 +447,7 @@ def _is_invalidated(raw_checked_at, invalidated_at, now):
     return raw_checked_at <= invalidated_at
 
 
-def _fresh_daemon_port_detail(runtime, campus_port, now):
+def _fresh_daemon_port_detail(runtime, campus_port, now, *, require_strict_ok=True):
     if runtime.get('state') != 'online' or campus_port is None:
         return None
     details = runtime.get('port_details') or {}
@@ -387,7 +459,27 @@ def _fresh_daemon_port_detail(runtime, campus_port, now):
         return None
     if now - float(raw_checked) >= LINE_HEALTH_TTL:
         return None
+    if require_strict_ok and detail.get('status') == 'ok':
+        if detail.get('validation_level') != urp_transport.STRICT_VALIDATION_LEVEL:
+            return None
     return detail
+
+
+def _legacy_socket_continuity_ok(runtime, campus_port, rec_raw_checked, rec_status):
+    """校验无 port_details 旧格式下的缓存连续性，纯只读不写库。"""
+    session_started = runtime.get('session_started_at')
+    if session_started is not None:
+        if rec_raw_checked < float(session_started):
+            return False, 'V5VPN 会话已重建，端口待复测'
+    else:
+        runtime_checked = runtime.get('checked_at')
+        if runtime_checked is None or rec_raw_checked < float(runtime_checked):
+            return False, 'V5VPN 守护进程状态已更新且旧格式缺少连续性标识，端口待复测'
+    if rec_status == 'ok':
+        sock_path = urp_transport._RUNTIME / f'{campus_port}.sock'
+        if not sock_path.exists():
+            return False, '未检测到 V5VPN 本地套接字，端口待复测'
+    return True, ''
 
 
 def _resolve_zerotier_cell(meta, record, now):
@@ -630,6 +722,22 @@ def _resolve_v5vpn_cell(meta, record, runtime, now, *, invalidated_at=None):
             'daemon_offline': False,
             'reason': _stale_reason(record, f'本地套接字检测结果已过期（超过 {LINE_HEALTH_TTL} 秒）'),
         }
+    continuity_ok, continuity_reason = _legacy_socket_continuity_ok(
+        runtime, meta['campus_port'], rec_raw_checked, record['status'],
+    )
+    if not continuity_ok:
+        return {
+            'status': 'unknown',
+            'latency_ms': None,
+            'checked_at': None,
+            'expires_at': None,
+            'runtime_checked_at': runtime['checked_at'],
+            'stale': False,
+            'source': 'none',
+            'daemon_state': daemon_state,
+            'daemon_offline': False,
+            'reason': continuity_reason,
+        }
     return {
         'status': record['status'],
         'latency_ms': record['latency_ms'],
@@ -743,10 +851,14 @@ def refresh_vpn_port_comparison(
     timeout=PROBE_TIMEOUT,
     now=None,
     cooldown_seconds=routing_store.VPN_HEALTH_COOLDOWN_SECONDS,
+    lease_seconds=routing_store.VPN_HEALTH_LEASE_SECONDS,
+    batch_budget_seconds=PROBE_BATCH_BUDGET_SECONDS,
     target_urls=None,
     record_cooldown=True,
+    mark_pending_on_busy=False,
     db_path=None,
     require_existing=False,
+    _followup_depth=0,
 ):
     """Run credential-free ZeroTier/V5VPN checks under a cross-process SQLite lease lock + 30s cooldown."""
     read_live_config = settings is None
@@ -755,8 +867,10 @@ def refresh_vpn_port_comparison(
     lease = routing_store.acquire_vpn_health_probe_lease(
         owner=owner,
         now=now,
+        lease_seconds=lease_seconds,
         cooldown_seconds=cooldown_seconds,
         force=(cooldown_seconds <= 0),
+        mark_pending_on_busy=mark_pending_on_busy,
         db_path=db_path,
         require_existing=require_existing,
     )
@@ -765,9 +879,12 @@ def refresh_vpn_port_comparison(
         snapshot['reused_cached'] = True
         snapshot['in_progress'] = lease['in_progress']
         snapshot['cooldown_remaining_s'] = lease['cooldown_remaining_s']
+        snapshot['pending_reprobe_marked'] = bool(lease.get('pending_marked', False))
         return snapshot
 
     completed = False
+    lease_lost = False
+    release_info = {'released': False, 'pending_reprobe': False}
     try:
         direct_urls = active_settings.get('direct_urls') or []
         allowed_targets = (
@@ -789,11 +906,25 @@ def refresh_vpn_port_comparison(
             port = campus_transport_port(url)
             if port is not None:
                 if runtime['state'] == 'online' and port in runtime['ports']:
-                    # 若守护进程 status.json 含新鲜逐端口明细（<=150s），直接复用缓存，不重复向校园网探活。
-                    if _fresh_daemon_port_detail(runtime, port, check_now) is None:
+                    # 仅当守护进程 status.json 含严格校验等级的新鲜逐端口明细（<=150s）时才复用缓存。
+                    if _fresh_daemon_port_detail(runtime, port, check_now, require_strict_ok=True) is None:
                         tasks.append(('v5vpn', url))
                 else:
                     v5_unprobed.append(url)
+
+        for url in v5_unprobed:
+            try:
+                routing_store.mark_vpn_line_invalidated(
+                    'v5vpn', url, invalidated_at=check_now, now=now,
+                    db_path=db_path, require_existing=require_existing, require_lease_owner=owner,
+                )
+                routing_store.clear_vpn_line_health(
+                    'v5vpn', url, before_or_at=check_now, now=now,
+                    db_path=db_path, require_existing=require_existing, require_lease_owner=owner,
+                )
+            except routing_store.VpnHealthLeaseLostError:
+                lease_lost = True
+                break
 
         def run_one(task):
             transport, url = task
@@ -807,49 +938,106 @@ def refresh_vpn_port_comparison(
                 result = {'status': 'failed', 'latency_ms': None, 'reason': '单端口检测异常'}
             return transport, url, result, checked_at
 
-        for url in v5_unprobed:
-            routing_store.mark_vpn_line_invalidated(
-                'v5vpn', url, invalidated_at=check_now, now=now, db_path=db_path, require_existing=require_existing,
+        if tasks and not lease_lost:
+            batch_deadline = (
+                time.monotonic() + float(batch_budget_seconds)
+                if batch_budget_seconds is not None else None
             )
-            routing_store.clear_vpn_line_health(
-                'v5vpn', url, before_or_at=check_now, now=now, db_path=db_path, require_existing=require_existing,
-            )
-
-        if tasks:
+            renew_interval = max(0.2, min(float(lease_seconds) / 2.0, 10.0))
+            last_renew_mono = time.monotonic()
             workers = min(8, len(tasks))
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = [pool.submit(run_one, task) for task in tasks]
-                for future in as_completed(futures):
-                    transport, url, result, checked_at = future.result()
-                    if result is None:
-                        continue
-                    routing_store.record_vpn_line_health(
-                        transport,
-                        url,
-                        status=result['status'],
-                        checked_at=checked_at,
-                        latency_ms=result['latency_ms'],
-                        reason=result['reason'],
-                        now=now,
-                        db_path=db_path,
-                        require_existing=require_existing,
-                    )
-        completed = bool(record_cooldown)
+            pool = ThreadPoolExecutor(max_workers=workers)
+            pending = {pool.submit(run_one, task) for task in tasks}
+            try:
+                while pending:
+                    wait_slice = min(0.5, renew_interval)
+                    if batch_deadline is not None:
+                        remaining_budget = batch_deadline - time.monotonic()
+                        if remaining_budget <= 0:
+                            break
+                        wait_slice = min(wait_slice, remaining_budget)
+                    done_set, pending = wait(pending, timeout=max(0.01, wait_slice), return_when=FIRST_COMPLETED)
+
+                    if now is None and (time.monotonic() - last_renew_mono) >= renew_interval:
+                        renewed = routing_store.renew_vpn_health_probe_lease(
+                            owner,
+                            lease_seconds=lease_seconds,
+                            db_path=db_path,
+                            require_existing=require_existing,
+                        )
+                        last_renew_mono = time.monotonic()
+                        if not renewed:
+                            lease_lost = True
+                            break
+
+                    for future in done_set:
+                        transport, url, result, checked_at = future.result()
+                        if result is None:
+                            continue
+                        try:
+                            routing_store.record_vpn_line_health(
+                                transport,
+                                url,
+                                status=result['status'],
+                                checked_at=checked_at,
+                                latency_ms=result['latency_ms'],
+                                reason=result['reason'],
+                                now=now,
+                                db_path=db_path,
+                                require_existing=require_existing,
+                                require_lease_owner=owner,
+                            )
+                        except routing_store.VpnHealthLeaseLostError:
+                            lease_lost = True
+                            break
+                    if lease_lost:
+                        break
+                    if batch_deadline is not None and time.monotonic() >= batch_deadline:
+                        break
+            finally:
+                if pending:
+                    for fut in pending:
+                        fut.cancel()
+                    pool.shutdown(wait=False, cancel_futures=True)
+                else:
+                    pool.shutdown(wait=True)
+
+        completed = bool(record_cooldown and not lease_lost)
     finally:
         finished_now = time.time() if now is None else float(now)
         try:
-            routing_store.release_vpn_health_probe_lease(
-                owner, completed=completed, now=finished_now, db_path=db_path, require_existing=require_existing,
-            )
+            release_info = routing_store.release_vpn_health_probe_lease(
+                owner,
+                completed=completed,
+                now=finished_now,
+                db_path=db_path,
+                require_existing=require_existing,
+            ) or {'released': False, 'pending_reprobe': False}
         except (FileNotFoundError, OSError, sqlite3.Error):
-            pass
+            release_info = {'released': False, 'pending_reprobe': False}
+
+    if not release_info.get('released'):
+        lease_lost = True
 
     final_settings = get_urp_routing(fresh=True) if read_live_config else active_settings
     finished_now = time.time() if now is None else float(now)
     snapshot = get_vpn_port_comparison(final_settings, now=finished_now, db_path=db_path, require_existing=require_existing)
-    snapshot['reused_cached'] = False
-    snapshot['in_progress'] = False
-    snapshot['cooldown_remaining_s'] = cooldown_seconds if completed else snapshot.get('cooldown_remaining_s', 0)
+    if lease_lost:
+        # 失主或释放失败：严格返回数据库真实锁状态，绝不伪造已完成或 30 秒冷却。
+        snapshot['reused_cached'] = True
+        snapshot['lease_lost'] = True
+    else:
+        snapshot['reused_cached'] = False
+        snapshot['in_progress'] = False
+        snapshot['cooldown_remaining_s'] = cooldown_seconds if completed else snapshot.get('cooldown_remaining_s', 0)
+
+    if release_info.get('pending_reprobe') and _followup_depth < MAX_FOLLOWUP_REPROBES:
+        _schedule_followup_reprobe(
+            db_path=db_path,
+            require_existing=require_existing,
+            followup_depth=_followup_depth + 1,
+        )
+
     return snapshot
 
 
@@ -998,30 +1186,75 @@ def find_urls_needing_probe(settings, vpn_comparison, *, previous_settings=None)
     return needed
 
 
+def _schedule_followup_reprobe(*, db_path=None, require_existing=False, followup_depth=1):
+    """在当前探活租约释放后，按最新已保存配置执行有限次异步补测，不探测已删/停用线路。"""
+    if followup_depth > MAX_FOLLOWUP_REPROBES:
+        return False
+    captured_db = str(db_path or routing_store._resolve_db_path())
+
+    def _followup_worker():
+        try:
+            db_file = Path(captured_db)
+            if require_existing and not db_file.exists():
+                return
+            if not db_file.parent.exists():
+                return
+            latest_settings = get_urp_routing(fresh=True)
+            snap = get_vpn_port_comparison(
+                latest_settings, db_path=captured_db, require_existing=require_existing,
+            )
+            needed = find_urls_needing_probe(latest_settings, snap)
+            if not needed:
+                return
+            refresh_vpn_port_comparison(
+                settings=None,
+                target_urls=needed,
+                cooldown_seconds=0,
+                record_cooldown=False,
+                mark_pending_on_busy=True,
+                db_path=captured_db,
+                require_existing=require_existing,
+                _followup_depth=followup_depth,
+            )
+        except Exception:
+            _logger.debug('释放探活租约后的异步补测未完成。')
+
+    thread = threading.Thread(target=_followup_worker, name='urp-vpn-health-followup', daemon=True)
+    try:
+        thread.start()
+        return True
+    except RuntimeError:
+        return False
+
+
 def schedule_background_vpn_probe(urls, settings, *, db_path=None):
-    """配置变更后异步触发轻量无凭据补测，遵守跨进程租约锁，绝不阻塞接口返回。"""
+    """配置变更后异步触发轻量无凭据补测；若抢锁失败则原子标记待补测，待租约释放后按最新配置自动重检。"""
     clean_urls = [normalize_urp_url(u) for u in (urls or []) if u]
     if not clean_urls:
         return False
     captured_db = str(db_path or routing_store._resolve_db_path())
-    captured_settings = {
-        'transport': (settings or {}).get('transport', 'zerotier'),
-        'direct_urls': [
-            {'url': normalize_urp_url(row['url']), 'enabled': bool(row.get('enabled'))}
-            for row in ((settings or {}).get('direct_urls') or [])
-        ],
-    }
 
     def _worker():
         try:
-            # 若数据库文件不存在（如测试临时目录已清理），安全退出不重建目录。
-            if not Path(captured_db).exists():
+            db_file = Path(captured_db)
+            # 若数据库文件不存在（如测试临时目录已清理或尚未初始化），安全退出不新建文件。
+            if not db_file.exists():
+                return
+            latest_settings = get_urp_routing(fresh=True)
+            enabled_urls = {
+                normalize_urp_url(row['url'])
+                for row in (latest_settings.get('direct_urls') or [])
+                if row.get('enabled')
+            }
+            active_targets = [u for u in clean_urls if u in enabled_urls]
+            if not active_targets:
                 return
             refresh_vpn_port_comparison(
-                settings=captured_settings,
-                target_urls=clean_urls,
+                settings=None,
+                target_urls=active_targets,
                 cooldown_seconds=0,
                 record_cooldown=False,
+                mark_pending_on_busy=True,
                 db_path=captured_db,
                 require_existing=True,
             )

@@ -437,6 +437,195 @@ async function runScenario(browser, width, colorScheme, captureScreenshots = fal
     }
 }
 
+// 回归 P1-1 与 P1-2：
+// 1. 首次 GET 未完成或 503 失败时打开「管理线路」，增/删/保存全部禁用且强拦截提交（不取消在途 GET，不发空列表 PATCH）；
+// 2. 草稿绑定初始 draftBaseVersion，后台刷新带回版本 B 时不借用 B 覆盖他人修改，409 冲突后必须显式点击「重新加载最新配置」才能重新编辑保存。
+async function runDrawerSafetyAndOptimisticLockRegression(browser, width, colorScheme) {
+    const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme });
+    try {
+        let serverVersion = 'ver-A';
+        let serverSettings = {
+            transport: 'zerotier',
+            direct_urls: [
+                { url: URLS[0], enabled: true },
+                { url: URLS[1], enabled: true },
+            ],
+        };
+        const v5vpn = { online: true, ports: [9001, 9002, 9003, 9004], latency_ms: 19, checked_at: BASE_TS };
+        const channelState = {};
+        const ztHealth = {};
+        const v5Health = {};
+        const metricsByUrl = {};
+
+        let getCount = 0;
+        let releaseInitialGet;
+        const initialGetHeld = new Promise(resolve => { releaseInitialGet = resolve; });
+        let initialGetStartedResolve;
+        const initialGetStarted = new Promise(resolve => { initialGetStartedResolve = resolve; });
+        let initialGetAborted = false;
+        const patchRequests = [];
+
+        await context.route('**/*', async route => {
+            const req = route.request();
+            const pathname = new URL(req.url()).pathname;
+            if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
+            if (pathname.startsWith('/static/')) return route.fulfill({ path: root + pathname });
+            if (pathname === '/api/admin/auth') return route.fulfill({ json: { success: true } });
+            if (pathname === '/api/admin/config') {
+                return route.fulfill({ json: { success: true, config: { semester_start: '2026-09-07' } } });
+            }
+            if (pathname === '/api/admin/urp-routing') {
+                if (req.method() === 'GET') {
+                    getCount += 1;
+                    if (getCount === 1) {
+                        initialGetStartedResolve();
+                        await initialGetHeld;
+                        return route.fulfill({ status: 503, json: { success: false, message: '首次加载 503 暂不可用' } });
+                    }
+                    return route.fulfill({
+                        json: makeSnapshot({
+                            settings: serverSettings, version: serverVersion, v5vpn, channelState, ztHealth, v5Health, metricsByUrl,
+                        }),
+                    });
+                }
+                if (req.method() === 'PATCH') {
+                    const body = req.postDataJSON();
+                    patchRequests.push(body);
+                    if (!body.config_version) {
+                        return route.fulfill({ status: 400, json: { success: false, message: '缺少配置版本' } });
+                    }
+                    if (body.config_version !== serverVersion) {
+                        const latest = makeSnapshot({
+                            settings: serverSettings, version: serverVersion, v5vpn, channelState, ztHealth, v5Health, metricsByUrl,
+                        });
+                        return route.fulfill({
+                            status: 409,
+                            json: { ...latest, success: false, code: 'config_version_conflict', message: '线路配置已被其他会话修改，请刷新后重试。' },
+                        });
+                    }
+                    if (body.direct_urls !== undefined) {
+                        serverSettings = { ...serverSettings, direct_urls: body.direct_urls };
+                        serverVersion = 'ver-C';
+                    }
+                    return route.fulfill({
+                        json: makeSnapshot({
+                            settings: serverSettings, version: serverVersion, v5vpn, channelState, ztHealth, v5Health, metricsByUrl,
+                        }),
+                    });
+                }
+            }
+            if (pathname === '/api/admin/urp-routing/vpn-health') {
+                // 模拟另一会话已把配置更新到 ver-B（新增 9003）
+                return route.fulfill({
+                    json: {
+                        ...makeSnapshot({
+                            settings: serverSettings, version: serverVersion, v5vpn, channelState, ztHealth, v5Health, metricsByUrl,
+                        }),
+                        reused_cached: false,
+                        in_progress: false,
+                        cooldown_remaining_s: 0,
+                    },
+                });
+            }
+            return route.fulfill({ json: { success: true } });
+        });
+
+        const page = await context.newPage();
+        page.setDefaultTimeout(5000);
+        const errs = [];
+        page.on('pageerror', e => errs.push(e.message));
+        page.on('requestfailed', req => {
+            if (new URL(req.url()).pathname === '/api/admin/urp-routing') initialGetAborted = true;
+        });
+
+        await page.goto('https://urp-admin.test/');
+        await page.locator('#admin-key').fill('sysconfig-test-key');
+        await page.locator('#admin-login-form button[type="submit"]').click();
+        await page.locator('#admin-panel').waitFor();
+        if (await page.locator('.admin-nav-toggle').isVisible()) await page.locator('.admin-nav-toggle').click();
+        await page.getByRole('tab', { name: '系统配置' }).click();
+        await initialGetStarted;
+
+        // P1-1a: 首次 GET 在途时打开抽屉 -> 全部控件禁用，且脚本强行触发表单提交也不得取消 GET 或发空列表 PATCH
+        await page.locator('#urp-manage-lines-btn').click();
+        const drawer = page.locator('#urp-lines-drawer');
+        await drawer.waitFor({ state: 'visible' });
+        assert.equal(await drawer.locator('fieldset').evaluate(el => el.disabled), true);
+        assert.equal(await drawer.locator('#urp-routing-add').isDisabled(), true);
+        assert.equal(await drawer.locator('#urp-drawer-save').isDisabled(), true);
+        await page.evaluate(() => {
+            document.getElementById('urp-routing-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+            requestUrpRouting({ patchDirectUrls: [] });
+        });
+        await page.waitForTimeout(80);
+        assert.equal(patchRequests.length, 0, '未加载完成前绝不能发送 PATCH 清空直连线路');
+        assert.equal(initialGetAborted, false, '未加载态提交拦截绝不能取消在途 GET');
+
+        // P1-1b: 放行首次 GET 返回 503 -> 抽屉内控件仍全部禁用，仍拦截提交
+        releaseInitialGet();
+        await page.locator('#urp-overview-status').getByText(/503/).waitFor();
+        assert.equal(await drawer.locator('#urp-routing-add').isDisabled(), true);
+        assert.equal(await drawer.locator('#urp-drawer-save').isDisabled(), true);
+        await page.evaluate(() => requestUrpRouting({ patchDirectUrls: [] }));
+        await page.waitForTimeout(50);
+        assert.equal(patchRequests.length, 0, '503 未加载态绝不能发送 PATCH');
+        await drawer.locator('#urp-drawer-close').click();
+
+        // 正常刷新拿到 ver-A，打开抽屉编辑（产生基于 ver-A 的脏草稿）
+        await page.locator('#sysconfig-refresh-snapshot').click();
+        await page.locator('#urp-lines-table tr.urp-line-row').first().waitFor();
+        await page.locator('#urp-manage-lines-btn').click();
+        await drawer.waitFor({ state: 'visible' });
+        assert.equal(await drawer.locator('#urp-drawer-save').isDisabled(), false);
+        await drawer.locator('.urp-routing-direct-line').nth(1).locator('input[name="enabled"]').uncheck();
+        assert.equal(await drawer.locator('#urp-drawer-dirty-badge').isVisible(), true);
+
+        // P1-2a: 另一会话把服务端配置更新为 ver-B（新增 9003），后台刷新返回 ver-B
+        serverVersion = 'ver-B';
+        serverSettings = {
+            transport: 'zerotier',
+            direct_urls: [
+                { url: URLS[0], enabled: true },
+                { url: URLS[1], enabled: true },
+                { url: URLS[2], enabled: true },
+            ],
+        };
+        await page.evaluate(() => refreshUrpVpnComparison());
+        await page.waitForFunction(() => urpRoutingState.configVersion === 'ver-B');
+        // 草稿仍绑定初始版本 ver-A，不得借用全局 ver-B
+        assert.equal(await page.evaluate(() => urpRoutingState.draftBaseVersion), 'ver-A');
+
+        // 点击保存 -> 必须携带 ver-A，命中服务端 409 冲突
+        await drawer.locator('#urp-drawer-save').click();
+        await drawer.locator('#urp-routing-config-status').getByText(/重新加载最新配置/).waitFor();
+        assert.equal(patchRequests.length, 1);
+        assert.equal(patchRequests[0].config_version, 'ver-A', '草稿提交必须携带初始版本 ver-A 而非借用 ver-B');
+
+        // P1-2b: 409 后保存按钮禁用且强拦截直接重试，「重新加载最新配置」按钮显示
+        assert.equal(await drawer.locator('#urp-drawer-save').isDisabled(), true);
+        assert.equal(await drawer.locator('#urp-drawer-reload').isVisible(), true);
+        await page.evaluate(() => requestUrpRouting({ patchDirectUrls: [{ url: 'http://192.168.16.207:9001/', enabled: true }] }));
+        await page.waitForTimeout(60);
+        assert.equal(patchRequests.length, 1, '409 冲突未显式重载前禁止直接沿用新版本重发旧草稿');
+
+        // 点击「重新加载最新配置」-> 载入 ver-B 的 3 条线路，解除冲突锁定后编辑并成功提交 ver-B
+        await drawer.locator('#urp-drawer-reload').click();
+        assert.equal(await drawer.locator('#urp-drawer-reload').isVisible(), false);
+        assert.equal(await drawer.locator('.urp-routing-direct-line').count(), 3);
+        assert.equal(await page.evaluate(() => urpRoutingState.draftBaseVersion), 'ver-B');
+        await drawer.locator('.urp-routing-direct-line').nth(2).locator('input[name="enabled"]').uncheck();
+        await drawer.locator('#urp-drawer-save').click();
+        await drawer.waitFor({ state: 'hidden' });
+        assert.equal(patchRequests.length, 2);
+        assert.equal(patchRequests[1].config_version, 'ver-B');
+        assert.equal(patchRequests[1].direct_urls.length, 3);
+        assert.equal(patchRequests[1].direct_urls[2].enabled, false);
+        assert.deepEqual(errs, []);
+    } finally {
+        await context.close();
+    }
+}
+
 (async () => {
     const browser = await chromium.launch({ channel: 'chrome', headless: true });
     try {
@@ -444,7 +633,10 @@ async function runScenario(browser, width, colorScheme, captureScreenshots = fal
         await runScenario(browser, 1440, 'dark', true);
         await runScenario(browser, 390, 'light', true);
         await runScenario(browser, 390, 'dark', true);
-        console.log('系统配置重构浏览器全量回归通过（1440px/390px 浅色与深色）');
+        for (const [width, colorScheme] of [[1440, 'light'], [390, 'dark']]) {
+            await runDrawerSafetyAndOptimisticLockRegression(browser, width, colorScheme);
+        }
+        console.log('系统配置重构浏览器全量回归通过（1440px/390px 浅色与深色，含未加载防清空与乐观锁草稿保护）');
     } finally {
         await browser.close();
     }

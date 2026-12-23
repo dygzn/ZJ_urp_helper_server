@@ -4,18 +4,19 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -30,9 +31,10 @@ import (
 )
 
 const (
-	gateway    = "223.112.21.198"
-	campus     = "192.168.16.207"
-	runtimeDir = "/run/urp-v5vpn"
+	gateway                   = "223.112.21.198"
+	campus                    = "192.168.16.207"
+	runtimeDir                = "/run/urp-v5vpn"
+	validationLevelStrictForm = "strict_form"
 )
 
 type route struct {
@@ -201,13 +203,243 @@ func listen(port int) net.Listener {
 	return ln
 }
 
+func normalizedOrigin(rawURL string) (string, string, int, bool) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "", "", 0, false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", "", 0, false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "" {
+		return "", "", 0, false
+	}
+	port := 80
+	if scheme == "https" {
+		port = 443
+	}
+	if p := parsed.Port(); p != "" {
+		n, convErr := strconv.Atoi(p)
+		if convErr != nil || n <= 0 || n > 65535 {
+			return "", "", 0, false
+		}
+		port = n
+	}
+	return scheme, host, port, true
+}
+
+func isValidLoginAction(action, targetURL string) bool {
+	cleaned := strings.TrimSpace(action)
+	if cleaned == "" {
+		return false
+	}
+	parsed, err := url.Parse(cleaned)
+	if err != nil {
+		return false
+	}
+	if parsed.Scheme != "" || parsed.Host != "" {
+		scheme := strings.ToLower(parsed.Scheme)
+		if scheme != "http" && scheme != "https" {
+			return false
+		}
+		ts, th, tp, tok := normalizedOrigin(targetURL)
+		as, ah, ap, aok := normalizedOrigin(cleaned)
+		if !tok || !aok || ts != as || th != ah || tp != ap {
+			return false
+		}
+	}
+	p := strings.ToLower(strings.TrimSpace(parsed.Path))
+	if p == "" {
+		return false
+	}
+	return p == "loginaction.do" || strings.HasSuffix(p, "/loginaction.do")
+}
+
+func isHTMLSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
+}
+
+func parseHTMLTagAttrs(tagBody string) map[string]string {
+	attrs := make(map[string]string)
+	i, n := 0, len(tagBody)
+	for i < n {
+		for i < n && (isHTMLSpace(tagBody[i]) || tagBody[i] == '/') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		nameStart := i
+		for i < n && !isHTMLSpace(tagBody[i]) && tagBody[i] != '=' && tagBody[i] != '/' && tagBody[i] != '>' {
+			i++
+		}
+		name := strings.ToLower(tagBody[nameStart:i])
+		for i < n && isHTMLSpace(tagBody[i]) {
+			i++
+		}
+		val := ""
+		if i < n && tagBody[i] == '=' {
+			i++
+			for i < n && isHTMLSpace(tagBody[i]) {
+				i++
+			}
+			if i < n && (tagBody[i] == '"' || tagBody[i] == '\'') {
+				quote := tagBody[i]
+				i++
+				valStart := i
+				for i < n && tagBody[i] != quote {
+					i++
+				}
+				val = tagBody[valStart:i]
+				if i < n {
+					i++
+				}
+			} else {
+				valStart := i
+				for i < n && !isHTMLSpace(tagBody[i]) && tagBody[i] != '>' {
+					i++
+				}
+				val = tagBody[valStart:i]
+			}
+		}
+		if name != "" {
+			if _, exists := attrs[name]; !exists {
+				attrs[name] = html.UnescapeString(val)
+			}
+		}
+	}
+	return attrs
+}
+
+func findTagEnd(s string, start int) int {
+	var quote byte
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '>' {
+			return i
+		}
+	}
+	return -1
+}
+
+func findClosingRawTag(lower string, from int, tagName string) int {
+	needle := "</" + tagName
+	pos := from
+	for {
+		idx := strings.Index(lower[pos:], needle)
+		if idx < 0 {
+			return len(lower)
+		}
+		abs := pos + idx
+		after := abs + len(needle)
+		if after >= len(lower) || isHTMLSpace(lower[after]) || lower[after] == '>' || lower[after] == '/' {
+			end := strings.IndexByte(lower[after:], '>')
+			if end < 0 {
+				return len(lower)
+			}
+			return after + end + 1
+		}
+		pos = after
+	}
+}
+
+// verifyLoginPageHTML strictly verifies an active (non-commented, non-script/style,
+// non-template/noscript) <form name="loginForm" action="...loginAction.do"> matching targetURL origin.
+func verifyLoginPageHTML(body []byte, targetURL string) bool {
+	s := string(body)
+	lower := strings.ToLower(s)
+	inertDepth := 0
+	i, n := 0, len(s)
+	for i < n {
+		lt := strings.IndexByte(s[i:], '<')
+		if lt < 0 {
+			break
+		}
+		i += lt
+		if strings.HasPrefix(s[i:], "<!--") {
+			end := strings.Index(s[i+4:], "-->")
+			if end < 0 {
+				break
+			}
+			i += 4 + end + 3
+			continue
+		}
+		if i+1 >= n {
+			break
+		}
+		if s[i+1] == '!' || s[i+1] == '?' {
+			end := strings.IndexByte(s[i+2:], '>')
+			if end < 0 {
+				break
+			}
+			i += 2 + end + 1
+			continue
+		}
+		closing := false
+		j := i + 1
+		if s[j] == '/' {
+			closing = true
+			j++
+		}
+		nameStart := j
+		for j < n && ((lower[j] >= 'a' && lower[j] <= 'z') || (lower[j] >= '0' && lower[j] <= '9') || lower[j] == '-' || lower[j] == ':') {
+			j++
+		}
+		if j == nameStart {
+			i++
+			continue
+		}
+		tagName := lower[nameStart:j]
+		tagEnd := findTagEnd(s, j)
+		if tagEnd < 0 {
+			break
+		}
+		if !closing && (tagName == "script" || tagName == "style") {
+			i = findClosingRawTag(lower, tagEnd+1, tagName)
+			continue
+		}
+		if tagName == "template" || tagName == "noscript" {
+			if closing {
+				if inertDepth > 0 {
+					inertDepth--
+				}
+			} else {
+				inertDepth++
+			}
+			i = tagEnd + 1
+			continue
+		}
+		if !closing && inertDepth == 0 && tagName == "form" {
+			attrs := parseHTMLTagAttrs(s[j:tagEnd])
+			if attrs["name"] == "loginForm" && isValidLoginAction(attrs["action"], targetURL) {
+				return true
+			}
+		}
+		i = tagEnd + 1
+	}
+	return false
+}
+
 func probe(ctx context.Context, r route) (bool, string) {
 	cl := http.Client{
 		Timeout:       10 * time.Second,
 		Transport:     &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) { return r.dial(ctx) }},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	req, _ := http.NewRequestWithContext(ctx, "GET", "http://"+r.address()+"/", nil)
+	targetURL := "http://" + r.address() + "/"
+	req, _ := http.NewRequestWithContext(ctx, "GET", targetURL, nil)
 	resp, err := cl.Do(req)
 	if err != nil {
 		return false, "V5VPN 隧道连接失败"
@@ -223,46 +455,55 @@ func probe(ctx context.Context, r route) (bool, string) {
 	if err != nil {
 		return false, "读取响应内容失败"
 	}
-	body = bytes.ToLower(body)
-	if bytes.Contains(body, []byte("loginform")) && bytes.Contains(body, []byte("loginaction.do")) {
+	if verifyLoginPageHTML(body, targetURL) {
 		return true, ""
 	}
 	return false, "响应内容不是教务登录页"
 }
 
 type portDetail struct {
-	Status    string `json:"status"`
-	LatencyMs *int64 `json:"latency_ms"`
-	CheckedAt int64  `json:"checked_at"`
-	Reason    string `json:"reason"`
+	Status          string `json:"status"`
+	LatencyMs       *int64 `json:"latency_ms"`
+	CheckedAt       int64  `json:"checked_at"`
+	Reason          string `json:"reason"`
+	ValidationLevel string `json:"validation_level,omitempty"`
 }
 
 func buildStatusPayload(ports []int, latency int64, details map[string]portDetail, checkedAt int64) []byte {
+	return buildStatusPayloadWithSession(ports, latency, details, checkedAt, 0)
+}
+
+func buildStatusPayloadWithSession(ports []int, latency int64, details map[string]portDetail, checkedAt, sessionStartedAt int64) []byte {
 	if ports == nil {
 		ports = []int{}
 	}
 	if details == nil {
 		details = map[string]portDetail{}
 	}
-	b, _ := json.Marshal(map[string]any{
-		"online":       len(ports) > 0,
-		"ports":        ports,
-		"latency_ms":   latency,
-		"checked_at":   checkedAt,
-		"port_details": details,
-	})
+	payload := map[string]any{
+		"online":           len(ports) > 0,
+		"ports":            ports,
+		"latency_ms":       latency,
+		"checked_at":       checkedAt,
+		"validation_level": validationLevelStrictForm,
+		"port_details":     details,
+	}
+	if sessionStartedAt > 0 {
+		payload["session_started_at"] = sessionStartedAt
+	}
+	b, _ := json.Marshal(payload)
 	return b
 }
 
-func publish(ports []int, latency int64, details map[string]portDetail) {
-	b := buildStatusPayload(ports, latency, details, time.Now().Unix())
+func publish(ports []int, latency int64, details map[string]portDetail, sessionStartedAt int64) {
+	b := buildStatusPayloadWithSession(ports, latency, details, time.Now().Unix(), sessionStartedAt)
 	tmp := runtimeDir + "/status.new"
 	if os.WriteFile(tmp, b, 0640) != nil || os.Rename(tmp, runtimeDir+"/status.json") != nil {
 		log.Fatal("status unavailable")
 	}
 }
 
-func health(ctx context.Context, t table) int {
+func health(ctx context.Context, t table, sessionStartedAt int64) int {
 	type result struct {
 		port      int
 		ok        bool
@@ -297,17 +538,19 @@ func health(ctx context.Context, t table) int {
 			total += item.ms
 			ms := item.ms
 			details[key] = portDetail{
-				Status:    "ok",
-				LatencyMs: &ms,
-				CheckedAt: item.checkedAt,
-				Reason:    "",
+				Status:          "ok",
+				LatencyMs:       &ms,
+				CheckedAt:       item.checkedAt,
+				Reason:          "",
+				ValidationLevel: validationLevelStrictForm,
 			}
 		} else {
 			details[key] = portDetail{
-				Status:    "failed",
-				LatencyMs: nil,
-				CheckedAt: item.checkedAt,
-				Reason:    item.reason,
+				Status:          "failed",
+				LatencyMs:       nil,
+				CheckedAt:       item.checkedAt,
+				Reason:          item.reason,
+				ValidationLevel: validationLevelStrictForm,
 			}
 		}
 	}
@@ -315,7 +558,7 @@ func health(ctx context.Context, t table) int {
 	if len(ports) > 0 {
 		total /= int64(len(ports))
 	}
-	publish(ports, total, details)
+	publish(ports, total, details, sessionStartedAt)
 	return len(ports)
 }
 
@@ -354,17 +597,18 @@ func run(ctx context.Context, user, pass string) (time.Duration, bool) {
 		log.Print("could not establish VPN session")
 		return 0, false
 	}
-	defer func() { replaceMappings(ctx, nil); publish(nil, 0, nil) }()
+	defer func() { replaceMappings(ctx, nil); publish(nil, 0, nil, 0) }()
 	t := authorized(info.ResourceList.TCPUDPResources, client.SessionID)
 	if len(t) == 0 {
 		log.Print("no eligible academic resources")
 		return 0, true
 	}
 	start := time.Now()
+	sessionStartedAt := start.Unix()
 	failures, stale := 0, 0
 	for {
 		replaceMappings(ctx, t)
-		count := health(ctx, t)
+		count := health(ctx, t, sessionStartedAt)
 		if count == 0 {
 			failures++
 		} else {
@@ -432,7 +676,7 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
-	publish(nil, 0, nil)
+	publish(nil, 0, nil, 0)
 	for port := 9001; port <= 9004; port++ {
 		defer listen(port).Close()
 	}
