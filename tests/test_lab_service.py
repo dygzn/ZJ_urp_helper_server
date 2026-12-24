@@ -263,7 +263,8 @@ class LabServiceTests(unittest.TestCase):
             </form>''')
 
         def submit(file, attachment):
-            data = {'kind': 'report', 'item_id': '0', 'file': (io.BytesIO(file), '报告.pdf'),
+            data = {'kind': 'report', 'item_id': '0', 'semester': '2026-1', 'task_key': 'tk-1',
+                    'file': (io.BytesIO(file), '报告.pdf'),
                     'attachment': (io.BytesIO(attachment), '../原始数据.zip')}
             with app.test_request_context('/api/lab/upload', method='POST', data=data,
                                           headers={'X-Device-ID': 'device'}):
@@ -279,13 +280,14 @@ class LabServiceTests(unittest.TestCase):
                 self.assertEqual(response.json['field'], field)
             entry.assert_not_called()
 
-            response = submit(b'%PDF-1.7', b'zip')
-            self.assertEqual(response.status_code, 400)
-            self.assertEqual(response.json['field'], 'attachment')
+            with self.assertRaises(lab.LabUploadValidation) as caught:
+                upload(key, '0', 'report', '报告.pdf', b'%PDF-1.7', web=True, attachment=('../原始数据.zip', b'zip'))
+            self.assertEqual(caught.exception.field, 'attachment')
             request.assert_not_called()
 
             form.text = form.text.replace('</form>', '<input type="file" name="UpFile2"></form>')
-            self.assertTrue(submit(b'%PDF-1.7', b'zip').json['success'])
+            self.assertIn('message', upload(key, '0', 'report', '报告.pdf', b'%PDF-1.7', web=True,
+                                            attachment=('../原始数据.zip', b'zip')))
             request.assert_called_once()
             name, stream, mime = request.call_args.kwargs['files']['UpFile2']
             self.assertEqual((name, stream.read(), mime), ('原始数据.zip', b'zip', 'application/octet-stream'))
@@ -328,7 +330,6 @@ class LabServiceTests(unittest.TestCase):
         state = {'items': {'0': {'report': 'target'}}, 'session': session}
         form = SimpleNamespace(url=url, text='<form><input type="file" name="UpFile">'
                                '<input type="submit" name="btnSubmit"></form>')
-        app = Flask(__name__)
 
         for status, text, rejected in [
             (413, '', True),
@@ -341,16 +342,15 @@ class LabServiceTests(unittest.TestCase):
                 session.request.return_value = SimpleNamespace(status_code=status, text=text)
                 with patch.dict(lab._states, {key: state}, clear=True), \
                      patch.object(lab, '_get', return_value=state), \
-                     patch.object(lab, '_postback', return_value=form), \
-                     app.test_request_context('/api/lab/upload', method='POST', headers={'X-Device-ID': 'device'},
-                                              data={'kind': 'report', 'item_id': '0', 'file': (io.BytesIO(b'%PDF-1.7\n'), 'report.pdf')}):
-                    response = app.make_response(upload_route.__wrapped__({'username': key[0]}))
-                self.assertFalse(response.json['success'])
-                if rejected:
-                    self.assertEqual(response.json.get('field'), 'request')
-                    self.assertIn('实验站拒绝了超大的上传请求', response.json['message'])
-                else:
-                    self.assertEqual(response.json.get('code'), 'LAB_UPLOAD_UNVERIFIED')
+                     patch.object(lab, '_postback', return_value=form):
+                    if rejected:
+                        with self.assertRaises(lab.LabUploadValidation) as caught:
+                            upload(key, '0', 'report', 'report.pdf', b'%PDF-1.7\n', web=True)
+                        self.assertEqual(caught.exception.field, 'request')
+                        self.assertIn('实验站拒绝了超大的上传请求', str(caught.exception))
+                    else:
+                        with self.assertRaises(lab.LabUploadUnverified):
+                            upload(key, '0', 'report', 'report.pdf', b'%PDF-1.7\n', web=True)
                 session.request.assert_called_once()
 
     def test_web_upload_marks_status_refreshed_only_when_target_status_is_read(self):

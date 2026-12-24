@@ -71,8 +71,10 @@ Thumbs.db
 !/tests/test_lab_service.py
 !/tests/test_lab_submission_status.py
 !/tests/test_lab_recovery.py
+!/tests/test_lab_upload_queue.py
 !/tests/test_lab_ui.js
 !/tests/browser_lab_submission.cjs
+!/tests/browser_lab_async_upload.cjs
 !/tests/test_grade_cache.py
 !/tests/test_grade_recovery.py
 !/tests/test_grade_evaluation.py

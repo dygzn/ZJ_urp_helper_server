@@ -1010,6 +1010,7 @@ def init_db(config_override=None, *, admin_username=None):
         _create_indexes(conn)
         _create_wechat_account_bindings(conn, db_config['type'])
         _create_lab_credentials(conn, db_config['type'])
+        _create_lab_upload_tasks(conn, db_config['type'])
         suffix = ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' if db_config['type'] == 'mysql' else ''
         conn.execute('''CREATE TABLE IF NOT EXISTS admin_grants (
             request_id VARCHAR(64) PRIMARY KEY, username VARCHAR(64) NOT NULL,
@@ -1116,6 +1117,47 @@ def _create_lab_credentials(conn, db_type):
         password_ciphertext TEXT NOT NULL,
         updated_at VARCHAR(32) NOT NULL
     ){suffix}''')
+
+
+def _create_lab_upload_tasks(conn, db_type):
+    mysql = db_type == 'mysql'
+    flag = 'TINYINT' if mysql else 'INTEGER'
+    suffix = ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' if mysql else ''
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS lab_upload_tasks (
+        task_id VARCHAR(36) PRIMARY KEY,
+        username VARCHAR(64) NOT NULL,
+        device_id VARCHAR(128) NOT NULL,
+        is_temporary {flag} NOT NULL DEFAULT 0,
+        temp_session_id VARCHAR(64) NOT NULL DEFAULT '',
+        semester VARCHAR(128) NOT NULL,
+        mode VARCHAR(64) NOT NULL DEFAULT '',
+        course VARCHAR(128),
+        item_id VARCHAR(32) NOT NULL DEFAULT '',
+        task_key VARCHAR(128) NOT NULL,
+        task_title VARCHAR(255) NOT NULL DEFAULT '',
+        kind VARCHAR(16) NOT NULL,
+        report_filename VARCHAR(255) NOT NULL,
+        report_size BIGINT NOT NULL DEFAULT 0,
+        attachment_filename VARCHAR(255) NOT NULL DEFAULT '',
+        attachment_size BIGINT NOT NULL DEFAULT 0,
+        staging_relpath VARCHAR(255) NOT NULL DEFAULT '',
+        status VARCHAR(24) NOT NULL,
+        active_slot VARCHAR(64),
+        message TEXT NOT NULL,
+        error_code VARCHAR(64) NOT NULL DEFAULT '',
+        error_detail TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        worker_host VARCHAR(128) NOT NULL DEFAULT '',
+        worker_pid INTEGER,
+        lease_until BIGINT,
+        created_at BIGINT NOT NULL,
+        started_at BIGINT,
+        finished_at BIGINT,
+        updated_at BIGINT NOT NULL
+    ){suffix}''')
+    _exec_ignore(conn, 'CREATE UNIQUE INDEX idx_lab_upload_tasks_active_slot ON lab_upload_tasks(active_slot)')
+    _exec_ignore(conn, 'CREATE INDEX idx_lab_upload_tasks_user_updated ON lab_upload_tasks(username, updated_at)')
+    _exec_ignore(conn, 'CREATE INDEX idx_lab_upload_tasks_status_updated ON lab_upload_tasks(status, updated_at)')
 
 
 def _create_wechat_account_bindings(conn, db_type):

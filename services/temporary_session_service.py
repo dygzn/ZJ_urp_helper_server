@@ -80,6 +80,15 @@ def save_temporary_session(device_id, username, cookies, url=None, *, verify_pas
             if deleted_bound and old_bound_username:
                 from services.grade_alert_service import handle_account_unbound
                 handle_account_unbound(old_bound_username, conn=conn)
+                from services.lab_upload_queue import cancel_queued_tasks
+                cancel_queued_tasks(
+                    old_bound_username,
+                    device_id=device_id,
+                    non_temporary_only=True,
+                    error_code='ACCOUNT_UNBOUND',
+                    reason='设备已切换为临时登录，原排队中的后台提交已取消',
+                    conn=conn,
+                )
             conn.execute('''INSERT OR REPLACE INTO temporary_sessions
                 (device_id, session_id, username, expires_at)
                 VALUES (?, ?, ?, ?)''',

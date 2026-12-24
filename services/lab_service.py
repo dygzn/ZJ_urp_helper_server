@@ -64,6 +64,60 @@ def forget_temporary_lab_session(username, device_id):
     """临时登录结束时，仅清掉这次设备的实验站会话。"""
     with _account_lock(username), _states_lock:
         _states.pop((username, ('temporary', device_id)), None)
+    try:
+        from services.lab_upload_queue import cancel_queued_tasks
+        cancel_queued_tasks(username, device_id=device_id, temporary_only=True,
+                            error_code='TEMP_SESSION_EXPIRED',
+                            reason='临时登录已失效，排队中的后台提交已取消，请重新登录后提交')
+    except Exception:
+        pass
+
+
+def has_active_memory_session(key):
+    """只读检查当前进程内存中是否有未过期的实验站会话，不触发网络或延长会话。"""
+    with _states_lock:
+        state = _states.get(key)
+        if not state or 'login_html' in state:
+            return False
+        at = state.get('at')
+        if at is not None and time.monotonic() - at > SESSION_TTL:
+            return False
+        return bool(state.get('list_url') or state.get('items'))
+
+
+def has_persisted_auth(key):
+    """检查持久设备是否仍具备跨 worker 有效的实验站凭证或磁盘 Cookie。"""
+    if isinstance(key[1], tuple):
+        return False
+    path = _cookie_path(key)
+    if path is not None and path.is_file():
+        return True
+    try:
+        return credential_status(key[0])
+    except Exception:
+        return False
+
+
+def discard_memory_session(key):
+    """仅清理本进程内存中的实验站会话缓存。"""
+    with _states_lock:
+        _states.pop(key, None)
+
+
+def can_restore_or_relogin(key):
+    """判断本机是否具备继续访问实验站的条件（内存会话、磁盘 Cookie 或已绑定实验站密码）。"""
+    if has_active_memory_session(key):
+        return True
+    return has_persisted_auth(key)
+
+
+def cached_listing_snapshot(key):
+    """只读获取内存中的最近列表快照，用于补全任务标识与预检已知附件能力。"""
+    with _states_lock:
+        state = _states.get(key)
+        if not state or 'login_html' in state:
+            return None
+        return state.get('listing')
 
 
 class LabError(Exception):
@@ -157,6 +211,12 @@ def remove_credential(username):
                     _states.pop(key, None)
         for path in _cookie_directory(username).glob('*.json'):
             path.unlink(missing_ok=True)
+    try:
+        from services.lab_upload_queue import cancel_queued_tasks
+        cancel_queued_tasks(username, error_code='LAB_CREDENTIAL_UNBOUND',
+                            reason='已解除实验站密码绑定，排队中的后台提交已取消')
+    except Exception:
+        pass
 
 
 def _cookie_directory(username):
@@ -521,12 +581,12 @@ def _check_session(page):
 
 
 def _with_relogin(key, action):
-    """只重试未发送文件的操作；未绑定密码时保留原有登录入口。"""
+    """只重试未发送文件的操作；临时登录或未绑定密码时保留原有登录入口。"""
     try:
         return action()
     except LabSessionExpired:
         _discard_session(key)
-        if not credential_status(key[0]):
+        if isinstance(key[1], tuple) or not credential_status(key[0]):
             raise
     try:
         password = read_credential(key[0])

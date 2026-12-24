@@ -1010,6 +1010,12 @@ def admin_members_revoke():
                 conn, username, 'revoke', existing['expire_time'], None, member_now().isoformat()
             )
     if result.rowcount:
+        from services.lab_upload_queue import cancel_queued_tasks
+        cancel_queued_tasks(
+            username,
+            error_code='MEMBER_REQUIRED',
+            reason='会员已被撤销，排队中的后台提交已取消',
+        )
         return jsonify({'success': True, 'message': f'已撤销 {username} 的会员'})
     return jsonify({'success': False, 'message': f'未找到 {username} 的会员记录'})
 

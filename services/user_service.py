@@ -188,6 +188,15 @@ def bind_user(device_id, username, password, invitation_token=None, *, verify_sa
         if previous_username and previous_username != username:
             from services.grade_alert_service import handle_account_unbound
             handle_account_unbound(previous_username, conn=conn)
+            from services.lab_upload_queue import cancel_queued_tasks
+            cancel_queued_tasks(
+                previous_username,
+                device_id=device_id,
+                non_temporary_only=True,
+                error_code='ACCOUNT_UNBOUND',
+                reason='设备已切换绑定账号，排队中的后台提交已取消',
+                conn=conn,
+            )
         invitation_bound = False
         if invitation_token:
             from services.invitation_service import bind_invitation_by_token
@@ -222,6 +231,15 @@ def unbind_user(device_id, conn=None):
         if removed and target_username:
             from services.grade_alert_service import handle_account_unbound
             handle_account_unbound(target_username, conn=connection)
+            from services.lab_upload_queue import cancel_queued_tasks
+            cancel_queued_tasks(
+                target_username,
+                device_id=device_id,
+                non_temporary_only=True,
+                error_code='ACCOUNT_UNBOUND',
+                reason='设备已解绑，排队中的后台提交已取消',
+                conn=connection,
+            )
         return removed
 
     if conn is not None:
