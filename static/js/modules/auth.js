@@ -480,24 +480,45 @@ function hideLoginModal() {
     document.body.removeAttribute('data-auth-view');
 }
 
+function syncLoginErrorAccessibility(hasError) {
+    for (const id of ['username', 'password']) {
+        const input = document.getElementById(id);
+        if (!input) continue;
+        if (hasError) {
+            input.setAttribute('aria-invalid', 'true');
+            input.setAttribute('aria-describedby', 'login-error');
+        } else {
+            input.removeAttribute('aria-invalid');
+            input.removeAttribute('aria-describedby');
+        }
+    }
+}
+
 export function initializeLoginPage() {
     const page = document.getElementById('login-modal');
     if (!page) return;
 
     const form = page.querySelector('form');
     const reveal = document.getElementById('login-reveal');
+    const usernameInput = document.getElementById('username');
     const password = document.getElementById('password');
     const bind = document.getElementById('bind-account');
     const note = document.getElementById('login-session-note');
+    const errorDiv = document.getElementById('login-error');
     const temporaryNote = note.textContent;
     function setRevealed(visible) {
         password.type = visible ? 'text' : 'password';
         reveal.setAttribute('aria-pressed', String(visible));
+        reveal.setAttribute('aria-label', visible ? '隐藏密码' : '显示密码');
     }
     function updateNote() {
         note.textContent = bind.checked
             ? '勾选即同意加密保存密码，请勿在公共设备上勾选。'
             : temporaryNote;
+    }
+    function clearErrorOnInput() {
+        if (errorDiv && errorDiv.textContent) errorDiv.textContent = '';
+        syncLoginErrorAccessibility(false);
     }
     syncLoginFormState = () => {
         setRevealed(password.type === 'text');
@@ -505,9 +526,12 @@ export function initializeLoginPage() {
     };
     reveal.addEventListener('click', () => setRevealed(password.type === 'password'));
     bind.addEventListener('change', updateNote);
+    usernameInput?.addEventListener('input', clearErrorOnInput);
+    password?.addEventListener('input', clearErrorOnInput);
     form.addEventListener('reset', () => {
         setRevealed(false);
         note.textContent = temporaryNote;
+        syncLoginErrorAccessibility(false);
         queueMicrotask(updateNote);
     });
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -558,6 +582,7 @@ export async function handleLogin(event) {
         submitBtn.textContent = '登录中...';
     }
     errorDiv.textContent = '';
+    syncLoginErrorAccessibility(false);
     let response;
     let loginConfirmed = false;
 
@@ -634,6 +659,7 @@ export async function handleLogin(event) {
             }
         } else {
             errorDiv.textContent = data.message || '登录失败';
+            syncLoginErrorAccessibility(true);
         }
     } catch (error) {
         if (error?.name === 'AbortError') return;
@@ -645,6 +671,7 @@ export async function handleLogin(event) {
                 : !response && error?.name === 'TypeError'
                     ? '网络连接失败，请检查网络后重试。'
                     : '登录过程中发生异常，请刷新页面后重试。';
+        syncLoginErrorAccessibility(true);
     } finally {
         finishSessionWrite();
         if (bindControl) bindControl.disabled = false;

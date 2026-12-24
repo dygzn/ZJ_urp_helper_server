@@ -30,8 +30,7 @@ outline: none;
 }
 
 :where(body.urp-app) .appearance-trigger-header {
-order: 2;
-    flex: 0 0 auto;
+flex: 0 0 auto;
     margin-left: auto;
 }
 

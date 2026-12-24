@@ -1,5 +1,6 @@
 import { pageResources } from './lifecycle.js';
 import { state } from './store.js';
+import { focusUiElement, showUiToast } from './ui.js';
 const resources = pageResources('ad');
 
 export const headerAdNeverShowKey = 'urp_header_ad_never_show';
@@ -37,16 +38,31 @@ export function renderHeaderAd() {
     const neverShow = headerAdStorageHas(localStorage, headerAdNeverShowKey);
     const dismissed = !neverShow && headerAdStorageHas(sessionStorage, headerAdDismissedKey);
 
-    slot.hidden = neverShow;
+    slot.hidden = neverShow || dismissed;
     card.hidden = dismissed;
-    restoreButton.hidden = !dismissed;
+    restoreButton.hidden = true;
     detail.hidden = true;
     optionsButton.setAttribute('aria-expanded', 'false');
+
+    for (const id of ['desktop-ad-restore', 'more-ad-restore']) {
+        const trigger = document.getElementById(id);
+        if (trigger) trigger.hidden = !dismissed;
+    }
 
     if (!neverShow && !dismissed && !state.headerAdImpressionTracked) {
         state.headerAdImpressionTracked = true;
         trackHeaderAdEvent('impression');
     }
+}
+
+function closeHeaderAdDetail({ restoreFocus = false } = {}) {
+    const detail = document.getElementById('header-ad-detail');
+    const optionsButton = document.querySelector('.header-ad-options');
+    if (!detail || !optionsButton || detail.hidden) return false;
+    detail.hidden = true;
+    optionsButton.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) focusUiElement(optionsButton);
+    return true;
 }
 
 export function handleHeaderAdAction(action) {
@@ -70,6 +86,7 @@ export function handleHeaderAdAction(action) {
             // 存储不可用时仍允许当前页面关闭广告。
         }
         renderHeaderAd();
+        showUiToast('已暂时隐藏推广，可在「更多」中恢复展示', 'info');
         return;
     }
 
@@ -83,6 +100,7 @@ export function handleHeaderAdAction(action) {
             // 存储不可用时不阻断网站其他功能。
         }
         renderHeaderAd();
+        showUiToast('已在本设备隐藏推广展示', 'info');
         return;
     }
 
@@ -94,6 +112,7 @@ export function handleHeaderAdAction(action) {
             // 存储不可用时无需阻断恢复按钮。
         }
         renderHeaderAd();
+        showUiToast('已恢复顶部推广展示', 'info');
     }
 }
 
@@ -101,12 +120,23 @@ export function initializeHeaderAd() {
     const slot = document.getElementById('header-ad-slot');
     if (!slot) return;
 
-    slot.addEventListener('click', function(event) {
+    resources.listen(document, 'click', function(event) {
         const target = event.target instanceof Element
             ? event.target.closest('[data-ad-action]')
             : null;
-        if (!target) return;
-        handleHeaderAdAction(target.dataset.adAction);
+        if (target) {
+            handleHeaderAdAction(target.dataset.adAction);
+            return;
+        }
+        const detail = document.getElementById('header-ad-detail');
+        if (detail && !detail.hidden && !(event.target instanceof Element && slot.contains(event.target))) {
+            closeHeaderAdDetail();
+        }
+    });
+    resources.listen(document, 'keydown', function(event) {
+        if (event.key === 'Escape' && closeHeaderAdDetail({ restoreFocus: true })) {
+            event.stopPropagation();
+        }
     });
     renderHeaderAd();
 }

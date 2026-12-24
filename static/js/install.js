@@ -33,9 +33,11 @@
             try {
                 localStorage.setItem(key, '1');
             } catch { /* 当前页仍可关闭。 */ }
-            const title = tip.parentElement.querySelector('h2');
-            title.tabIndex = -1;
-            title.focus({ preventScroll: true });
+            const title = tip.parentElement.querySelector('h1, h2');
+            if (title) {
+                title.tabIndex = -1;
+                title.focus({ preventScroll: true });
+            }
         });
     }
 

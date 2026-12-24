@@ -27,25 +27,54 @@ export function initMobileWorkspaceLayout() {
         closeSidebar({ restoreFocus: false });
         if (query.matches) {
             if (announcement && announcementSlot) announcementSlot.append(announcement);
-        } else {
-            if (announcement) header.append(announcement);
+        } else if (announcement) {
+            const adSlot = document.getElementById('header-ad-slot');
+            if (adSlot && adSlot.parentElement === header) header.insertBefore(announcement, adSlot);
+            else header.append(announcement);
         }
     };
     query.addEventListener?.('change', sync);
     sync();
     const syncAccount = () => {
         const loggedIn = Boolean(state.currentUsername && !state.isGuestMode);
+        const isTemp = Boolean(loggedIn && state.temporarySessionExpiresAt);
         for (const link of document.querySelectorAll('[data-admin-entry]')) {
             link.hidden = !loggedIn || state.adminEntryAccount !== state.currentUsername;
         }
         const displayName = loggedIn
-            ? `${state.currentUsername}${state.temporarySessionExpiresAt ? ' · 临时' : ''}`
+            ? `${state.currentUsername}${isTemp ? ' · 临时' : ''}`
             : '访客';
         if (moreUsername) moreUsername.textContent = displayName;
+        const headerAccountLabel = document.getElementById('header-account-label');
+        const headerAccountTemp = document.getElementById('header-account-temp');
         const desktopAccount = document.querySelector?.('.desktop-account');
-        if (desktopAccount) {
+        if (headerAccountLabel) {
+            headerAccountLabel.textContent = loggedIn ? state.currentUsername : '登录账号';
+            if (headerAccountTemp) headerAccountTemp.hidden = !isTemp;
+            desktopAccount?.setAttribute('title', loggedIn ? `当前账号：${displayName}` : '点击登录教务账号');
+            desktopAccount?.setAttribute('aria-label', loggedIn ? `当前账号 ${displayName}，打开账号菜单` : '登录教务账号');
+        } else if (desktopAccount) {
             desktopAccount.textContent = loggedIn ? displayName : '登录账号';
             desktopAccount.setAttribute('title', loggedIn ? `当前账号：${displayName}（点击换绑）` : '点击登录教务账号');
+        }
+        const popoverName = document.getElementById('header-account-popover-name');
+        const popoverSession = document.getElementById('header-account-popover-session');
+        const popoverMember = document.getElementById('header-account-popover-member');
+        const popoverRebind = document.getElementById('header-account-rebind-btn');
+        if (popoverName) popoverName.textContent = loggedIn ? state.currentUsername : '未登录';
+        if (popoverSession) {
+            popoverSession.textContent = !loggedIn
+                ? '请先登录教务账号'
+                : isTemp
+                    ? '临时登录（最多 10 分钟，不保存密码）'
+                    : '已长期绑定当前设备';
+        }
+        if (popoverRebind) {
+            popoverRebind.textContent = loggedIn ? '切换 / 重新绑定账号' : '登录教务账号';
+        }
+        if (!loggedIn && popoverMember) {
+            popoverMember.hidden = true;
+            popoverMember.textContent = '';
         }
         const rebindBtn = document.querySelector?.('.sidebar-footer .rebind-btn');
         if (rebindBtn) {
@@ -76,6 +105,7 @@ export function createDesktopWorkspaceLayout(scope = resources) {
     const nav = sidebar?.querySelector('.sidebar-nav');
     const host = document.getElementById('desktop-navigation');
     const navMore = document.getElementById('desktop-nav-more');
+    const accountMenu = document.getElementById('header-account-menu');
     const memberSlot = document.getElementById('desktop-member-slot');
     const actions = document.querySelector('.schedule-data-actions');
     const more = document.getElementById('schedule-more');
@@ -83,7 +113,7 @@ export function createDesktopWorkspaceLayout(scope = resources) {
     const navNodes = Array.from(nav.children);
     const links = Array.from(nav.querySelectorAll('.nav-item'));
     const buttons = Array.from(actions.querySelectorAll(':scope > button'));
-    const menus = [navMore, more];
+    const menus = [navMore, accountMenu, more].filter(Boolean);
     menus.forEach(menu => {
         scope.listen(menu, 'click', event => {
             if (event.target.closest('button, a')) menu.querySelector('summary').focus();

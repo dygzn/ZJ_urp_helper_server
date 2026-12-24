@@ -76,7 +76,7 @@
     applyColorMode(readColorMode(), false);
     systemDark.addEventListener('change', syncResolvedScheme);
 
-    function createTrigger(container, className) {
+    function createTrigger(container, className, beforeSelector) {
         if (!container) return null;
         const button = document.createElement('button');
         button.type = 'button';
@@ -84,7 +84,9 @@
         button.textContent = '外观';
         button.setAttribute('aria-haspopup', 'dialog');
         button.setAttribute('aria-controls', 'appearance-dialog');
-        container.prepend(button);
+        const anchor = beforeSelector ? container.querySelector(beforeSelector) : null;
+        if (anchor && anchor.parentElement === container) container.insertBefore(button, anchor);
+        else container.prepend(button);
         return button;
     }
 
@@ -94,7 +96,7 @@
         if (!app && !admin) return;
 
         const triggers = app
-            ? [createTrigger(document.querySelector('.header'), 'appearance-trigger-header'),
+            ? [createTrigger(document.querySelector('.header'), 'appearance-trigger-header', '#header-account-menu, #announcement-trigger'),
                createTrigger(document.querySelector('.sidebar-footer'), 'appearance-trigger-sidebar'),
                document.getElementById('more-appearance-trigger')]
             : [createTrigger(document.querySelector('.admin-header-actions'), 'appearance-trigger-admin')];
