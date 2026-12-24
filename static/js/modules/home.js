@@ -7,6 +7,58 @@ const resources = pageResources('home');
 const memberPreviewResources = pageResources('home-member-preview');
 let memberPreviewInitialized = false;
 let memberPreviewUsername = null;
+let homeSessionWatcherInitialized = false;
+
+const HOME_SYNC_POLL_DELAYS = [1200, 2000, 3000, 4000, 5000, 6000];
+let homeRequestTimeoutMs = 8000;
+let homeRequestSeq = 0;
+let homeSyncPollTimer = null;
+let homeSyncPollAttempts = 0;
+let homeUnsyncedRecheckKey = null;
+let homeDirectSyncInFlight = new Set();
+
+export function setHomeRequestTimeoutMs(ms) {
+    if (Number.isFinite(ms) && ms > 0) homeRequestTimeoutMs = ms;
+}
+
+function scheduleHomeTimer(callback, delay) {
+    if (typeof setTimeout !== 'function') return null;
+    return resources.setTimeout(callback, delay);
+}
+
+function cancelHomeTimer(id) {
+    if (id != null && typeof clearTimeout === 'function') resources.clearTimeout(id);
+}
+
+function cancelHomeSyncPoll() {
+    if (homeSyncPollTimer != null) {
+        cancelHomeTimer(homeSyncPollTimer);
+        homeSyncPollTimer = null;
+    }
+}
+
+function dispatchHomeStateChange(detail) {
+    if (typeof document?.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
+    try {
+        document.dispatchEvent(new CustomEvent('home:state-change', { detail }));
+    } catch {
+        // Non-browser test hosts may omit CustomEvent construction.
+    }
+}
+
+export function invalidateHomeCache({ reload = false } = {}) {
+    cancelHomeSyncPoll();
+    homeSyncPollAttempts = 0;
+    homeUnsyncedRecheckKey = null;
+    if (homeRequest?.controller) {
+        try { homeRequest.controller.abort(); } catch {}
+    }
+    homeRequest = null;
+    homeSnapshot = null;
+    if (reload && resources.capture().isActive()) {
+        return loadUrgentEvent({ force: true, source: 'sync' });
+    }
+}
 
 export function mountHome() {
     if (!memberPreviewInitialized) {
@@ -16,6 +68,14 @@ export function mountHome() {
         });
         memberPreviewInitialized = true;
     }
+    if (!homeSessionWatcherInitialized) {
+        store.subscribe((_state, key) => {
+            if (key === 'currentUsername' || key === 'isGuestMode' || key === 'academicCacheGeneration') {
+                invalidateHomeCache({ reload: false });
+            }
+        });
+        homeSessionWatcherInitialized = true;
+    }
     loadHomeMemberPreview();
     resources.listen(document, 'visibilitychange', () => {
         if (document.visibilityState === 'visible') syncHomeClock();
@@ -24,6 +84,12 @@ export function mountHome() {
 }
 
 export function unmountHome() {
+    cancelHomeSyncPoll();
+    homeSyncPollAttempts = 0;
+    homeUnsyncedRecheckKey = null;
+    if (homeRequest?.controller) {
+        try { homeRequest.controller.abort(); } catch {}
+    }
     resources.dispose();
     homeRequest = homeSnapshot = null;
     syncHomeClock = () => {};
@@ -46,28 +112,32 @@ function renderHomeDate(eventData = {}) {
     const week = eventData.current_week;
     const weekLabel = Number.isInteger(week) && week > 0 ? `第 ${week} 周`
         : week === 0 ? '未开学' : week === null ? '周次未设置' : '';
-    today.textContent = weekLabel ? `${label} · ${weekLabel}` : label;
+    today.textContent = weekLabel ? `${label} ${weekLabel}` : label;
 }
 
 export function renderHomeState(kind, message, stale = false) {
     const states = {
         empty: { title: '暂无后续安排', message: '暂未查询到后续课程或考试。课表有变动时，可前往日程表更新。', icon: 'calendar', action: "openHomeShortcut('schedule')", button: stale ? '去更新课表' : '查看课表' },
+        unsynced: { title: '尚未同步课表与考试', message: '当前暂无本地缓存，请先同步课表或考试安排。', icon: 'calendar', action: "openHomeShortcut('schedule')", button: '去更新课表' },
         guest: { title: '登录后查看你的安排', message: '课程、考试和上课地点会显示在这里。', icon: 'calendar', action: 'showLoginModal()', button: '登录教务账号' },
+        relogin: { title: '登录已失效', message: '请重新登录教务账号后查看安排。', icon: 'warning', action: 'showLoginModal()', button: '重新登录' },
         error: { title: '安排暂时未能读取', message: '请检查网络后重试。', icon: 'warning', action: 'refreshUrgentEvent()', button: '重试' },
     };
-    const state = states[kind];
-    return `<div class="home-state home-state-${kind}"${kind === 'error' ? ' role="alert"' : ''}>
-        <span class="home-state-icon">${homeIcon(state.icon)}</span>
-        <div><strong>${state.title}</strong><p>${escapeHtml(message || state.message)}</p>
-        <button class="${kind === 'guest' ? 'btn-primary' : 'btn-secondary'}" type="button" onclick="${state.action}">${state.button}</button></div>
+    const spec = states[kind] || states.error;
+    const isPrimary = kind === 'guest' || kind === 'relogin';
+    const isAlert = kind === 'error' || kind === 'relogin';
+    return `<div class="home-state home-state-${kind}"${isAlert ? ' role="alert"' : ''}>
+        <span class="home-state-icon">${homeIcon(spec.icon)}</span>
+        <div><strong>${spec.title}</strong><p>${escapeHtml(message || spec.message)}</p>
+        <button class="${isPrimary ? 'btn-primary' : 'btn-secondary'}" type="button" onclick="${spec.action}">${spec.button}</button></div>
     </div>`;
 }
 
-export function formatHomeCourseClock(course,includeStartDate=true) {
-    const start=chinaDateTime(course.start_at),end=chinaDateTime(course.end_at);
-    if(!start || !end || start.slice(0,10)===end.slice(0,10))return course.time_range || course.time || '';
-    const date=value=>`${start.slice(0,4)!==end.slice(0,4)?value.slice(0,4)+'年':''}${Number(value.slice(5,7))}月${Number(value.slice(8,10))}日`;
-    return `${includeStartDate?date(start)+' ':''}${start.slice(11)} 至 ${date(end)} ${end.slice(11)}`;
+export function formatHomeCourseClock(course, includeStartDate = true) {
+    const start = chinaDateTime(course.start_at), end = chinaDateTime(course.end_at);
+    if (!start || !end || start.slice(0, 10) === end.slice(0, 10)) return course.time_range || course.time || '';
+    const date = value => `${start.slice(0, 4) !== end.slice(0, 4) ? value.slice(0, 4) + '年' : ''}${Number(value.slice(5, 7))}月${Number(value.slice(8, 10))}日`;
+    return `${includeStartDate ? date(start) + ' ' : ''}${start.slice(11)} 至 ${date(end)} ${end.slice(11)}`;
 }
 
 function getBeijingDiffDays(datePart, todayStr = getCalendarChinaToday()) {
@@ -97,10 +167,11 @@ function examPriority(days) {
     return days === 0 ? ' exam-today' : days === 1 ? ' exam-tomorrow' : '';
 }
 
-function courseProgress(course) {
-    const minutes = (Date.parse(course.end_at) - Date.parse(course.start_at)) / 60000;
-    if (!(minutes > 0) || !Number.isFinite(course.remaining)) return '';
-    return `<progress id="home-course-progress" aria-label="本节课进度" max="${minutes}" value="${Math.max(0, minutes - course.remaining)}"></progress>`;
+function courseProgress(item) {
+    const minutes = (Date.parse(item.end_at) - Date.parse(item.start_at)) / 60000;
+    if (!(minutes > 0) || !Number.isFinite(item.remaining)) return '';
+    const label = item.type === 'exam' ? '本场考试进度' : '本节课进度';
+    return `<progress id="home-course-progress" aria-label="${label}" max="${minutes}" value="${Math.max(0, minutes - item.remaining)}"></progress>`;
 }
 
 function updateHomeProgress(left) {
@@ -108,15 +179,21 @@ function updateHomeProgress(left) {
     if (bar) bar.value = Math.max(0, bar.max - left);
 }
 
-function renderHomeExams({ next, upcoming_exams } = {}) {
+function isSameExam(a, b) {
+    if (!a || !b || a.type !== 'exam') return false;
+    return b.time === a.time && b.title === a.title && b.location === a.location;
+}
+
+function renderHomeExams({ current, next, upcoming_exams } = {}) {
     const section = document.getElementById('home-exams');
     const list = document.getElementById('home-exams-list');
     if (!section || !list) return;
 
-    // The nearest exam already has its own reminder above the list.
+    // Ongoing or nearest exam already has its own reminder above the list.
     const todayStr = getCalendarChinaToday();
-    const exams = Array.isArray(upcoming_exams) ? upcoming_exams.filter(exam => !(next?.type === 'exam'
-        && exam.time === next.time && exam.title === next.title && exam.location === next.location)) : [];
+    const exams = Array.isArray(upcoming_exams)
+        ? upcoming_exams.filter(exam => !isSameExam(next, exam) && !isSameExam(current, exam))
+        : [];
     section.hidden = exams.length === 0;
     list.innerHTML = exams.map(exam => {
         const time = exam.time || '';
@@ -125,7 +202,8 @@ function renderHomeExams({ next, upcoming_exams } = {}) {
         const days = getBeijingDiffDays(date, todayStr);
         const dayBadge = formatRelativeDayBadge(days);
         const seatHtml = exam.seat ? `<span class="home-exam-seat">座位号 ${escapeHtml(exam.seat)}</span>` : '';
-        return `<li class="home-agenda-item home-exam-item${examPriority(days)}">
+        const weekAttr = exam.week ? ` data-event-week="${escapeHtml(String(exam.week))}"` : '';
+        return `<li class="home-agenda-item home-exam-item${examPriority(days)}" data-event-type="exam"${weekAttr}>
             <time><strong>${escapeHtml(homeDateLabel(date, todayStr))}</strong>${escapeHtml(clock)}</time>
             <div><strong>${escapeHtml(exam.title)}</strong><span class="home-agenda-location">${escapeHtml(exam.location || '地点待确认')}${seatHtml}</span></div>
             ${dayBadge ? `<span class="home-exam-days">${escapeHtml(dayBadge)}</span>` : ''}
@@ -149,6 +227,7 @@ function setHomeRefreshing(busy) {
 }
 
 function clearHomeReminder() {
+    cancelHomeSyncPoll();
     homeSnapshot = null;
     syncHomeClock = () => {};
     if (state.countdownTimer) resources.clearInterval(state.countdownTimer);
@@ -161,7 +240,129 @@ function clearHomeReminder() {
     }
 }
 
-export async function loadUrgentEvent() {
+function isHomeAuthExpired(response, data) {
+    if (response?.status === 401) return true;
+    if (!data || data.success !== false) return false;
+    if (data.requires_relogin === true) return true;
+    if (['EXPIRED', 'AUTH_EXPIRED', 'SESSION_EXPIRED', 'TOKEN_EXPIRED', 'UNAUTHORIZED', 'URP_LOGIN_REQUIRED'].includes(data.code)) {
+        return true;
+    }
+    return /登录(?:已)?(?:失效|过期)|请先绑定账号|未绑定账号|设备未绑定/.test(data.message || '');
+}
+
+function makeHomeFetchError(name, code, message, retryable) {
+    const error = new Error(message);
+    error.name = name;
+    error.code = code;
+    error.retryable = retryable;
+    return error;
+}
+
+async function fetchUrgentEventOnce(operation, headers, requestController) {
+    const attemptController = new AbortController();
+    let timedOut = false;
+    const onRequestAbort = () => attemptController.abort(requestController.signal.reason);
+    requestController.signal.addEventListener('abort', onRequestAbort, { once: true });
+    if (requestController.signal.aborted) onRequestAbort();
+
+    const timeoutId = scheduleHomeTimer(() => {
+        timedOut = true;
+        attemptController.abort();
+    }, homeRequestTimeoutMs);
+
+    try {
+        const response = await operation.wait(resources.fetch('/api/urgent_event', {
+            headers,
+            cache: 'no-store',
+            signal: attemptController.signal,
+        }));
+        const status = typeof response?.status === 'number' ? response.status : 200;
+        if (status >= 500) {
+            throw makeHomeFetchError('HomeHttpError', 'HTTP_ERROR', `服务暂不可用（HTTP ${status}），请稍后重试。`, true);
+        }
+        let data;
+        try {
+            data = await operation.wait(response.json());
+        } catch (parseError) {
+            if (timedOut) {
+                throw makeHomeFetchError('HomeTimeoutError', 'TIMEOUT', '读取安排超时，请稍后重试。', true);
+            }
+            if (parseError?.name === 'AbortError') throw parseError;
+            if (status === 401) {
+                return { response, data: { success: false, code: 'AUTH_EXPIRED', requires_relogin: true, message: '登录已失效，请重新登录教务账号。' } };
+            }
+            throw makeHomeFetchError('HomeParseError', 'PARSE_ERROR', '安排数据格式异常，请稍后重试。', false);
+        }
+        if (timedOut) {
+            throw makeHomeFetchError('HomeTimeoutError', 'TIMEOUT', '读取安排超时，请稍后重试。', true);
+        }
+        return { response, data };
+    } catch (error) {
+        if (timedOut) {
+            throw makeHomeFetchError('HomeTimeoutError', 'TIMEOUT', '读取安排超时，请稍后重试。', true);
+        }
+        if (error?.name === 'AbortError') throw error;
+        if (error?.code) throw error;
+        throw makeHomeFetchError('HomeNetworkError', 'NETWORK_ERROR', '网络连接失败，请检查网络后重试。', true);
+    } finally {
+        cancelHomeTimer(timeoutId);
+        requestController.signal.removeEventListener('abort', onRequestAbort);
+    }
+}
+
+function scheduleHomeSyncPollIfNeeded(eventData, request) {
+    cancelHomeSyncPoll();
+    if (eventData?.exams_syncing) {
+        if (homeSyncPollAttempts >= HOME_SYNC_POLL_DELAYS.length) return;
+        const delay = HOME_SYNC_POLL_DELAYS[homeSyncPollAttempts++];
+        homeSyncPollTimer = scheduleHomeTimer(() => {
+            homeSyncPollTimer = null;
+            if (state.isGuestMode || state.academicCacheGeneration !== request.generation
+                || state.currentUsername !== request.username) return;
+            return loadUrgentEvent({ force: true, source: 'sync' });
+        }, delay);
+        return;
+    }
+    homeSyncPollAttempts = 0;
+    // 首次缺文件时，后端每日考试同步可能晚于首页首个 GET 启动，做一次轻量自动重读。
+    const recheckKey = `${request.generation}:${request.username || ''}:${request.day}`;
+    if (eventData?.exams_status === 'unsynced' && !eventData?.exams_sync_error && homeUnsyncedRecheckKey !== recheckKey) {
+        homeUnsyncedRecheckKey = recheckKey;
+        homeSyncPollTimer = scheduleHomeTimer(() => {
+            homeSyncPollTimer = null;
+            if (state.isGuestMode || state.academicCacheGeneration !== request.generation
+                || state.currentUsername !== request.username) return;
+            return loadUrgentEvent({ force: true, source: 'sync' });
+        }, 1500);
+    }
+}
+
+function buildHomeNoticeHtml(eventData) {
+    const notices = [];
+    if (eventData.semester_start_invalid) {
+        notices.push('后台学期起始日期无效，请联系管理员校正后再查看或导出日程。');
+    } else {
+        const staleParts = [];
+        if (eventData.schedule_cache_stale) staleParts.push('更新课程表');
+        if (eventData.exams_cache_stale) staleParts.push('更新考试安排');
+        if (staleParts.length) {
+            notices.push(`后台已切换学期，请${staleParts.join('、')}后查看本学期日程。`);
+        }
+    }
+    if (eventData.schedule_status === 'error' && eventData.schedule_error) {
+        notices.push(eventData.schedule_error);
+    }
+    if (eventData.exams_status === 'error' && eventData.exams_error) {
+        notices.push(eventData.exams_error);
+    } else if (eventData.exams_sync_error) {
+        notices.push(`考试自动同步未完成：${eventData.exams_sync_error}`);
+    }
+    if (!notices.length) return '';
+    return `<p class="calendar-cache-notice" role="status">${escapeHtml(notices.join(' '))}</p>`;
+}
+
+export async function loadUrgentEvent(options = {}) {
+    const { force = false, source = 'auto', _midnightRetries = 0 } = options || {};
     const operation = resources.capture();
     const generation = state.academicCacheGeneration;
     const username = state.currentUsername;
@@ -169,7 +370,12 @@ export async function loadUrgentEvent() {
     // Never retain another account's reminders or yesterday's relative times.
     const matches = entry => entry && entry.generation === generation && entry.username === username
         && entry.day === day && !state.isGuestMode;
-    if (matches(homeRequest)) return;
+    if (!force && matches(homeRequest)) return;
+    if (homeRequest?.controller) {
+        try { homeRequest.controller.abort(); } catch {}
+    }
+    cancelHomeSyncPoll();
+
     const contentDiv = document.getElementById('urgent-content');
     const status = document.getElementById('home-refresh-status');
     if (status) { status.hidden = true; status.textContent = ''; }
@@ -179,12 +385,14 @@ export async function loadUrgentEvent() {
         homeRequest = null;
         setHomeRefreshing(false);
         contentDiv.innerHTML = renderHomeState('guest');
+        dispatchHomeStateChange({ phase: 'guest', source });
         return;
     }
 
-    const request = { generation, username, day };
+    const request = { seq: ++homeRequestSeq, generation, username, day, controller: new AbortController() };
     homeRequest = request;
-    const isCurrent = () => homeRequest === request && generation === state.academicCacheGeneration
+    const isCurrent = () => homeRequest === request && request.seq === homeRequestSeq
+        && generation === state.academicCacheGeneration
         && username === state.currentUsername && !state.isGuestMode;
     const reportError = message => {
         if (!matches(homeSnapshot)) {
@@ -194,49 +402,91 @@ export async function loadUrgentEvent() {
             status.textContent = '刷新失败，当前显示上次读取的安排。' + message;
             status.hidden = false;
         }
+        dispatchHomeStateChange({ phase: 'error', source, message, retained: matches(homeSnapshot) });
+    };
+    const reportRelogin = message => {
+        clearHomeReminder();
+        if (status) { status.hidden = true; status.textContent = ''; }
+        contentDiv.innerHTML = renderHomeState('relogin', message);
+        dispatchHomeStateChange({ phase: 'relogin', source, message });
     };
     setHomeRefreshing(true);
-    if (!retain) contentDiv.innerHTML = '<div class="home-events-loading" role="status" aria-label="正在读取课程和考试安排"><span></span><span></span><p>正在读取安排…</p></div>';
+    dispatchHomeStateChange({ phase: 'loading', source, retained: retain });
+    if (!retain) {
+        contentDiv.innerHTML = '<div class="home-events-loading" role="status" aria-label="正在读取课程和考试安排"><span></span><span></span><p>正在读取安排…</p></div>';
+    }
 
+    const headers = { 'X-Device-ID': getDeviceId() };
+    if (username) headers['X-Account'] = username;
+
+    let response;
+    let data;
     try {
-        const response = await operation.wait(resources.fetch('/api/urgent_event', {
-            headers: {
-                'X-Device-ID': getDeviceId()
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                ({ response, data } = await fetchUrgentEventOnce(operation, headers, request.controller));
+                break;
+            } catch (error) {
+                if (error?.name === 'AbortError') return;
+                if (!isCurrent()) return;
+                if (error?.retryable && attempt === 0) {
+                    const backoffMs = Math.min(200, Math.max(10, Math.floor(homeRequestTimeoutMs / 4)));
+                    if (typeof setTimeout === 'function') {
+                        await operation.wait(new Promise(resolve => scheduleHomeTimer(resolve, backoffMs)));
+                    } else {
+                        await Promise.resolve();
+                    }
+                    if (!isCurrent()) return;
+                    continue;
+                }
+                throw error;
             }
-        }));
-        const data = await operation.wait(response.json());
+        }
         if (!isCurrent()) return;
-        if (day !== getCalendarChinaToday()) return loadUrgentEvent();
+        if (day !== getCalendarChinaToday()) {
+            homeRequest = null;
+            homeSnapshot = null;
+            if (_midnightRetries < 2) {
+                return loadUrgentEvent({ force: true, source: 'auto', _midnightRetries: _midnightRetries + 1 });
+            }
+        }
 
-        if (data.success && data.event) {
+        if (isHomeAuthExpired(response, data)) {
+            reportRelogin(data?.message || '登录已失效，请重新登录教务账号。');
+            return;
+        }
+        if (data?.code === 'ACCOUNT_MISMATCH' || (username && data?.account && data.account !== username)) {
+            reportRelogin(data?.message || '当前登录账号已变更，请重新登录教务账号。');
+            return;
+        }
+        if (data?.success && data.event && typeof data.event === 'object' && !Array.isArray(data.event)) {
             updateScheduleTimeline(data.event.is_freshman);
             displayUrgentEvent(data.event);
             homeSnapshot = request;
-            const staleParts = [];
-            if (data.event.schedule_cache_stale) staleParts.push('更新课程表');
-            if (data.event.exams_cache_stale) staleParts.push('更新考试安排');
-            if (data.event.semester_start_invalid) staleParts.push('联系管理员校正学期起始日期');
-            if (staleParts.length) {
-                const notice = document.createElement('p');
-                notice.className = 'calendar-cache-notice';
-                notice.textContent = data.event.semester_start_invalid
-                    ? '后台学期起始日期无效，请联系管理员校正后再查看或导出日程。'
-                    : `后台已切换学期，请到对应页面${staleParts.join('、')}后查看日程。`;
-                contentDiv.prepend(notice);
-            }
-        } else if (data.success) {
-            clearHomeReminder();
-            updateScheduleTimeline(data.is_freshman);
-            contentDiv.innerHTML = renderHomeState('empty');
+            scheduleHomeSyncPollIfNeeded(data.event, request);
+            dispatchHomeStateChange({
+                phase: 'ready',
+                source,
+                event: data.event,
+                refreshedAt: new Date().toISOString(),
+            });
+        } else if (data?.success) {
+            reportError('安排数据异常，请重试。');
         } else {
-            reportError(data.message || '查询失败，请重试。');
+            reportError(data?.message || '查询失败，请重试。');
         }
     } catch (error) {
         if (error?.name === 'AbortError') return;
         if (!isCurrent()) return;
-        if (day !== getCalendarChinaToday()) return loadUrgentEvent();
+        if (day !== getCalendarChinaToday()) {
+            homeRequest = null;
+            homeSnapshot = null;
+            if (_midnightRetries < 2) {
+                return loadUrgentEvent({ force: true, source: 'auto', _midnightRetries: _midnightRetries + 1 });
+            }
+        }
         console.error('加载紧急事件失败:', error);
-        reportError('请检查网络后重试。');
+        reportError(error?.message || '请检查网络后重试。');
     } finally {
         if (homeRequest === request) {
             homeRequest = null;
@@ -254,31 +504,70 @@ export function formatMinutes(minutes) {
     return `${minutes}分钟`;
 }
 
+function formatSyncTimeStamp(value, today) {
+    if (!value) return '';
+    const date = value.slice(0, 10);
+    const label = date === today ? '今天' : homeDateLabel(date, today).split(' ')[0];
+    return `${label} ${value.slice(11, 16)}`;
+}
+
+function describeSourceStatus(kind, status, cachedAt, stale, syncing, syncError, today) {
+    const emptyLabel = kind === 'schedule' ? '暂无课程' : '暂无考试';
+    const time = formatSyncTimeStamp(cachedAt, today);
+    if (kind === 'exams' && syncing) return '正在同步…';
+    if (status === 'error') return '缓存异常';
+    if (stale || status === 'stale') return time ? `已过期（上次 ${time} 同步）` : '已过期，需更新';
+    if (status === 'unsynced') return syncError ? '未同步（自动同步失败）' : '未同步';
+    if (status === 'empty') return time ? `${time} 同步（${emptyLabel}）` : emptyLabel;
+    if (time) return `${time} 同步`;
+    return '暂无同步记录';
+}
+
 function renderHomeFollowup(data) {
     const list = document.getElementById('home-followup');
     const source = document.getElementById('home-source');
     if (!list || !source) return;
     const later = (data.upcoming || []).filter(item => item.status === 'upcoming'
-        && !(data.next?.type === 'class' && item.start_at === data.next.start_at && item.title === data.next.title));
+        && !(data.next?.type === 'class' && item.title === data.next.title
+            && (item.start_at && data.next.start_at ? item.start_at === data.next.start_at : item.time === data.next.time_range)));
     list.hidden = !later.length;
     list.innerHTML = later.length ? `<h3>${escapeHtml(data.upcoming_label || '后续课程')}</h3>
-        <ol class="home-agenda-list">${later.slice(0, 3).map(item => `<li class="followup-item">
+        <ol class="home-agenda-list">${later.slice(0, 3).map(item => `<li class="followup-item" data-event-type="class"${item.week ? ` data-event-week="${escapeHtml(String(item.week))}"` : ''}>
             <time>${escapeHtml(item.time)}</time><strong>${escapeHtml(item.title)}</strong>
             <span>${escapeHtml(item.location || '地点待确认')}</span></li>`).join('')}</ol>` : '';
+
     const today = getCalendarChinaToday();
-    const stamp = value => {
-        if (!value) return '暂无更新记录';
-        const date = value.slice(0, 10);
-        const label = date === today ? '今天' : homeDateLabel(date, today).split(' ')[0];
-        return `${label} ${value.slice(11, 16)} 更新`;
-    };
-    const schedule = data.schedule_cache_stale ? '需更新' : stamp(data.schedule_cached_at);
-    const exams = data.exams_cache_stale ? '需更新' : stamp(data.exams_cached_at);
-    const summary = schedule === exams ? `课表与考试 ${schedule}` : `课表 ${schedule} · 考试 ${exams}`;
+    const scheduleDesc = describeSourceStatus(
+        'schedule', data.schedule_status, data.schedule_cached_at,
+        data.schedule_cache_stale, false, null, today,
+    );
+    const examsDesc = describeSourceStatus(
+        'exams', data.exams_status, data.exams_cached_at,
+        data.exams_cache_stale, data.exams_syncing, data.exams_sync_error, today,
+    );
+    const summary = scheduleDesc === examsDesc
+        ? `课表与考试 ${scheduleDesc}`
+        : `课表 ${scheduleDesc}  考试 ${examsDesc}`;
+
+    const scheduleNeedsSync = Boolean(data.schedule_cache_stale || ['unsynced', 'stale', 'error'].includes(data.schedule_status));
+    const examsNeedsSync = Boolean(data.exams_cache_stale || data.exams_sync_error || ['unsynced', 'stale', 'error'].includes(data.exams_status));
+    const actions = [];
+    if (scheduleNeedsSync) {
+        actions.push('<button type="button" onclick="syncHomeSchedule()">同步课表</button>');
+    }
+    if (examsNeedsSync && !data.exams_syncing) {
+        actions.push('<button type="button" onclick="syncHomeExams()">同步考试</button>');
+    }
+    if (data.current || data.next) {
+        actions.push(`<button type="button" onclick="openHomeShortcut('schedule')">${data.schedule_cache_stale ? '去更新课表' : '查看课表'}</button>`);
+    }
+    if (document.getElementById('home-exams')?.hidden && !examsNeedsSync) {
+        actions.push('<button type="button" onclick="openHomeShortcut(\'exams\')">全部考试</button>');
+    }
+
     source.hidden = false;
     source.innerHTML = `<span>${escapeHtml(summary)}</span>
-        <div>${data.current || data.next ? `<button type="button" onclick="openHomeShortcut('schedule')">${data.schedule_cache_stale ? '去更新课表' : '查看课表'}</button>` : ''}
-        ${document.getElementById('home-exams')?.hidden ? `<button type="button" onclick="openHomeShortcut('exams')">${data.exams_cache_stale ? '去更新考试' : '全部考试'}</button>` : ''}</div>`;
+        <div>${actions.join('')}</div>`;
 }
 
 export function displayUrgentEvent(eventData) {
@@ -304,7 +593,7 @@ export function displayUrgentEvent(eventData) {
     function getStartTime(timeStr) {
         if (!timeStr) return '';
         const t = timeStr.split(' ')[1] || '';
-        return next?.start_at && next.end_at ? formatHomeCourseClock(next,false) : next?.time_range || t;
+        return next?.start_at && next.end_at ? formatHomeCourseClock(next, false) : next?.time_range || t;
     }
 
     function getTimeLabel(timeStr) {
@@ -329,21 +618,26 @@ export function displayUrgentEvent(eventData) {
         html += '<p class="rest-message">今天暂无后续安排</p>';
     }
 
-    // 正在进行的课程（保留倒计时）
+    // 正在进行的课程或考试（保留倒计时）
     if (current) {
+        const currentIsExam = current.type === 'exam';
+        const currentSeatHtml = currentIsExam && current.seat
+            ? `<span class="event-seat">座位号 ${escapeHtml(current.seat)}</span>` : '';
+        const currentWeekAttr = current.week ? ` data-event-week="${escapeHtml(String(current.week))}"` : '';
         html += `
-            <div class="event-card event-card-current">
+            <div class="event-card event-card-current${currentIsExam ? ' event-card-exam exam-today' : ''}" data-event-type="${currentIsExam ? 'exam' : 'class'}"${currentWeekAttr}>
                 <div class="event-main">
-                    <div class="event-type"><span class="event-badge is-live"><span class="event-live-dot" aria-hidden="true"></span>正在上课</span></div>
+                    <div class="event-type"><span class="event-badge is-live${currentIsExam ? ' is-exam' : ''}"><span class="event-live-dot" aria-hidden="true"></span>${currentIsExam ? '正在考试' : '正在上课'}</span></div>
                     <div class="event-title">${escapeHtml(current.title)}</div>
                     <div class="event-facts">
                         <span class="event-location">${homeIcon('pin')}<span>${escapeHtml(current.location || '地点待确认')}</span></span>
+                        ${currentSeatHtml}
                         <span class="event-time">${homeIcon('clock')}<span>${escapeHtml(formatHomeCourseClock(current))}</span></span>
                     </div>
                 </div>
-                <div class="event-countdown-box is-live">
+                <div class="event-countdown-box is-live${currentIsExam ? ' is-exam' : ''}">
                     <div class="countdown" id="current-remaining">${escapeHtml(String(current.remaining))}分钟</div>
-                    <div class="countdown-label">后下课</div>
+                    <div class="countdown-label">${currentIsExam ? '后结束' : '后下课'}</div>
                 </div>
                 ${courseProgress(current)}
             </div>
@@ -358,6 +652,7 @@ export function displayUrgentEvent(eventData) {
         const timeLabel = getTimeLabel(next.time);
         const days = getBeijingDiffDays(nextDateStr, todayStr);
         const dayBadge = formatRelativeDayBadge(days);
+        const nextWeekAttr = next.week ? ` data-event-week="${escapeHtml(String(next.week))}"` : '';
         let countdownBoxHtml = '';
         if (nextIsToday && next.countdown != null) {
             const urgent = next.countdown <= 10;
@@ -373,7 +668,7 @@ export function displayUrgentEvent(eventData) {
         }
 
         html += `
-            <div class="event-card${current ? ' event-card-next' : ' event-card-upcoming'}${isExam ? ' event-card-exam' + examPriority(days) : ''}">
+            <div class="event-card${current ? ' event-card-next' : ' event-card-upcoming'}${isExam ? ' event-card-exam' + examPriority(days) : ''}" data-event-type="${isExam ? 'exam' : 'class'}"${nextWeekAttr}>
                 <div class="event-main">
                     <div class="event-type"><span class="event-badge${isExam ? ' is-exam' : ''}">${homeIcon(isExam ? 'exam' : 'calendar')}<span>${typeText}</span></span></div>
                     <div class="event-title">${escapeHtml(next.title)}</div>
@@ -387,10 +682,23 @@ export function displayUrgentEvent(eventData) {
             </div>
         `;
     } else if (!current) {
-        html = renderHomeState('empty', '', eventData.schedule_cache_stale);
+        const bothUnsynced = eventData.schedule_status === 'unsynced' && eventData.exams_status === 'unsynced';
+        const scheduleOnlyUnsynced = eventData.schedule_status === 'unsynced' && !eventData.upcoming_exams?.length;
+        if (bothUnsynced || scheduleOnlyUnsynced) {
+            html = renderHomeState('unsynced', '', true);
+        } else if (eventData.schedule_status === 'error') {
+            html = renderHomeState('empty', eventData.schedule_error || '本地课表缓存异常，请更新课表后查看。', true);
+        } else {
+            const emptyMsg = eventData.schedule_cache_stale
+                ? '后台已切换学期，请更新本学期课表后查看日程。'
+                : eventData.exams_status === 'empty' && eventData.schedule_status === 'empty'
+                    ? '当前学期课表和考试已同步，暂无后续安排。'
+                    : '';
+            html = renderHomeState('empty', emptyMsg, eventData.schedule_cache_stale);
+        }
     }
 
-    contentDiv.innerHTML = html;
+    contentDiv.innerHTML = buildHomeNoticeHtml(eventData) + html;
 
     // A single clock handles both countdowns and day changes, even on empty days.
     const currentEnd = current ? Date.now() + Number(current.remaining) * 60000 : null;
@@ -402,8 +710,11 @@ export function displayUrgentEvent(eventData) {
             state.countdownTimer = null;
             syncHomeClock = () => {};
             // Invalidate any refresh started before the transition.
+            if (homeRequest?.controller) {
+                try { homeRequest.controller.abort(); } catch {}
+            }
             homeRequest = homeSnapshot = null;
-            loadUrgentEvent();
+            loadUrgentEvent({ force: true, source: 'auto' });
             return;
         }
         const currentLabel = document.getElementById('current-remaining');
@@ -423,6 +734,62 @@ export function displayUrgentEvent(eventData) {
         }
     };
     state.countdownTimer = resources.setInterval(syncHomeClock, 30000);
+}
+
+async function runHomeDirectSync(kind) {
+    if (homeDirectSyncInFlight.has(kind)) return;
+    const operation = resources.capture();
+    const generation = state.academicCacheGeneration;
+    const isSchedule = kind === 'schedule';
+    const endpoint = isSchedule ? '/api/update_schedule' : '/api/update_exams';
+    const label = isSchedule ? '课表' : '考试安排';
+    const status = document.getElementById('home-refresh-status');
+
+    homeDirectSyncInFlight.add(kind);
+    if (status) {
+        status.textContent = `正在从教务系统同步${label}…`;
+        status.hidden = false;
+    }
+    try {
+        const fetcher = typeof globalThis.apiClient?.request === 'function'
+            ? () => resources.api.request(endpoint, { method: 'POST', timeout: 60000 })
+            : () => resources.fetch(endpoint, {
+                method: 'POST',
+                headers: { 'X-Device-ID': getDeviceId() },
+            });
+        const response = await operation.wait(fetcher());
+        const data = await operation.wait(response.json());
+        if (generation !== state.academicCacheGeneration || !operation.isActive()) return;
+        if (isHomeAuthExpired(response, data)) {
+            clearHomeReminder();
+            const contentDiv = document.getElementById('urgent-content');
+            if (contentDiv) contentDiv.innerHTML = renderHomeState('relogin', data?.message || '登录已失效，请重新登录教务账号。');
+            dispatchHomeStateChange({ phase: 'relogin', source: 'sync', message: data?.message });
+            return;
+        }
+        if (!data?.success) {
+            throw new Error(data?.message || `同步${label}失败，请重试。`);
+        }
+        if (isSchedule) state.cachedSchedule = null;
+        else state.cachedExams = null;
+        await invalidateHomeCache({ reload: true });
+    } catch (error) {
+        if (error?.name === 'AbortError' || generation !== state.academicCacheGeneration) return;
+        if (status) {
+            status.textContent = error?.message || `同步${label}失败，请稍后重试。`;
+            status.hidden = false;
+        }
+    } finally {
+        homeDirectSyncInFlight.delete(kind);
+    }
+}
+
+export function syncHomeSchedule() {
+    return runHomeDirectSync('schedule');
+}
+
+export function syncHomeExams() {
+    return runHomeDirectSync('exams');
 }
 
 export function applyMemberPreviewUi(memberData) {
@@ -484,7 +851,7 @@ export function applyMemberPreviewUi(memberData) {
         if (active) {
             moreMember.hidden = false;
             moreMember.classList.add('is-active');
-            moreMember.textContent = expireDate ? `${typeName} · 至 ${expireDate}` : typeName;
+            moreMember.textContent = expireDate ? `${typeName} 至 ${expireDate}` : typeName;
         } else if (expired) {
             moreMember.hidden = false;
             moreMember.classList.add('is-expired');
@@ -503,7 +870,7 @@ export function applyMemberPreviewUi(memberData) {
             stripTitle.textContent = '会员与邀请返佣';
             stripDesc.textContent = '续费顺延有效期，邀请同学享返现';
         } else {
-            stripTitle.textContent = expired ? '续费会员 · 3 元 / 180 天' : '开通会员 · 3 元 / 180 天';
+            stripTitle.textContent = expired ? '续费会员 3 元 / 180 天' : '开通会员 3 元 / 180 天';
             stripDesc.textContent = stripDesc.dataset.defaultCopy;
         }
     }
@@ -542,5 +909,5 @@ export async function loadHomeMemberPreview() {
 export function refreshUrgentEvent() {
     if (homeRequest) return;
     loadHomeMemberPreview();
-    return loadUrgentEvent();
+    return loadUrgentEvent({ source: 'manual' });
 }

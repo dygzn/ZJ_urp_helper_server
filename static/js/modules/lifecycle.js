@@ -24,6 +24,7 @@ export function createScope(host = globalThis.window || globalThis) {
             lifetime.signal.addEventListener('abort', onAbort, { once: true });
             if (!isActive()) onAbort();
         });
+        aborted.catch(() => {});
         try {
             const result = await Promise.race([pending, aborted]);
             assertActive();
@@ -58,8 +59,10 @@ export function createScope(host = globalThis.window || globalThis) {
         if (external?.aborted) cancel();
         let rejectAbort;
         const aborted = new Promise((resolve, reject) => { rejectAbort = reject; });
+        aborted.catch(() => {});
         const onAbort = () => rejectAbort(abortError());
         controller.signal.addEventListener('abort', onAbort, { once: true });
+        if (controller.signal.aborted) onAbort();
         const finish = () => {
             release();
             external?.removeEventListener('abort', cancel);

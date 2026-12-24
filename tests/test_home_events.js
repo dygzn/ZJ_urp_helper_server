@@ -307,3 +307,523 @@ test('course progress uses real duration and exam urgency follows Beijing days',
     assert.equal(examList.innerHTML.match(/exam-tomorrow/g).length, 1);
     assert.match(examList.innerHTML, /10月1日 周四/);
 });
+
+test('auth expiry (401 or HTTP 200 unbound) clears prior snapshot and offers relogin', async () => {
+    for (const authFailure of [
+        { status: 401, ok: false, json: async () => ({ success: false, code: 'AUTH_EXPIRED', requires_relogin: true, message: '请先登录教务账号。' }) },
+        { status: 200, ok: true, json: async () => ({ success: false, code: 'AUTH_EXPIRED', requires_relogin: true, message: '请先绑定账号后使用此功能' }) },
+        { status: 200, ok: true, json: async () => ({ success: false, message: '请先绑定账号后使用此功能' }) },
+    ]) {
+        const { context, content, examSection, examList } = homeContext({
+            success: true,
+            account: 'studentA',
+            event: {
+                current_week: 4,
+                next: { type: 'class', title: '旧账号课程', location: 'A101', time: '2026-10-01 08:20-10:00' },
+                upcoming_exams: [{ type: 'exam', title: '高数期末', time: '2026-10-03 09:00-11:00', location: 'A101', seat: '8' }],
+            },
+        });
+        const source = { hidden: false, innerHTML: '' };
+        const status = { hidden: true, textContent: '' };
+        const lookup = context.document.getElementById;
+        context.document.getElementById = id => ({ 'home-source': source, 'home-refresh-status': status }[id] || lookup(id));
+        vm.runInContext("currentUsername = 'studentA'; isGuestMode = false;", context);
+
+        await context.loadUrgentEvent();
+        assert.match(content.innerHTML, /旧账号课程/);
+        assert.equal(examSection.hidden, false);
+
+        context.fetch = async () => authFailure;
+        await context.loadUrgentEvent();
+        assert.doesNotMatch(content.innerHTML, /旧账号课程/);
+        assert.equal(examSection.hidden, true);
+        assert.equal(examList.innerHTML, '');
+        assert.equal(source.hidden, true);
+        assert.match(content.innerHTML, /重新登录/);
+        assert.match(content.innerHTML, /showLoginModal\(\)/);
+    }
+});
+
+test('account A rejects a response belonging to account B and clears stale content', async () => {
+    const { context, content } = homeContext();
+    let seenHeaders = null;
+    vm.runInContext("currentUsername = 'userA'; isGuestMode = false;", context);
+    context.fetch = async (_url, opts) => {
+        seenHeaders = opts?.headers || {};
+        return {
+            status: 200,
+            ok: true,
+            json: async () => ({
+                success: true,
+                account: 'userB',
+                event: { next: { type: 'class', title: 'B的保密课程', time: '2026-10-01 08:20-10:00', location: 'B202' } },
+            }),
+        };
+    };
+    await context.loadUrgentEvent();
+    assert.equal(seenHeaders['X-Account'], 'userA');
+    assert.doesNotMatch(content.innerHTML, /B的保密课程/);
+    assert.match(content.innerHTML, /重新登录|账号/);
+});
+
+test('success response with null event is treated as an error instead of an empty agenda', async () => {
+    const { context, content } = homeContext({ success: true, event: null });
+    await context.loadUrgentEvent();
+    assert.doesNotMatch(content.innerHTML, /暂无后续安排/);
+    assert.match(content.innerHTML, /异常|失败|重试/);
+    assert.match(content.innerHTML, /refreshUrgentEvent\(\)/);
+});
+
+test('hanging response body times out, retries once, releases lock, and allows subsequent refresh', async () => {
+    const { context, content } = homeContext();
+    context.setTimeout = setTimeout;
+    context.clearTimeout = clearTimeout;
+    vm.runInContext('setHomeRequestTimeoutMs(40);', context);
+    let attempts = 0;
+    context.fetch = async (_url, options) => {
+        attempts++;
+        if (attempts <= 2) {
+            return {
+                status: 200,
+                ok: true,
+                json: () => new Promise((_resolve, reject) => {
+                    options?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+                }),
+            };
+        }
+        return {
+            status: 200,
+            ok: true,
+            json: async () => ({
+                success: true,
+                event: { next: { type: 'class', title: '恢复后的课程', time: '2026-10-01 08:20-10:00', location: 'C303' } },
+            }),
+        };
+    };
+
+    await context.loadUrgentEvent();
+    assert.equal(attempts, 2, 'first hanging body must time out and retry once');
+    assert.match(content.innerHTML, /超时|重试/);
+
+    await context.refreshUrgentEvent();
+    assert.equal(attempts, 3, 'request lock must be released after timeout so manual refresh can run');
+    assert.match(content.innerHTML, /恢复后的课程/);
+});
+
+test('first-failure network error retries automatically and succeeds on second attempt', async () => {
+    const { context, content } = homeContext();
+    vm.runInContext('if (typeof setHomeRequestTimeoutMs === "function") setHomeRequestTimeoutMs(50);', context);
+    let calls = 0;
+    context.fetch = async () => {
+        calls++;
+        if (calls === 1) throw new TypeError('Failed to fetch');
+        return {
+            status: 200,
+            ok: true,
+            json: async () => ({
+                success: true,
+                event: { next: { type: 'class', title: '重试成功的课程', time: '2026-10-01 08:20-10:00', location: 'D101' } },
+            }),
+        };
+    };
+    await context.loadUrgentEvent();
+    assert.equal(calls, 2);
+    assert.match(content.innerHTML, /重试成功的课程/);
+});
+
+test('home renders ongoing exam with exam wording, seat, and end-time progress without middle dots', () => {
+    const { context, content, today } = homeContext();
+    const source = { hidden: true, innerHTML: '' };
+    const followup = { hidden: true, innerHTML: '' };
+    const lookup = context.document.getElementById;
+    context.document.getElementById = id => ({ 'home-source': source, 'home-followup': followup }[id] || lookup(id));
+
+    context.displayUrgentEvent({
+        current_week: 4,
+        schedule_status: 'ready',
+        exams_status: 'ready',
+        schedule_cached_at: '2026-09-30T08:00+08:00',
+        exams_cached_at: '2026-09-30T08:15+08:00',
+        current: {
+            type: 'exam',
+            title: '高等数学',
+            location: '教A101',
+            seat: '18',
+            time: '2026-09-30 09:00-11:00',
+            time_range: '09:00-11:00',
+            remaining: 90,
+            start_at: '2026-09-30T09:00:00+08:00',
+            end_at: '2026-09-30T11:00:00+08:00',
+        },
+        next: null,
+        upcoming_exams: [],
+    });
+    assert.match(content.innerHTML, /正在考试/);
+    assert.match(content.innerHTML, /座位号 18/);
+    assert.match(content.innerHTML, /后结束/);
+    assert.match(content.innerHTML, /max="120" value="30"/);
+    assert.doesNotMatch(content.innerHTML, /正在上课|后下课/);
+    assert.doesNotMatch(today.textContent, /·/);
+    assert.doesNotMatch(source.innerHTML, /·/);
+});
+
+test('home distinguishes unsynced, valid empty, stale, and partial failure with real sync times and actions', () => {
+    const { context, content } = homeContext();
+    const source = { hidden: true, innerHTML: '' };
+    const followup = { hidden: true, innerHTML: '' };
+    const lookup = context.document.getElementById;
+    context.document.getElementById = id => ({ 'home-source': source, 'home-followup': followup }[id] || lookup(id));
+
+    // Unsynced
+    context.displayUrgentEvent({
+        schedule_status: 'unsynced',
+        exams_status: 'unsynced',
+        schedule_cached_at: null,
+        exams_cached_at: null,
+    });
+    assert.match(content.innerHTML + source.innerHTML, /未同步/);
+    assert.match(source.innerHTML, /syncHomeSchedule|同步课表/);
+    assert.match(source.innerHTML, /syncHomeExams|同步考试/);
+
+    // Valid empty
+    context.displayUrgentEvent({
+        schedule_status: 'empty',
+        exams_status: 'empty',
+        schedule_cached_at: '2026-09-30T08:15+08:00',
+        exams_cached_at: '2026-09-30T08:16+08:00',
+    });
+    assert.match(content.innerHTML, /暂无后续安排/);
+    assert.match(source.innerHTML, /08:15/);
+    assert.match(source.innerHTML, /08:16/);
+
+    // Partial failure: schedule valid, exams corrupt
+    context.displayUrgentEvent({
+        schedule_status: 'ready',
+        exams_status: 'error',
+        exams_error: '本地考试缓存损坏，请重新同步考试安排',
+        schedule_cached_at: '2026-09-30T08:15+08:00',
+        exams_cached_at: null,
+        next: { type: 'class', title: '操作系统', location: '教B201', time: '2026-09-30 14:10-15:50', countdown: 60 },
+    });
+    assert.match(content.innerHTML, /操作系统/);
+    assert.match(content.innerHTML + source.innerHTML, /本地考试缓存损坏/);
+    assert.match(source.innerHTML, /syncHomeExams/);
+});
+
+test('home auto-reloads when background daily exam sync is still running on initial GET', async () => {
+    const { context, examList, examSection } = homeContext();
+    const activeTimers = new Map();
+    let nextTimerId = 1;
+    context.setTimeout = (fn, delay) => {
+        const id = nextTimerId++;
+        activeTimers.set(id, { fn, delay });
+        return id;
+    };
+    context.clearTimeout = id => { activeTimers.delete(id); };
+    let calls = 0;
+    context.fetch = async () => {
+        calls++;
+        if (calls === 1) {
+            return {
+                status: 200,
+                ok: true,
+                json: async () => ({
+                    success: true,
+                    event: {
+                        schedule_status: 'empty',
+                        exams_status: 'unsynced',
+                        exams_syncing: true,
+                        upcoming_exams: [],
+                    },
+                }),
+            };
+        }
+        return {
+            status: 200,
+            ok: true,
+            json: async () => ({
+                success: true,
+                event: {
+                    schedule_status: 'empty',
+                    exams_status: 'ready',
+                    exams_syncing: false,
+                    exams_cached_at: '2026-09-30T08:20+08:00',
+                    upcoming_exams: [{ type: 'exam', title: '同步后的考试', time: '2026-10-03 09:00-11:00', location: '教B202', seat: '15' }],
+                },
+            }),
+        };
+    };
+
+    await context.loadUrgentEvent();
+    assert.equal(calls, 1);
+    assert.equal(activeTimers.size, 1, 'should schedule automatic re-read while exams_syncing is true');
+    const [pollTimer] = activeTimers.values();
+    activeTimers.clear();
+    pollTimer.fn();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 2);
+    assert.equal(examSection.hidden, false);
+    assert.match(examList.innerHTML, /同步后的考试/);
+    assert.match(examList.innerHTML, /教B202/);
+});
+
+test('first-load missing exam file triggers one automatic re-read and stops if still unsynced', async () => {
+    const { context, examList, examSection } = homeContext();
+    const activeTimers = new Map();
+    let nextTimerId = 1;
+    context.setTimeout = (fn, delay) => {
+        const id = nextTimerId++;
+        activeTimers.set(id, { fn, delay });
+        return id;
+    };
+    context.clearTimeout = id => { activeTimers.delete(id); };
+    let calls = 0;
+    context.fetch = async () => {
+        calls++;
+        if (calls === 1) {
+            return {
+                status: 200, ok: true,
+                json: async () => ({
+                    success: true,
+                    event: { schedule_status: 'empty', exams_status: 'unsynced', exams_syncing: false, upcoming_exams: [] },
+                }),
+            };
+        }
+        return {
+            status: 200, ok: true,
+            json: async () => ({
+                success: true,
+                event: {
+                    schedule_status: 'empty', exams_status: 'ready', exams_syncing: false,
+                    upcoming_exams: [{ type: 'exam', title: '晚到的考试', time: '2026-10-04 09:00-11:00', location: '教C301', seat: '7' }],
+                },
+            }),
+        };
+    };
+
+    await context.loadUrgentEvent();
+    assert.equal(activeTimers.size, 1);
+    const [recheck] = activeTimers.values();
+    activeTimers.clear();
+    recheck.fn();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 2);
+    assert.equal(examSection.hidden, false);
+    assert.match(examList.innerHTML, /晚到的考试/);
+    assert.equal(activeTimers.size, 0);
+});
+
+test('out-of-order slow home response cannot overwrite a newer forced reload', async () => {
+    const { context, content } = homeContext();
+    const resolvers = [];
+    context.fetch = () => new Promise(resolve => { resolvers.push(resolve); });
+
+    const first = context.loadUrgentEvent();
+    const second = context.invalidateHomeCache({ reload: true });
+    assert.equal(resolvers.length, 2);
+
+    // Newer response resolves first
+    resolvers[1]({
+        status: 200, ok: true,
+        json: async () => ({ success: true, event: { next: { type: 'class', title: '最新课表', location: 'B202', time: '2026-10-01 08:20-10:00' } } }),
+    });
+    await second;
+    assert.match(content.innerHTML, /最新课表/);
+
+    // Older slow response resolves later -> MUST NOT overwrite
+    resolvers[0]({
+        status: 200, ok: true,
+        json: async () => ({ success: true, event: { next: { type: 'class', title: '过期乱序课表', location: 'A101', time: '2026-10-01 08:20-10:00' } } }),
+    });
+    await first;
+    assert.match(content.innerHTML, /最新课表/);
+    assert.doesNotMatch(content.innerHTML, /过期乱序课表/);
+});
+
+test('direct home sync updates schedule and immediately refreshes home agenda', async () => {
+    const { context, content } = homeContext();
+    const status = { hidden: true, textContent: '' };
+    const lookup = context.document.getElementById;
+    context.document.getElementById = id => id === 'home-refresh-status' ? status : lookup(id);
+    let synced = false;
+    context.fetch = async (url, opts = {}) => {
+        if (url === '/api/update_schedule' && opts.method === 'POST') {
+            synced = true;
+            return { status: 200, ok: true, json: async () => ({ success: true, message: '课程表更新成功' }) };
+        }
+        return {
+            status: 200, ok: true,
+            json: async () => ({
+                success: true,
+                event: synced
+                    ? { schedule_status: 'ready', next: { type: 'class', title: '同步后的高等数学', location: '教A201', time: '2026-10-01 08:20-10:00' } }
+                    : { schedule_status: 'unsynced', exams_status: 'unsynced' },
+            }),
+        };
+    };
+
+    await context.loadUrgentEvent();
+    assert.match(content.innerHTML, /尚未同步/);
+    await context.syncHomeSchedule();
+    assert.match(content.innerHTML, /同步后的高等数学/);
+});
+
+test('updating exams from modal while on home immediately refreshes home from A101 to B202', async () => {
+    let examRoom = 'A101';
+    const content = { innerHTML: '' };
+    const examSection = { hidden: true };
+    const examList = { innerHTML: '' };
+    const examsModalContent = { innerHTML: '', textContent: '' };
+    const today = { textContent: '', dateTime: '' };
+    const updateBtn = { disabled: false, textContent: '更新考试安排' };
+    const elements = {
+        'urgent-content': content,
+        'home-exams': examSection,
+        'home-exams-list': examList,
+        'exams-content': examsModalContent,
+        'home-today-date': today,
+        'update-exams-btn': updateBtn,
+        'sidebar-username': { textContent: 'student' },
+    };
+    const document = {
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {},
+        getElementById: id => elements[id] || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+    };
+    const context = vm.createContext({
+        document, window: {}, console, TextEncoder, Headers, AbortController, DOMException,
+        localStorage: { getItem() { return 'dev-1'; }, setItem() {} },
+        setInterval: () => 1, clearInterval() {}, setTimeout, clearTimeout,
+        fetch: async (url, options = {}) => {
+            if (url === '/api/update_exams' && options.method === 'POST') {
+                examRoom = 'B202';
+                return { status: 200, ok: true, headers: new Headers({ 'Content-Type': 'application/json' }), clone() { return this; }, json: async () => ({ success: true }) };
+            }
+            if (url === '/api/exams') {
+                return {
+                    status: 200, ok: true, headers: new Headers({ 'Content-Type': 'application/json' }), clone() { return this; },
+                    json: async () => ({
+                        success: true, account: 'student', cache_stale: false, semester_start: '2026-09-07',
+                        exams: [{ exam_name: '期末考试', course: '高等数学', week: '4', day: '5', time: '09:00-11:00', location: examRoom, seat: '12' }],
+                    }),
+                };
+            }
+            if (url === '/api/urgent_event') {
+                return {
+                    status: 200, ok: true, headers: new Headers({ 'Content-Type': 'application/json' }), clone() { return this; },
+                    json: async () => ({
+                        success: true, account: 'student',
+                        event: {
+                            current_week: 4,
+                            next: { type: 'exam', title: '高等数学', location: examRoom, time: '2026-10-02 09:00-11:00', seat: '12', countdown: 200 },
+                            upcoming_exams: [{ type: 'exam', title: '高等数学', location: examRoom, time: '2026-10-02 09:00-11:00', seat: '12', countdown: 200 }],
+                        },
+                    }),
+                };
+            }
+            return { status: 200, ok: true, headers: new Headers({ 'Content-Type': 'application/json' }), clone() { return this; }, json: async () => ({ success: true }) };
+        },
+    });
+    for (const file of ['schedule-layout.js', 'calendar-export.js', 'api.js', 'main.js']) {
+        vm.runInContext(file === 'main.js' ? readAppSource() : fs.readFileSync(path.join(__dirname, '../static/js', file), 'utf8'), context);
+    }
+    vm.runInContext(`
+        currentPage = 'home';
+        currentUsername = 'student';
+        isGuestMode = false;
+        getCalendarChinaToday = () => '2026-09-30';
+        updateScheduleTimeline = () => {};
+        showUiToast = () => {};
+    `, context);
+
+    await context.mountHome();
+    assert.match(content.innerHTML, /A101/);
+
+    await context.mountExams();
+    await context.updateExamsData();
+    assert.match(content.innerHTML, /B202/);
+    assert.doesNotMatch(content.innerHTML, /A101/);
+});
+
+test('double-stale schedule clears old semester exam A101 and shows newly synced exam B202 even while schedule stays stale', async () => {
+    const displayed = [];
+    const scheduleMsg = { textContent: '', className: '', style: {} };
+    const elements = {
+        'schedule-message': scheduleMsg,
+        'sidebar-username': { textContent: 'student' },
+    };
+    const document = {
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {},
+        getElementById: id => elements[id] || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+    };
+    let schedulePayload;
+    const context = vm.createContext({
+        document, window: {}, console, TextEncoder, Headers, AbortController, DOMException,
+        localStorage: { getItem() { return 'dev-1'; }, setItem() {} },
+        setInterval: () => 1, clearInterval() {}, setTimeout, clearTimeout,
+        fetch: async () => ({
+            status: 200,
+            ok: true,
+            headers: new Headers({ 'Content-Type': 'application/json' }),
+            clone() { return this; },
+            json: async () => schedulePayload,
+        }),
+    });
+    for (const file of ['schedule-layout.js', 'calendar-export.js', 'api.js', 'main.js']) {
+        vm.runInContext(file === 'main.js' ? readAppSource() : fs.readFileSync(path.join(__dirname, '../static/js', file), 'utf8'), context);
+    }
+    context.recordDisplayed = () => displayed.push(JSON.parse(vm.runInContext('JSON.stringify({ stale: scheduleExamsStale, exams: cachedScheduleExams })', context)));
+    vm.runInContext(`
+        currentUsername = 'student';
+        isGuestMode = false;
+        getCalendarChinaToday = () => '2026-09-30';
+        resetScheduleDisplay = () => {};
+        resetScheduleEditor = () => {};
+        updateScheduleDates = () => {};
+        displaySchedule = () => { recordDisplayed(); };
+        cachedScheduleExams = [{ course: '上学期旧考', location: 'A101', week: '4', day: '3', time: '09:00-11:00' }];
+        scheduleExamsStale = false;
+    `, context);
+
+    // Phase 1: Both schedule and exams are stale -> old A101 MUST be cleared immediately!
+    schedulePayload = {
+        success: true,
+        account: 'student',
+        data: {
+            schedule: {},
+            cache_stale: true,
+            exams_cache_stale: true,
+            exams: [{ course: '上学期旧考', location: 'A101', week: '4', day: '3', time: '09:00-11:00' }],
+            semester_start: '2026-09-07',
+            revision: 0,
+        },
+    };
+    await context.loadSchedule(4);
+    assert.equal(displayed[0].stale, true);
+    assert.deepEqual(displayed[0].exams, []);
+
+    // Phase 2: Exams are updated (B202) while schedule is still stale -> new B202 MUST be loaded and displayed!
+    schedulePayload = {
+        success: true,
+        account: 'student',
+        data: {
+            schedule: {},
+            cache_stale: true,
+            exams_cache_stale: false,
+            exams: [{ course: '本学期新考', location: 'B202', week: '4', day: '3', time: '09:00-11:00' }],
+            semester_start: '2026-09-07',
+            revision: 0,
+        },
+    };
+    await context.loadSchedule(4);
+    assert.equal(displayed[1].stale, false);
+    assert.equal(displayed[1].exams.length, 1);
+    assert.equal(displayed[1].exams[0].location, 'B202');
+});

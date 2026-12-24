@@ -114,7 +114,12 @@ def require_login(f):
         user = get_user_by_device(device_id)
 
         if not user:
-            return jsonify({'success': False, 'message': '未绑定账号'})
+            return jsonify({
+                'success': False,
+                'code': 'AUTH_EXPIRED',
+                'requires_relogin': True,
+                'message': '未绑定账号',
+            })
 
         urp_url = get_current_urp_url()
         return _run_with_urp_session(
@@ -134,9 +139,14 @@ def require_binding(f=None, *, auth_error=False):
             user = get_user_by_device(get_device_id())
             if not user:
                 if auth_error:
-                    return jsonify(success=False, code='AUTH_EXPIRED',
+                    return jsonify(success=False, code='AUTH_EXPIRED', requires_relogin=True,
                                    message='请先登录教务账号。', data=None), 401
-                return jsonify({'success': False, 'message': '请先绑定账号后使用此功能'})
+                return jsonify({
+                    'success': False,
+                    'code': 'AUTH_EXPIRED',
+                    'requires_relogin': True,
+                    'message': '请先绑定账号后使用此功能',
+                })
             return handler(user=user, *args, **kwargs)
         return decorated_function
     return decorator if f is None else decorator(f)
@@ -150,7 +160,12 @@ def require_member(level='basic'):
             device_id = get_device_id()
             user = get_user_by_device(device_id)
             if not user:
-                return jsonify({'success': False, 'message': '请先绑定账号后使用此功能'})
+                return jsonify({
+                    'success': False,
+                    'code': 'AUTH_EXPIRED',
+                    'requires_relogin': True,
+                    'message': '请先绑定账号后使用此功能',
+                })
             allowed, error = _check_member_access(user['username'], level)
             if not allowed:
                 return jsonify(error)
@@ -191,7 +206,12 @@ def require_grade_login(level='basic'):
             device_id = get_device_id()
             user = get_user_by_device(device_id)
             if not user:
-                return jsonify({'success': False, 'message': '请先绑定账号后使用此功能'})
+                return jsonify({
+                    'success': False,
+                    'code': 'AUTH_EXPIRED',
+                    'requires_relogin': True,
+                    'message': '请先绑定账号后使用此功能',
+                })
 
             username = user['username']
             urp_url = get_current_urp_url()
@@ -218,7 +238,12 @@ def require_member_login(level='basic'):
             device_id = get_device_id()
             user = get_user_by_device(device_id)
             if not user:
-                return jsonify({'success': False, 'message': '请先绑定账号后使用此功能'})
+                return jsonify({
+                    'success': False,
+                    'code': 'AUTH_EXPIRED',
+                    'requires_relogin': True,
+                    'message': '请先绑定账号后使用此功能',
+                })
 
             username = user['username']
             urp_url = get_current_urp_url()

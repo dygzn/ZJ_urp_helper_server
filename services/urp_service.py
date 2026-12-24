@@ -4,6 +4,7 @@ URP 教务系统交互服务
 import copy
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -21,7 +22,7 @@ from services.personal_schedule_service import effective_schedule, context_user,
 from database import get_db
 from services.config_service import (
     get_config, get_current_urp_url, get_urp_routing, load_json_file, normalize_urp_url,
-    set_request_urp_url, urp_login_candidates, urp_url_fingerprint, use_config_snapshot,
+    save_json_file, set_request_urp_url, urp_login_candidates, urp_url_fingerprint, use_config_snapshot,
 )
 from services import urp_routing_store
 from services.temporary_session_service import current_temporary_session, get_temporary_session, user_data_file
@@ -61,6 +62,7 @@ _auto_update_next = {}
 AUTO_UPDATE_MAX_WORKERS = 4
 _auto_update_context = threading.local()
 _BACKGROUND_URP_ISOLATED = ContextVar('urp_background_urp_isolated', default=False)
+_DAILY_EXAM_GUARD = ContextVar('urp_daily_exam_guard', default=None)
 
 
 @contextmanager
@@ -796,6 +798,7 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
             remaining = max(0, int((course_end - now).total_seconds() / 60))
             entries.append({
                 'type': 'class',
+                'event_id': course.get('event_id'),
                 'title': str(course.get('课程名') or '课程'),
                 'location': location_of(course),
                 'time': f'{start_h:02d}:{start_m:02d}-{end_h:02d}:{end_m:02d}',
@@ -874,17 +877,277 @@ def get_schedule_period_times(username):
     return period_times
 
 
-def get_urgent_event(username):
-    """获取正在进行的课程、当天剩余课程和下一个最紧急的事件"""
-    exams_file = user_data_file(username, 'exams.json')
+def _file_mtime_ns(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return 0
 
+
+def _file_cached_at(path):
+    try:
+        modified = os.stat(path).st_mtime
+        return datetime.fromtimestamp(modified, CHINA).isoformat(timespec='minutes')
+    except OSError:
+        return None
+
+
+def _semester_marker(config):
+    return [config.get('semester_start'), config.get('semester_cache_reset_at_ns')]
+
+
+def _read_exams_meta(username):
+    data = load_json_file(user_data_file(username, 'exams_meta.json'), {})
+    return data if isinstance(data, dict) else {}
+
+
+def _read_daily_exams_state(username):
+    data = load_json_file(user_data_file(username, 'daily_exams.json'), {})
+    return data if isinstance(data, dict) else {}
+
+
+@contextmanager
+def _hold_exams_write_lock(username):
+    lock_path = user_data_file(username, 'exams.lock')
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+    with _hold_login_lock(('exams-write', lock_path)):
+        with open(lock_path, 'a+b') as stream:
+            if os.name == 'nt':
+                import msvcrt
+                if not os.fstat(stream.fileno()).st_size:
+                    stream.write(b' ')
+                    stream.flush()
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    stream.seek(0)
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def _daily_exam_write_guard(username, started_ns, before_mtime_ns, before_manual_ns):
+    token = _DAILY_EXAM_GUARD.set({
+        'username': username,
+        'started_ns': started_ns,
+        'before_mtime_ns': before_mtime_ns,
+        'before_manual_ns': before_manual_ns,
+    })
+    try:
+        yield
+    finally:
+        _DAILY_EXAM_GUARD.reset(token)
+
+
+def persist_exams_cache(username, exams_by_week):
+    """原子写入考试缓存；慢速每日同步绝不覆盖期间已完成的手动更新。"""
+    exams_file = user_data_file(username, 'exams.json')
+    meta_file = user_data_file(username, 'exams_meta.json')
+    guard = _DAILY_EXAM_GUARD.get()
+    with _hold_exams_write_lock(username):
+        meta = _read_exams_meta(username)
+        manual_ns = int(meta.get('manual_updated_at_ns') or 0)
+        if guard and guard.get('username') == username:
+            current_mtime_ns = _file_mtime_ns(exams_file)
+            if (
+                current_mtime_ns != guard['before_mtime_ns']
+                or manual_ns > guard['before_manual_ns']
+                or manual_ns >= guard['started_ns']
+            ):
+                return False
+            save_json_file(exams_file, exams_by_week)
+            return True
+
+        save_json_file(exams_file, exams_by_week)
+        config = get_config()
+        now = datetime.now(CHINA)
+        save_json_file(meta_file, {
+            'manual_updated_at_ns': max(time.time_ns(), manual_ns + 1),
+            'date': now.date().isoformat(),
+            'semester': _semester_marker(config),
+        })
+        return True
+
+
+def is_daily_exam_update_running(username):
+    """检查当前账号（含跨进程 worker）是否正在执行每日考试同步。"""
+    temporary = current_temporary_session(username)
+    key = ('daily-exams', username, temporary and temporary['session_id'])
+    if is_auto_update_running(key):
+        return True
+    if os.name != 'posix':
+        return False
+    marker = user_data_file(username, 'daily_exams.json')
+    if not os.path.exists(marker):
+        return False
+    import fcntl
+    try:
+        fd = os.open(marker, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+    finally:
+        os.close(fd)
+
+
+_EXAM_TIME_RANGE_RE = re.compile(
+    r'^\s*(\d{1,2})\s*[:：]\s*(\d{2})(?:\s*(?:-|–|—|~|至)\s*(\d{1,2})\s*[:：]\s*(\d{2}))?\s*$'
+)
+
+
+def _parse_exam_time_range(time_range):
+    if not isinstance(time_range, str):
+        return None, None
+    match = _EXAM_TIME_RANGE_RE.match(time_range)
+    if not match:
+        return None, None
+    sh, sm = int(match.group(1)), int(match.group(2))
+    if not (0 <= sh <= 23 and 0 <= sm <= 59):
+        return None, None
+    if match.group(3) is None:
+        return (sh, sm), None
+    eh, em = int(match.group(3)), int(match.group(4))
+    if not (0 <= eh <= 23 and 0 <= em <= 59):
+        return None, None
+    return (sh, sm), (eh, em)
+
+
+def _normalize_exam_record(exam, fallback_week=''):
+    if not isinstance(exam, dict):
+        return None
+    campus = str(exam.get('校区') if exam.get('校区') is not None else (exam.get('campus') or '')).strip()
+    building = str(exam.get('教学楼') if exam.get('教学楼') is not None else (exam.get('building') or '')).strip()
+    room = str(exam.get('教室') if exam.get('教室') is not None else (exam.get('room') or '')).strip()
+    location = str(exam.get('位置') if exam.get('位置') is not None else (exam.get('location') or '')).strip()
+    if not location:
+        location = f'{campus}{building}{room}'.strip()
+    week = exam.get('考试周次') if exam.get('考试周次') not in (None, '') else exam.get('week')
+    if week in (None, ''):
+        week = fallback_week
+    day = exam.get('考试星期') if exam.get('考试星期') not in (None, '') else exam.get('day')
+    time_range = exam.get('考试时间') if exam.get('考试时间') is not None else exam.get('time')
+    course = exam.get('课程') if exam.get('课程') is not None else exam.get('course')
+    exam_name = exam.get('考试名') if exam.get('考试名') is not None else exam.get('exam_name')
+    seat = exam.get('座位号') if exam.get('座位号') is not None else exam.get('seat')
+    return {
+        'exam_name': str(exam_name or '').strip(),
+        'course': str(course or '').strip(),
+        'time': str(time_range or '').strip(),
+        'week': '' if week is None else str(week).strip(),
+        'day': '' if day is None else str(day).strip(),
+        'location': location,
+        'campus': campus,
+        'building': building,
+        'room': room,
+        'seat': '' if seat is None else str(seat).strip(),
+    }
+
+
+def _iter_exam_records(exams_data):
+    if isinstance(exams_data, dict):
+        for week_key, week_exams in exams_data.items():
+            if not isinstance(week_exams, list):
+                continue
+            for exam in week_exams:
+                record = _normalize_exam_record(exam, fallback_week=str(week_key))
+                if record is not None:
+                    yield record
+    elif isinstance(exams_data, list):
+        for exam in exams_data:
+            record = _normalize_exam_record(exam)
+            if record is not None:
+                yield record
+
+
+def _read_schedule_state(username, config):
+    path = user_data_file(username, 'schedule.json')
+    if not os.path.exists(path):
+        return {'status': 'unsynced', 'stale': False, 'cached_at': None, 'error': None, 'content': b'{}'}
+    stale = is_calendar_cache_stale(username, 'schedule', config)
+    cached_at = _file_cached_at(path)
+    if stale:
+        return {'status': 'stale', 'stale': True, 'cached_at': cached_at, 'error': None, 'content': b'{}'}
+    try:
+        with open(path, 'rb') as handle:
+            content = handle.read()
+        parsed = json.loads(content.decode('utf-8'))
+        if not isinstance(parsed, dict):
+            raise ValueError('schedule cache must be a JSON object')
+    except (OSError, ValueError, TypeError):
+        return {
+            'status': 'error',
+            'stale': False,
+            'cached_at': None,
+            'error': '本地课表缓存损坏，请重新同步课表',
+            'content': b'{}',
+        }
+    return {
+        'status': 'ready' if any(parsed.values()) else 'empty',
+        'stale': False,
+        'cached_at': cached_at,
+        'error': None,
+        'content': content,
+    }
+
+
+def _read_exams_state(username, config):
+    path = user_data_file(username, 'exams.json')
+    if not os.path.exists(path):
+        return {'status': 'unsynced', 'stale': False, 'cached_at': None, 'error': None, 'records': []}
+    stale = is_calendar_cache_stale(username, 'exams', config)
+    cached_at = _file_cached_at(path)
+    if stale:
+        return {'status': 'stale', 'stale': True, 'cached_at': cached_at, 'error': None, 'records': []}
+    try:
+        with open(path, 'r', encoding='utf-8') as handle:
+            parsed = json.load(handle)
+        if not isinstance(parsed, (dict, list)):
+            raise ValueError('exams cache must be a JSON object or list')
+    except (OSError, ValueError, TypeError):
+        return {
+            'status': 'error',
+            'stale': False,
+            'cached_at': None,
+            'error': '本地考试缓存损坏，请重新同步考试安排',
+            'records': [],
+        }
+    records = list(_iter_exam_records(parsed))
+    return {
+        'status': 'ready' if records else 'empty',
+        'stale': False,
+        'cached_at': cached_at,
+        'error': None,
+        'records': records,
+    }
+
+
+def get_urgent_event(username):
+    """获取正在进行的课程或考试、当天剩余课程和下一个最紧急的事件"""
     config = get_config()
-    schedule_cache_stale = is_calendar_cache_stale(username, 'schedule', config)
-    exams_cache_stale = is_calendar_cache_stale(username, 'exams', config)
+    schedule_state = _read_schedule_state(username, config)
+    exams_state = _read_exams_state(username, config)
+    schedule_cache_stale = schedule_state['stale']
+    exams_cache_stale = exams_state['stale']
     semester_start_str = config.get('semester_start', '2026-03-02')
     semester_start = _parse_semester_start(semester_start_str)
     now = datetime.now(CHINA).replace(microsecond=0)
-    if semester_start: semester_start = semester_start.replace(tzinfo=now.tzinfo)
+    if semester_start:
+        semester_start = semester_start.replace(tzinfo=now.tzinfo)
 
     if semester_start:
         days_passed = (now - semester_start).days
@@ -894,8 +1157,12 @@ def get_urgent_event(username):
 
     period_times = get_schedule_period_times(username)
 
-    content = b'{}' if schedule_cache_stale else _read_schedule_content(username)
-    schedule = effective_schedule(context_user(username), content, config, period_times)['schedule']
+    effective = effective_schedule(context_user(username), schedule_state['content'], config, period_times)
+    schedule = effective['schedule']
+    schedule_status = schedule_state['status']
+    if schedule_status == 'empty' and any(schedule.values()):
+        schedule_status = 'ready'
+
     upcoming_info = _build_upcoming_classes(
         schedule,
         semester_start,
@@ -915,55 +1182,86 @@ def get_urgent_event(username):
     next_class_time = upcoming_info['next_time']
 
     upcoming_exams = []
+    current_exam = None
+    current_exam_end = None
     next_exam = None
     next_exam_time = None
+    unplaced_exams_count = 0
 
-    if semester_start and os.path.exists(exams_file) and not exams_cache_stale:
-        with open(exams_file, 'r', encoding='utf-8') as f:
-            exams = json.load(f)
-
-        # 待定考试也会缓存为空周次；只对可确定日期的记录计算提醒，保留原缓存。
-        for week_str, week_exams in (exams.items() if isinstance(exams, dict) else ()):
+    if exams_state['records']:
+        for exam in exams_state['records']:
+            if not semester_start:
+                unplaced_exams_count += 1
+                continue
+            time_range = exam['time']
+            start_hm, end_hm = _parse_exam_time_range(time_range)
             try:
-                week = int(week_str)
-            except (TypeError, ValueError):
+                week = int(exam['week'])
+                day = int(exam['day'])
+                if week < 1 or not 1 <= day <= 7 or start_hm is None:
+                    raise ValueError('invalid exam date')
+                days_offset = (week - 1) * 7 + (day - 1)
+                exam_date = semester_start + timedelta(days=days_offset)
+                exam_start = exam_date.replace(hour=start_hm[0], minute=start_hm[1], second=0, microsecond=0)
+                if end_hm is not None:
+                    exam_end = exam_date.replace(hour=end_hm[0], minute=end_hm[1], second=0, microsecond=0)
+                    if exam_end <= exam_start:
+                        exam_end = exam_end + timedelta(days=1)
+                else:
+                    exam_end = exam_start
+            except (TypeError, ValueError, OverflowError):
+                unplaced_exams_count += 1
                 continue
-            if week < max(1, current_week) or not isinstance(week_exams, list):
+
+            if week < max(1, current_week - 1):
                 continue
 
-            for exam in week_exams:
-                if not isinstance(exam, dict):
-                    continue
-                time_range = exam.get('考试时间')
-                if not isinstance(time_range, str):
-                    continue
-                try:
-                    day = int(exam.get('考试星期'))
-                    if not 1 <= day <= 7:
-                        continue
-                    start_str = time_range.split('-')[0]
-                    hour, minute = map(int, start_str.split(':'))
-                    days_offset = (week - 1) * 7 + (day - 1)
-                    exam_date = semester_start + timedelta(days=days_offset)
-                    exam_time = exam_date.replace(hour=hour, minute=minute, second=0, microsecond=0)
-                except (TypeError, ValueError, OverflowError):
-                    continue
+            is_ongoing = (exam_start <= now < exam_end) or (exam_end == exam_start and now == exam_start)
+            if is_ongoing:
+                remaining_seconds = max(0.0, (exam_end - now).total_seconds())
+                remaining = max(1, math.ceil(remaining_seconds / 60)) if remaining_seconds > 0 else 0
+                ongoing_event = {
+                    'type': 'exam',
+                    'status': 'current',
+                    'title': exam['course'] or '考试',
+                    'exam_name': exam['exam_name'],
+                    'location': exam['location'],
+                    'time': exam_date.strftime('%Y-%m-%d') + ' ' + time_range,
+                    'time_range': time_range,
+                    'countdown': 0,
+                    'remaining': remaining,
+                    'seat': exam['seat'],
+                    'week': week,
+                    'day': day,
+                    'start_at': exam_start.isoformat(),
+                    'end_at': exam_end.isoformat(),
+                }
+                if current_exam is None or exam_end < current_exam_end:
+                    current_exam = ongoing_event
+                    current_exam_end = exam_end
+            elif now < exam_start <= now + timedelta(days=14):
+                exam_event = {
+                    'type': 'exam',
+                    'status': 'upcoming',
+                    'title': exam['course'] or '考试',
+                    'exam_name': exam['exam_name'],
+                    'location': exam['location'],
+                    'time': exam_date.strftime('%Y-%m-%d') + ' ' + time_range,
+                    'time_range': time_range,
+                    'countdown': int((exam_start - now).total_seconds() / 60),
+                    'seat': exam['seat'],
+                    'week': week,
+                    'day': day,
+                    'start_at': exam_start.isoformat(),
+                    'end_at': exam_end.isoformat(),
+                }
+                upcoming_exams.append(exam_event)
+                if next_exam_time is None or exam_start < next_exam_time:
+                    next_exam_time = exam_start
+                    next_exam = exam_event
 
-                if now < exam_time <= now + timedelta(days=14):
-                    exam_event = {
-                        'type': 'exam',
-                        'title': exam.get('课程') or '考试',
-                        'location': exam.get('位置') or '',
-                        'time': exam_date.strftime('%Y-%m-%d') + ' ' + time_range,
-                        'countdown': int((exam_time - now).total_seconds() / 60),
-                        'seat': exam.get('座位号') or '',
-                    }
-                    upcoming_exams.append(exam_event)
-                    if next_exam_time is None or exam_time < next_exam_time:
-                        next_exam_time = exam_time
-                        next_exam = exam_event
-
-    upcoming_exams.sort(key=lambda exam: exam['countdown'])
+    upcoming_exams.sort(key=lambda exam: (exam['countdown'], exam['time'], exam['title']))
+    current_event = current_exam or current_class
     next_event = None
     if next_class and next_exam:
         next_event = next_class if next_class_time < next_exam_time else next_exam
@@ -972,17 +1270,34 @@ def get_urgent_event(username):
     elif next_exam:
         next_event = next_exam
 
-    def cached_at(filename):
-        try:
-            modified = os.stat(user_data_file(username, filename)).st_mtime
-            return datetime.fromtimestamp(modified, CHINA).isoformat(timespec='minutes')
-        except OSError:
-            return None
+    exams_syncing = is_daily_exam_update_running(username)
+    daily_state = _read_daily_exams_state(username)
+    exams_meta = _read_exams_meta(username)
+    exams_sync_error = None
+    last_err = daily_state.get('last_error')
+    last_err_ns = int(daily_state.get('last_error_at_ns') or 0)
+    manual_ns = int(exams_meta.get('manual_updated_at_ns') or 0)
+    if (
+        isinstance(last_err, str)
+        and last_err
+        and not exams_syncing
+        and daily_state.get('date') != now.date().isoformat()
+        and manual_ns <= last_err_ns
+    ):
+        exams_sync_error = last_err
 
     return {
-        'schedule_cached_at': None if schedule_cache_stale else cached_at('schedule.json'),
-        'exams_cached_at': None if exams_cache_stale else cached_at('exams.json'),
-        'current': current_class,
+        'schedule_cached_at': schedule_state['cached_at'],
+        'exams_cached_at': exams_state['cached_at'],
+        'schedule_status': schedule_status,
+        'exams_status': exams_state['status'],
+        'schedule_error': schedule_state['error'],
+        'exams_error': exams_state['error'],
+        'exams_syncing': exams_syncing,
+        'exams_sync_error': exams_sync_error,
+        'exams_total_count': len(exams_state['records']),
+        'unplaced_exams_count': unplaced_exams_count,
+        'current': current_event,
         'next': next_event,
         'upcoming': upcoming_info['courses'],
         'upcoming_exams': upcoming_exams,
@@ -1000,6 +1315,7 @@ def update_daily_exams(user):
     """刷新当日考试缓存，维持账号和临时会话之间的数据隔离。"""
     username = user['username']
     marker = user_data_file(username, 'daily_exams.json')
+    exams_file = user_data_file(username, 'exams.json')
     try:
         os.makedirs(os.path.dirname(marker), exist_ok=True)
         # 进程内锁合并线程，文件锁合并同机 Gunicorn worker；不持有数据库连接。
@@ -1028,15 +1344,18 @@ def update_daily_exams(user):
                 except (ValueError, OSError):
                     previous = {}
                 config = get_config()
-                semester = [config.get('semester_start'), config.get('semester_cache_reset_at_ns')]
+                semester = _semester_marker(config)
                 if previous.get('date') == today and previous.get('semester') == semester:
+                    return
+                meta = _read_exams_meta(username)
+                if meta.get('date') == today and meta.get('semester') == semester:
                     return
                 if now.timestamp() < previous.get('retry_at', 0):
                     return
 
                 def save(value):
                     handle.seek(0)
-                    json.dump(value, handle)
+                    json.dump(value, handle, ensure_ascii=False)
                     handle.truncate()
                     handle.flush()
 
@@ -1049,10 +1368,28 @@ def update_daily_exams(user):
                     and isinstance(details, dict)
                     and details.get('probe_uncertain')
                 ):
+                    message = details.get('message') if isinstance(details, dict) else None
+                    save({
+                        'retry_at': now.timestamp() + 60,
+                        'last_error': str(message or '自动同步考试安排失败，请手动更新'),
+                        'last_error_at_ns': time.time_ns(),
+                    })
                     return
                 from urp import URP_query
                 url = getattr(details, 'url', None) or get_current_urp_url()
-                URP_query(url, username).exam_cx()
+                started_ns = time.time_ns()
+                before_mtime_ns = _file_mtime_ns(exams_file)
+                before_manual_ns = int(_read_exams_meta(username).get('manual_updated_at_ns') or 0)
+                try:
+                    with _daily_exam_write_guard(username, started_ns, before_mtime_ns, before_manual_ns):
+                        URP_query(url, username).exam_cx()
+                except Exception as exc:
+                    save({
+                        'retry_at': now.timestamp() + 60,
+                        'last_error': str(exc) or '自动同步考试安排失败，请手动更新',
+                        'last_error_at_ns': time.time_ns(),
+                    })
+                    raise
                 if not logged_in:
                     mark_login_verified(username, url)
                 save({'date': today, 'semester': semester})
@@ -1260,30 +1597,7 @@ def get_exams(username):
     try:
         with open(exams_file, 'r', encoding='utf-8') as f:
             exams_data = json.load(f)
-
-        result = []
-        if isinstance(exams_data, dict):
-            for week, exams in exams_data.items():
-                if isinstance(exams, list):
-                    for exam in exams:
-                        result.append({
-                            'exam_name': exam.get('考试名', ''),
-                            'course': exam.get('课程', ''),
-                            'time': exam.get('考试时间', ''),
-                            'week': exam.get('考试周次', ''),
-                            'day': exam.get('考试星期', ''),
-                            'location': exam.get('位置', ''),
-                            'campus': exam.get('校区', ''),
-                            'building': exam.get('教学楼', ''),
-                            'room': exam.get('教室', ''),
-                            'seat': exam.get('座位号', '')
-                        })
-            return result
-
-        if isinstance(exams_data, list):
-            return exams_data
-
-        return []
+        return list(_iter_exam_records(exams_data))
     except Exception as e:
         print(f"读取考试安排失败: {str(e)}")
         return []

@@ -58,7 +58,7 @@
         const expired = response.status === 401 || data?.requires_relogin === true
             || (data?.success === false && (
                 ['EXPIRED', 'AUTH_EXPIRED', 'SESSION_EXPIRED', 'TOKEN_EXPIRED', 'UNAUTHORIZED', 'URP_LOGIN_REQUIRED'].includes(data.code)
-                || /登录(?:已)?(?:失效|过期)/.test(data.message || '')
+                || /登录(?:已)?(?:失效|过期)|请先绑定账号|未绑定账号|设备未绑定/.test(data.message || '')
             ));
         if (!expired || authExpired || generation !== authGeneration) return;
         authExpired = true;

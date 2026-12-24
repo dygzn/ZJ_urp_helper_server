@@ -1,0 +1,379 @@
+"""主页前后端数据可靠性、缓存语义、鉴权与并发同步回归测试。"""
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from flask import Flask
+
+import auth
+from routes.data_routes import data_bp
+from services import urp_service as service
+from services.personal_schedule_service import CHINA
+from urp.query import URP_query
+
+
+EXAM_HEADERS_9 = ('考试名', '校区', '教学楼', '教室', '课程', '考试周次', '考试星期', '考试时间', '座位号')
+EXAM_HEADER_9_HTML = '<thead><tr>' + ''.join(f'<th>{h}</th>' for h in EXAM_HEADERS_9) + '</tr></thead>'
+EXAM_ROW_9 = ('期末考试', '仙林校区', '教A', '101', '高等数学', '4', '3', '09:00-11:00', '18')
+EXAM_TABLE_9_HTML = (
+    f'<table>{EXAM_HEADER_9_HTML}<tbody><tr>'
+    + ''.join(f'<td>{c}</td>' for c in EXAM_ROW_9)
+    + '</tr></tbody></table>'
+)
+EXAM_TABLE_10_B202_HTML = (
+    f'<table><thead><tr>' + ''.join(f'<th>{h}</th>' for h in EXAM_HEADERS_9 + ('准考证号',))
+    + '</tr></thead><tbody><tr>'
+    + ''.join(f'<td>{c}</td>' for c in ('期末考试', '仙林校区', '教B', '202', '高等数学', '4', '3', '09:00-11:00', '25', '2026001'))
+    + '</tr></tbody></table>'
+)
+EXAM_EMPTY_HTML = f'<table>{EXAM_HEADER_9_HTML}<tbody><tr><td colspan="9">暂无数据</td></tr></tbody></table>'
+EXAM_TRUNCATED_HTML = f'<table>{EXAM_HEADER_9_HTML}<tbody><tr><td>期末考试</td><td>仙林校区</td>'
+EXAM_MALFORMED_ROW_HTML = (
+    f'<table>{EXAM_HEADER_9_HTML}<tbody><tr>'
+    '<td>期末考试</td><td>仙林校区</td><td>教A</td><td>101</td><td>高等数学</td>'
+    '</tr></tbody></table>'
+)
+
+
+class ExamParsingAndCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.directory = Path(self.tmpdir.name)
+        self.exams_path = self.directory / 'exams.json'
+        self.query = object.__new__(URP_query)
+        self.query.account = 'student'
+        self.query.url = 'https://urp.example/'
+        for module in ('urp.query', 'services.urp_service'):
+            patcher = patch(f'{module}.user_data_file', side_effect=lambda _, name: str(self.directory / name))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _mock_exam_html(self, html):
+        self.query._request = lambda *args, **kwargs: SimpleNamespace(
+            text=html,
+            content=html.encode('utf-8'),
+            raise_for_status=lambda: None,
+        )
+
+    def test_nine_column_exam_rows_are_parsed_and_persisted(self):
+        self._mock_exam_html(EXAM_TABLE_9_HTML)
+        result = self.query.exam_cx()
+        self.assertIn('4', result)
+        self.assertEqual(len(result['4']), 1)
+        self.assertEqual(result['4'][0]['课程'], '高等数学')
+        self.assertEqual(result['4'][0]['位置'], '仙林校区教A101')
+        self.assertEqual(result['4'][0]['座位号'], '18')
+        saved = json.loads(self.exams_path.read_text(encoding='utf-8'))
+        self.assertEqual(saved, result)
+
+    def test_valid_empty_exam_table_clears_old_exam_rooms(self):
+        self.exams_path.write_text(json.dumps({'4': [{'课程': '旧考试', '位置': 'A101'}]}, ensure_ascii=False), encoding='utf-8')
+        self._mock_exam_html(EXAM_EMPTY_HTML)
+        result = self.query.exam_cx()
+        self.assertEqual(result, {})
+        self.assertEqual(json.loads(self.exams_path.read_text(encoding='utf-8')), {})
+
+    def test_truncated_exam_html_raises_and_preserves_existing_cache(self):
+        original = {'4': [{'课程': '高等数学', '位置': 'A101'}]}
+        self.exams_path.write_text(json.dumps(original, ensure_ascii=False), encoding='utf-8')
+        self._mock_exam_html(EXAM_TRUNCATED_HTML)
+        with self.assertRaises(ValueError):
+            self.query.exam_cx()
+        self.assertEqual(json.loads(self.exams_path.read_text(encoding='utf-8')), original)
+
+    def test_malformed_short_exam_row_raises_and_preserves_existing_cache(self):
+        original = {'4': [{'课程': '高等数学', '位置': 'A101'}]}
+        self.exams_path.write_text(json.dumps(original, ensure_ascii=False), encoding='utf-8')
+        self._mock_exam_html(EXAM_MALFORMED_ROW_HTML)
+        with self.assertRaises(ValueError):
+            self.query.exam_cx()
+        self.assertEqual(json.loads(self.exams_path.read_text(encoding='utf-8')), original)
+
+
+class UrgentEventSemanticsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.directory = Path(self.tmpdir.name)
+        self.config = {'semester_start': '2026-09-07'}
+        self.enterContext(patch.object(service, 'get_config', return_value=self.config))
+        self.enterContext(patch.object(service, 'user_data_file', side_effect=lambda _, name: str(self.directory / name)))
+        self.enterContext(patch('services.personal_schedule_service.read_personal_schedule', return_value=([], 0)))
+        self.clock = self.enterContext(patch.object(service, 'datetime', wraps=datetime))
+        # Week 4 Wednesday = 2026-09-30
+        self.clock.now.return_value = datetime(2026, 9, 30, 9, 0, 0, tzinfo=CHINA)
+
+    def _write(self, name, payload):
+        path = self.directory / name
+        if isinstance(payload, str):
+            path.write_text(payload, encoding='utf-8')
+        else:
+            path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+        return path
+
+    def test_ongoing_exam_09_to_11_stays_visible_at_0900_and_0930(self):
+        self._write('schedule.json', {})
+        self._write('exams.json', {
+            '4': [{
+                '考试名': '期中考试', '课程': '高等数学', '位置': '教A101',
+                '考试周次': '4', '考试星期': '3', '考试时间': '09:00-11:00', '座位号': '18',
+            }]
+        })
+
+        self.clock.now.return_value = datetime(2026, 9, 30, 9, 0, 0, tzinfo=CHINA)
+        at_start = service.get_urgent_event('student')
+        self.assertIsNotNone(at_start['current'])
+        self.assertEqual(at_start['current']['type'], 'exam')
+        self.assertEqual(at_start['current']['title'], '高等数学')
+        self.assertEqual(at_start['current']['location'], '教A101')
+        self.assertEqual(at_start['current']['seat'], '18')
+        self.assertEqual(at_start['current']['remaining'], 120)
+
+        self.clock.now.return_value = datetime(2026, 9, 30, 9, 30, 0, tzinfo=CHINA)
+        mid_exam = service.get_urgent_event('student')
+        self.assertIsNotNone(mid_exam['current'])
+        self.assertEqual(mid_exam['current']['type'], 'exam')
+        self.assertEqual(mid_exam['current']['remaining'], 90)
+
+        self.clock.now.return_value = datetime(2026, 9, 30, 11, 0, 0, tzinfo=CHINA)
+        after_exam = service.get_urgent_event('student')
+        self.assertIsNone(after_exam['current'])
+
+    def test_ongoing_exam_takes_priority_over_overlapping_class_and_tracks_unplaced_exams(self):
+        self._write('schedule.json', {
+            '4': [{'课程名': '普通课程', '星期': '3', '节次': '2', '节数': '2', '位置': '教C101'}]
+        })
+        self._write('exams.json', {
+            '4': [{
+                '考试名': '期中考试', '课程': '高等数学', '位置': '教A101',
+                '考试周次': '4', '考试星期': '3', '考试时间': '09:00-11:00', '座位号': '18',
+            }],
+            '': [{
+                '考试名': '期末考试', '课程': '大学体育', '位置': '操场',
+                '考试周次': '', '考试星期': '', '考试时间': '', '座位号': '',
+            }],
+        })
+        self.clock.now.return_value = datetime(2026, 9, 30, 9, 30, 0, tzinfo=CHINA)
+        event = service.get_urgent_event('student')
+        self.assertEqual(event['current']['type'], 'exam')
+        self.assertEqual(event['current']['title'], '高等数学')
+        self.assertEqual(event['exams_total_count'], 2)
+        self.assertEqual(event['unplaced_exams_count'], 1)
+
+    def test_list_format_exams_cache_is_supported_in_urgent_event(self):
+        self._write('schedule.json', {})
+        self._write('exams.json', [{
+            'exam_name': '期末考试', 'course': '线性代数', 'location': '教B202',
+            'week': '4', 'day': '3', 'time': '14:00-16:00', 'seat': '09',
+        }])
+        event = service.get_urgent_event('student')
+        self.assertEqual(event['exams_status'], 'ready')
+        self.assertIsNotNone(event['next'])
+        self.assertEqual(event['next']['type'], 'exam')
+        self.assertEqual(event['next']['title'], '线性代数')
+        self.assertEqual(event['next']['location'], '教B202')
+        self.assertEqual(event['next']['seat'], '09')
+        self.assertEqual(len(event['upcoming_exams']), 1)
+
+    def test_distinguishes_unsynced_valid_empty_stale_and_partial_failure(self):
+        # 1. Both unsynced
+        unsynced = service.get_urgent_event('student')
+        self.assertEqual(unsynced['schedule_status'], 'unsynced')
+        self.assertEqual(unsynced['exams_status'], 'unsynced')
+        self.assertIsNone(unsynced['schedule_cached_at'])
+        self.assertIsNone(unsynced['exams_cached_at'])
+
+        # 2. Both valid empty
+        self._write('schedule.json', {})
+        self._write('exams.json', {})
+        valid_empty = service.get_urgent_event('student')
+        self.assertEqual(valid_empty['schedule_status'], 'empty')
+        self.assertEqual(valid_empty['exams_status'], 'empty')
+        self.assertIsNotNone(valid_empty['schedule_cached_at'])
+        self.assertIsNotNone(valid_empty['exams_cached_at'])
+
+        # 3. Partial failure: corrupt exams.json does not break valid schedule.json
+        self._write('schedule.json', {
+            '4': [{'课程名': '数据结构', '星期': '3', '节次': '5', '节数': '2', '位置': '教C303'}]
+        })
+        self._write('exams.json', '{corrupt json')
+        partial_exam_err = service.get_urgent_event('student')
+        self.assertEqual(partial_exam_err['schedule_status'], 'ready')
+        self.assertEqual(partial_exam_err['exams_status'], 'error')
+        self.assertTrue(partial_exam_err['exams_error'])
+        self.assertEqual(partial_exam_err['next']['title'], '数据结构')
+
+        # 4. Partial failure: corrupt schedule.json does not break valid exams.json
+        self._write('schedule.json', '{corrupt json')
+        self._write('exams.json', {
+            '4': [{'课程': '大学英语', '位置': '教D404', '考试周次': '4', '考试星期': '3', '考试时间': '14:00-16:00', '座位号': '12'}]
+        })
+        partial_sched_err = service.get_urgent_event('student')
+        self.assertEqual(partial_sched_err['schedule_status'], 'error')
+        self.assertTrue(partial_sched_err['schedule_error'])
+        self.assertEqual(partial_sched_err['exams_status'], 'ready')
+        self.assertEqual(partial_sched_err['next']['title'], '大学英语')
+
+        # 5. Stale caches keep real last sync time while hiding stale events
+        sched_path = self._write('schedule.json', {
+            '4': [{'课程名': '旧课', '星期': '3', '节次': '5', '节数': '2', '位置': '旧楼'}]
+        })
+        exam_path = self._write('exams.json', {
+            '4': [{'课程': '旧考', '位置': 'A101', '考试周次': '4', '考试星期': '3', '考试时间': '14:00-16:00', '座位号': '1'}]
+        })
+        reset_ns = max(sched_path.stat().st_mtime_ns, exam_path.stat().st_mtime_ns) + 1_000_000
+        self.config['semester_cache_reset_at_ns'] = reset_ns
+        stale = service.get_urgent_event('student')
+        self.assertEqual(stale['schedule_status'], 'stale')
+        self.assertEqual(stale['exams_status'], 'stale')
+        self.assertTrue(stale['schedule_cache_stale'])
+        self.assertTrue(stale['exams_cache_stale'])
+        self.assertIsNotNone(stale['schedule_cached_at'])
+        self.assertIsNotNone(stale['exams_cached_at'])
+        self.assertIsNone(stale['current'])
+        self.assertIsNone(stale['next'])
+        self.assertEqual(stale['upcoming_exams'], [])
+
+
+class DailyVsManualExamRaceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.directory = Path(self.tmpdir.name)
+        self.app = Flask(__name__)
+        self.app.register_blueprint(data_bp)
+        self.enterContext(patch.object(service, 'get_current_urp_url', return_value='https://urp.example/'))
+        self.enterContext(patch('routes.data_routes.get_current_urp_url', return_value='https://urp.example/'))
+        self.enterContext(patch.object(service, 'get_config', return_value={'semester_start': '2026-09-07'}))
+        self.enterContext(patch.object(service, 'check_login_status', return_value=(True, {})))
+        for module in ('urp.query', 'services.urp_service'):
+            patcher = patch(f'{module}.user_data_file', side_effect=lambda _, name: str(self.directory / name))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_slow_daily_exam_update_cannot_overwrite_newer_manual_update(self):
+        daily_started = threading.Event()
+        release_daily = threading.Event()
+        exams_path = self.directory / 'exams.json'
+        exams_path.write_text(json.dumps({'4': [{'课程': '高等数学', '位置': '教A101'}]}, ensure_ascii=False), encoding='utf-8')
+
+        def make_query(url, account):
+            q = object.__new__(URP_query)
+            q.url = url
+            q.account = account
+            if threading.current_thread().name == 'daily-thread':
+                def slow_request(*args, **kwargs):
+                    daily_started.set()
+                    release_daily.wait(timeout=5)
+                    return SimpleNamespace(text=EXAM_TABLE_9_HTML, content=EXAM_TABLE_9_HTML.encode('utf-8'), raise_for_status=lambda: None)
+                q._request = slow_request
+            else:
+                q._request = lambda *args, **kwargs: SimpleNamespace(
+                    text=EXAM_TABLE_10_B202_HTML, content=EXAM_TABLE_10_B202_HTML.encode('utf-8'), raise_for_status=lambda: None
+                )
+            return q
+
+        def run_daily():
+            with self.app.test_request_context('/api/check_bind'):
+                service.update_daily_exams({'username': 'student', 'password': 'secret'})
+
+        with patch('urp.URP_query', side_effect=make_query), \
+                patch('auth.get_user_by_device', return_value={'username': 'student', 'password': 'secret'}), \
+                patch('auth._run_with_urp_session', side_effect=lambda user, url, action: action()):
+            daily_thread = threading.Thread(target=run_daily, name='daily-thread')
+            daily_thread.start()
+            self.assertTrue(daily_started.wait(timeout=3))
+
+            # While daily sync is in flight, urgent_event reports exams_syncing=True
+            with self.app.test_request_context('/api/urgent_event'):
+                mid_event = service.get_urgent_event('student')
+                self.assertTrue(mid_event['exams_syncing'])
+
+            # Manual update completes first with B202
+            resp = self.app.test_client().post('/api/update_exams', headers={'X-Device-ID': 'dev'})
+            self.assertTrue(resp.get_json()['success'])
+            self.assertEqual(json.loads(exams_path.read_text(encoding='utf-8'))['4'][0]['位置'], '仙林校区教B202')
+
+            # Now slow daily sync finishes with stale A101 -> MUST NOT overwrite B202!
+            release_daily.set()
+            daily_thread.join(timeout=5)
+            self.assertFalse(daily_thread.is_alive())
+
+        saved = json.loads(exams_path.read_text(encoding='utf-8'))
+        self.assertEqual(saved['4'][0]['位置'], '仙林校区教B202')
+
+
+class DataRoutesAuthAndAccountTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.directory = Path(self.tmpdir.name)
+        self.app = Flask(__name__)
+        self.app.register_blueprint(data_bp)
+        self.client = self.app.test_client()
+        self.config = {'semester_start': '2026-09-07'}
+        self.enterContext(patch.object(service, 'get_config', return_value=self.config))
+        self.enterContext(patch('routes.data_routes.get_config', return_value=self.config))
+        self.enterContext(patch.object(service, 'user_data_file', side_effect=lambda _, name: str(self.directory / name)))
+        self.enterContext(patch('services.personal_schedule_service.read_personal_schedule', return_value=([], 0)))
+
+    def test_unbound_http_200_routes_include_auth_expired_contract(self):
+        with patch.object(auth, 'get_user_by_device', return_value=None):
+            sched_resp = self.client.get('/api/schedule', headers={'X-Device-ID': 'dev'})
+            self.assertEqual(sched_resp.status_code, 200)
+            sched_json = sched_resp.get_json()
+            self.assertFalse(sched_json['success'])
+            self.assertEqual(sched_json.get('code'), 'AUTH_EXPIRED')
+            self.assertTrue(sched_json.get('requires_relogin'))
+
+            urgent_resp = self.client.get('/api/urgent_event', headers={'X-Device-ID': 'dev'})
+            self.assertEqual(urgent_resp.status_code, 401)
+            urgent_json = urgent_resp.get_json()
+            self.assertFalse(urgent_json['success'])
+            self.assertEqual(urgent_json.get('code'), 'AUTH_EXPIRED')
+            self.assertTrue(urgent_json.get('requires_relogin'))
+
+    def test_urgent_event_returns_account_no_store_and_rejects_mismatched_account(self):
+        with patch.object(auth, 'get_user_by_device', return_value={'username': 'userB'}):
+            ok = self.client.get('/api/urgent_event', headers={'X-Device-ID': 'dev', 'X-Account': 'userB'})
+            self.assertEqual(ok.status_code, 200)
+            self.assertIn('no-store', ok.headers.get('Cache-Control', ''))
+            body = ok.get_json()
+            self.assertTrue(body['success'])
+            self.assertEqual(body['account'], 'userB')
+
+            mismatch = self.client.get('/api/urgent_event', headers={'X-Device-ID': 'dev', 'X-Account': 'userA'})
+            self.assertEqual(mismatch.status_code, 409)
+            mbody = mismatch.get_json()
+            self.assertFalse(mbody['success'])
+            self.assertEqual(mbody['code'], 'ACCOUNT_MISMATCH')
+            self.assertEqual(mbody['account'], 'userB')
+            self.assertNotIn('event', mbody)
+
+    def test_schedule_and_exams_routes_do_not_leak_stale_exams(self):
+        exam_path = self.directory / 'exams.json'
+        exam_path.write_text(json.dumps({
+            '4': [{'课程': '旧考', '位置': 'A101', '考试周次': '4', '考试星期': '3', '考试时间': '09:00-11:00'}]
+        }, ensure_ascii=False), encoding='utf-8')
+        self.config['semester_cache_reset_at_ns'] = exam_path.stat().st_mtime_ns + 1_000_000
+
+        with patch.object(auth, 'get_user_by_device', return_value={'username': 'student'}):
+            sched = self.client.get('/api/schedule', headers={'X-Device-ID': 'dev'}).get_json()
+            self.assertTrue(sched['data']['exams_cache_stale'])
+            self.assertEqual(sched['data']['exams'], [])
+
+            exams = self.client.get('/api/exams', headers={'X-Device-ID': 'dev'}).get_json()
+            self.assertTrue(exams['cache_stale'])
+            self.assertEqual(exams['exams'], [])
+
+
+if __name__ == '__main__':
+    unittest.main()

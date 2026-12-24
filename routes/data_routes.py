@@ -29,13 +29,27 @@ data_bp = Blueprint('data', __name__)
 
 
 @data_bp.route('/api/urgent_event', methods=['GET'])
-@require_binding
+@require_binding(auth_error=True)
 def api_urgent_event(user):
+    expected_account = (request.headers.get('X-Account') or '').strip()
+    if expected_account and expected_account != user['username']:
+        response = jsonify({
+            'success': False,
+            'code': 'ACCOUNT_MISMATCH',
+            'account': user['username'],
+            'message': '当前登录账号已变更，请重新加载。',
+        })
+        response.cache_control.no_store = True
+        return response, 409
     try:
         event = get_urgent_event(user['username'])
-        return jsonify({'success': True, 'event': event})
+        response = jsonify({'success': True, 'account': user['username'], 'event': event})
+        response.cache_control.no_store = True
+        return response
     except Exception as e:
-        return jsonify({'success': False, 'message': str(e)})
+        response = jsonify({'success': False, 'message': str(e)})
+        response.cache_control.no_store = True
+        return response
 
 
 @data_bp.route('/api/schedule', methods=['GET'])
@@ -46,11 +60,14 @@ def api_schedule(user):
         config = get_config()
         schedule = get_schedule(user['username'], week, config, copy_schedule=False)
         schedule['cache_stale'] = is_calendar_cache_stale(user['username'], 'schedule', config)
-        exams = get_exams(user['username'])
+        exams_stale = is_calendar_cache_stale(user['username'], 'exams', config)
+        exams = [] if exams_stale else get_exams(user['username'])
         schedule['exams'] = [exam for exam in exams if week is None or str(exam.get('week')) == str(week)]
-        schedule['exams_cache_stale'] = is_calendar_cache_stale(user['username'], 'exams', config)
+        schedule['exams_cache_stale'] = exams_stale
         schedule['semester_start'] = config.get('semester_start', '')
-        return jsonify({'success': True, 'data': schedule, 'account': user['username']})
+        response = jsonify({'success': True, 'data': schedule, 'account': user['username']})
+        response.cache_control.no_store = True
+        return response
     except Exception as e:
         return jsonify({'success': False, 'message': str(e)})
 
@@ -95,15 +112,18 @@ def api_historical_schedule(user):
 @require_binding
 def api_exams(user):
     try:
-        exams = get_exams(user['username'])
         config = get_config()
-        return jsonify({
+        exams_stale = is_calendar_cache_stale(user['username'], 'exams', config)
+        exams = [] if exams_stale else get_exams(user['username'])
+        response = jsonify({
             'success': True,
             'exams': exams,
             'account': user['username'],
             'semester_start': config.get('semester_start', ''),
-            'cache_stale': is_calendar_cache_stale(user['username'], 'exams', config),
+            'cache_stale': exams_stale,
         })
+        response.cache_control.no_store = True
+        return response
     except Exception as e:
         return jsonify({'success': False, 'message': str(e)})
 

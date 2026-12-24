@@ -2,6 +2,7 @@ import { pageResources } from './lifecycle.js';
 import { state } from './store.js';
 import { rememberBoundUsername } from './auth.js';
 import { loadSchedule } from './schedule.js';
+import { invalidateHomeCache } from './home.js';
 import { showUiToast } from './ui.js';
 import { currentSemesterStartValue } from './calendar.js';
 const resources = pageResources('exams');
@@ -24,7 +25,11 @@ let examUpdate = null;
 
 export function updateExamsData() {
     if (examUpdate) return examUpdate;
-    const owner = state.currentPage === 'schedule' ? pageResources('schedule') : resources;
+    const owner = state.currentPage === 'schedule'
+        ? pageResources('schedule')
+        : state.currentPage === 'home'
+            ? pageResources('home')
+            : resources;
     const operation = owner.capture();
     if (!operation.isActive()) return;
     const generation = state.academicCacheGeneration;
@@ -48,6 +53,8 @@ export function updateExamsData() {
         const fresh = await loadExams(true, owner);
         if (!fresh || generation !== state.academicCacheGeneration) return;
         if (state.currentPage === 'schedule') await loadSchedule(state.currentWeek, true);
+        if (state.currentPage === 'home') await invalidateHomeCache({ reload: true });
+        else invalidateHomeCache({ reload: false });
         if (generation === state.academicCacheGeneration && operation.isActive()) {
             showUiToast('考试安排更新成功', 'success');
         }

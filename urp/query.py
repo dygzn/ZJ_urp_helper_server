@@ -1277,7 +1277,25 @@ class URP_query:
 
     # ==================== 考试查询 ====================
 
+    @staticmethod
+    def _is_empty_exam_placeholder(cells):
+        non_empty = [c for c in cells if c]
+        if not non_empty:
+            return True
+        if len(non_empty) == 1:
+            text = non_empty[0]
+            if re.search(
+                r'(?:暂无|没有|未找到|未安排|未查询到|查无|无(?:任何|相关)?(?:考试|安排|数据|记录))'
+                r'|共\s*0\s*条|No items found|^[-—–/]+$',
+                text,
+                re.I,
+            ):
+                return True
+        return False
+
     def exam_cx(self):
+        from services.urp_service import persist_exams_cache
+
         headers = {
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
             'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6',
@@ -1290,7 +1308,12 @@ class URP_query:
                                params={'oper': 'getKsapXx', 'yzxh': self.account},
                                headers=headers, verify=False)
         response.raise_for_status()
-        soup = BeautifulSoup(_response_text(response), 'html.parser')
+        html = _response_text(response)
+        markup = re.sub(r'<!--.*?-->|<script\b[^>]*>.*?</script\s*>', '', html, flags=re.I | re.S)
+        if len(re.findall(r'<table\b', markup, re.I)) > len(re.findall(r'</table\s*>', markup, re.I)):
+            raise ValueError('考试安排页面不完整，请稍后重试')
+
+        soup = BeautifulSoup(html, 'html.parser')
 
         exam_table = next(
             (t for t in soup.find_all('table')
@@ -1301,32 +1324,72 @@ class URP_query:
         if not exam_table:
             raise Exception("未找到考试安排表格，学校可能暂未开放考试查询")
 
+        # 若表头可识别则按列名映射，同时兼容 9 列（无准考证号/备注）及 10+ 列标准格式。
+        header_indexes = {}
+        for row in exam_table.find_all('tr'):
+            if row.find_parent('table') is not exam_table:
+                continue
+            ths = row.find_all('th', recursive=False)
+            if not ths:
+                continue
+            labels = []
+            for cell in ths:
+                label = _normalize_table_header(cell.get_text(' ', strip=True))
+                span = _parse_cell_span(cell, 'colspan')
+                labels.extend([label] + [''] * (span - 1))
+            if any('考试名' in label for label in labels):
+                for idx, label in enumerate(labels):
+                    if label:
+                        header_indexes.setdefault(label, idx)
+                break
+
+        def col_index(default_idx, *names):
+            for name in names:
+                idx = header_indexes.get(_normalize_table_header(name))
+                if idx is not None:
+                    return idx
+            return default_idx
+
+        idx_map = {
+            '考试名': col_index(0, '考试名', '考试名称'),
+            '校区': col_index(1, '校区'),
+            '教学楼': col_index(2, '教学楼'),
+            '教室': col_index(3, '教室', '考场'),
+            '课程': col_index(4, '课程', '课程名', '课程名称'),
+            '考试周次': col_index(5, '考试周次', '周次'),
+            '考试星期': col_index(6, '考试星期', '星期'),
+            '考试时间': col_index(7, '考试时间', '时间'),
+            '座位号': col_index(8, '座位号', '座位'),
+        }
+        required_cols = max(idx_map.values()) + 1
+
         exams_by_week = {}
         # 行样式不决定是否为考试；只读取该表自己的行和直接单元格。
         for row in exam_table.find_all('tr'):
             if row.find_parent('table') is not exam_table:
                 continue
+            if row.find_parent('thead') is not None:
+                continue
             cols = row.find_all('td', recursive=False)
-            if len(cols) < 10:
+            if not cols:
+                continue
+            texts = [_clean_table_text(cell).replace('&nbsp;', '').strip() for cell in cols]
+            if self._is_empty_exam_placeholder(texts):
+                continue
+            if len(cols) < required_cols:
+                raise ValueError('考试安排数据解析失败，请稍后重试')
+            # 跳过正文内重复的表头行
+            if texts[idx_map['考试名']] in ('考试名', '考试名称') and texts[idx_map['课程']] in ('课程', '课程名', '课程名称'):
                 continue
             exam = {
-                '考试名': cols[0].get_text(strip=True),
-                '校区': cols[1].get_text(strip=True),
-                '教学楼': cols[2].get_text(strip=True),
-                '教室': cols[3].get_text(strip=True),
-                '课程': cols[4].get_text(strip=True).replace('&nbsp;', '').strip(),
-                '考试周次': cols[5].get_text(strip=True),
-                '考试星期': cols[6].get_text(strip=True),
-                '考试时间': cols[7].get_text(strip=True),
-                '座位号': cols[8].get_text(strip=True),
+                field: texts[index]
+                for field, index in idx_map.items()
             }
             exam['位置'] = f"{exam['校区']}{exam['教学楼']}{exam['教室']}"
             week = exam['考试周次']
             exams_by_week.setdefault(week, []).append(exam)
 
-        with open(user_data_file(self.account, 'exams.json'), 'w', encoding='utf-8') as f:
-            json.dump(exams_by_week, f, ensure_ascii=False, indent=2)
-
+        persist_exams_cache(self.account, exams_by_week)
         return exams_by_week
 
     # ==================== 网上选课（不含退课） ====================

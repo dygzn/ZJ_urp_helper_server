@@ -7,6 +7,7 @@ import { closeUiModal, openUiModal, showUiToast } from './ui.js';
 import { SCHEDULE_MAX_WEEK, SCHEDULE_MIN_WEEK, animateScheduleHeight, animateScheduleSwipeTo, ensureScheduleSwipePanels, getScheduleDataSource, getSchedulePanelElements, getScheduleSwipeElements, getScheduleSwipeWidth, getScheduleWeekPayload, hideScheduleActions, initScheduleActions, initScheduleSwipe, resetQueuedScheduleSwipe, resetScheduleSwipeGesture, scheduleSwipeGesture, setScheduleSwipeTransform } from './schedule-gestures.js';
 import { state } from './store.js';
 import { getDeviceId, rememberBoundUsername } from './auth.js';
+import { invalidateHomeCache } from './home.js';
 const resources = pageResources('schedule');
 
 export function returnToCurrentScheduleWeek() {
@@ -139,6 +140,7 @@ export async function updateScheduleData(event) {
         if (data.success) {
             showUiToast('课程表更新成功', 'success');
             state.cachedSchedule = null;  // 清除缓存，重新拉取
+            invalidateHomeCache({ reload: state.currentPage === 'home' });
             await loadSchedule(state.currentWeek, true);
         } else {
             showUiToast(data.message || '更新失败', 'error');
@@ -277,15 +279,28 @@ export async function loadSchedule(week = null, autoFetched = false) {
             const reference = data.data?.schedule_reference;
             state.scheduleReference = reference?.courses?.length ? reference : null;
             state.personalScheduleNotices = data.data?.personal_schedule_notices || [];
+            state.scheduleExamsStale = Boolean(data.data?.exams_cache_stale);
+            state.cachedScheduleExams = !state.scheduleExamsStale && Array.isArray(data.data?.exams)
+                ? data.data.exams : [];
         }
         if (data.success && data.data?.cache_stale && !state.scheduleReference && !Object.values(data.data.schedule || {}).some(courses => courses.some(course => course.source === 'custom'))) {
             resetScheduleDisplay();
             resetScheduleEditor();
             state.cachedSchedule = null;
             state.scheduleRevision = data.data.revision || 0;
-            if (data.data.semester_start) state.semesterStart = new Date(data.data.semester_start + 'T00:00:00');
+            if (data.data.semester_start) {
+                state.semesterStart = new Date(data.data.semester_start + 'T00:00:00');
+                if (useActualWeek) week = calcActualWeek() ?? week;
+            }
+            state.currentWeek = week;
+            updateScheduleDates(week);
             displaySchedule({});
-            showMessage('后台已切换学期，请点击“更新课程表”获取本学期课程后再查看或导出。', true);
+            showMessage(
+                state.scheduleExamsStale
+                    ? '后台已切换学期，请点击“更新课程表”和“更新考试”获取本学期安排后再查看或导出。'
+                    : '后台已切换学期，请点击“更新课程表”获取本学期课程后再查看或导出。',
+                true,
+            );
             return;
         }
 
@@ -293,8 +308,6 @@ export async function loadSchedule(week = null, autoFetched = false) {
             const schedule = data.data.schedule || {};
             state.scheduleRevision = data.data.revision || 0;
             const hasData = Object.keys(schedule).length > 0;
-            state.scheduleExamsStale = !!data.data.exams_cache_stale;
-            state.cachedScheduleExams = !state.scheduleExamsStale && Array.isArray(data.data.exams) ? data.data.exams : [];
 
             if (typeof data.data.is_freshman === 'boolean') {
                 state.userIsFreshman = data.data.is_freshman;
