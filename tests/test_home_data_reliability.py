@@ -93,12 +93,39 @@ class ExamParsingAndCacheTests(unittest.TestCase):
                 self.assertFalse((self.directory / 'exams_meta.json').exists())
 
     def test_confirmed_empty_variants_and_header_only_are_accepted(self):
-        for message in ('暂无考试安排', '共 0 条记录', 'No items found.', ''):
+        for message in ('暂无考试安排', '共 0 条记录', 'No items found.', '未安排', '暂无', '暂无相关考试安排信息', ''):
             with self.subTest(message=message):
                 self._mock_exam_html(EXAM_EMPTY_HTML.replace('暂无数据', message))
                 self.assertEqual(self.query.exam_cx(), {})
         self._mock_exam_html(f'<table>{EXAM_HEADER_9_HTML}<tbody></tbody></table>')
         self.assertEqual(self.query.exam_cx(), {})
+
+    def test_th_or_external_permissions_preserve_cache_and_success_marker(self):
+        old = {'4': [{'课程': '旧考', '位置': 'B202'}]}
+        self.exams_path.write_text(json.dumps(old))
+        marker = self.directory / 'exams_meta.json'
+        marker.write_text('{"manual_updated_at_ns": 13}')
+        empty = f'<table>{EXAM_HEADER_9_HTML}<tbody></tbody></table>'
+        for html in (
+            empty.replace('</tbody>', '<tr><th colspan="9">没有权限查看考试安排</th></tr></tbody>'),
+            '<div>暂无<span>访问权限</span></div>' + empty,
+            empty + '<p>登录已失效，请重新登录</p>',
+            empty.replace('</tbody>', '<tr><th colspan="9">请求异常</th></tr></tbody>'),
+        ):
+            with self.subTest(html=html):
+                self._mock_exam_html(html)
+                with self.assertRaises(ValueError):
+                    self.query.exam_cx()
+                self.assertEqual(json.loads(self.exams_path.read_text()), old)
+                self.assertEqual(json.loads(marker.read_text()), {'manual_updated_at_ns': 13})
+
+    def test_course_only_in_full_width_row_is_an_unplaced_exam(self):
+        cells = ''.join(f'<td>{v}</td>' for v in ('', '', '', '', '高数', '', '', '', ''))
+        self._mock_exam_html(f'<table>{EXAM_HEADER_9_HTML}<tbody><tr>{cells}</tr></tbody></table>')
+        self.assertEqual(self.query.exam_cx()[''][0]['课程'], '高数')
+        snapshot = service.get_exams_state('student', {})
+        self.assertEqual(snapshot['status'], 'ready')
+        self.assertEqual(snapshot['records'][0]['course'], '高数')
 
     def test_truncated_exam_html_raises_and_preserves_existing_cache(self):
         original = {'4': [{'课程': '高等数学', '位置': 'A101'}]}
@@ -476,16 +503,31 @@ class DataRoutesAuthAndAccountTests(unittest.TestCase):
             self.assertEqual(mbody['account'], 'userB')
             self.assertNotIn('event', mbody)
 
-    def test_exam_read_and_write_reject_other_bound_account(self):
+    def test_schedule_and_exam_reads_and_writes_reject_other_bound_account(self):
         with patch.object(auth, 'get_user_by_device', return_value={'username': 'userB'}), \
                 patch('auth._run_with_urp_session', side_effect=lambda user, url, action: action()), \
                 patch('urp.URP_query') as query:
-            for method, path in [('GET', '/api/exams'), ('POST', '/api/update_exams')]:
+            for method, path in [('GET', '/api/exams'), ('POST', '/api/update_exams'),
+                                 ('GET', '/api/schedule'), ('POST', '/api/update_schedule')]:
                 response = self.client.open(path, method=method, headers={'X-Device-ID': 'dev', 'X-Account': 'userA'})
                 self.assertEqual(response.status_code, 409)
                 self.assertEqual(response.get_json()['code'], 'ACCOUNT_MISMATCH')
                 self.assertNotIn('exams', response.get_json())
             query.assert_not_called()
+
+    def test_modal_distinguishes_missing_empty_corrupt_and_populated_exam_file(self):
+        with patch.object(auth, 'get_user_by_device', return_value={'username': 'student'}):
+            for payload, expected in [(None, 'unsynced'), ({}, 'empty'), ([], 'empty'),
+                                      ({'4': [None]}, 'error'), ({'4': [{'课程': '高数'}]}, 'ready')]:
+                with self.subTest(status=expected):
+                    if payload is not None:
+                        (self.directory / 'exams.json').write_text(json.dumps(payload))
+                    response = self.client.get('/api/exams', headers={'X-Device-ID': 'dev', 'X-Account': 'student'})
+                    body = response.get_json()
+                    self.assertEqual(body['exams_status'], expected)
+                    self.assertEqual(body['success'], expected != 'error')
+                    self.assertEqual(len(body['exams']), int(expected == 'ready'))
+                    self.assertIn('no-store', response.headers['Cache-Control'])
 
     def test_schedule_and_exams_routes_do_not_leak_stale_exams(self):
         exam_path = self.directory / 'exams.json'

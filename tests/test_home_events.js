@@ -889,6 +889,11 @@ test('manual refresh receipt is never shown on 401, account mismatch, null event
     assert.equal(status.classList.contains('is-success'), false);
     assert.equal(refreshSpan.textContent, '刷新提醒');
 
+    assert.equal(context.currentUsername, null);
+    assert.equal(context.isGuestMode, true);
+    // Reauthenticate before testing unrelated failures.
+    vm.runInContext("currentUsername = 'userA'; rememberBoundUsername('userA'); isGuestMode = false;", context);
+
     // 3. event === null
     context.fetch = async () => ({
         status: 200, ok: true,

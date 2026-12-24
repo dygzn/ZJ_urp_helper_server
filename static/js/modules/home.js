@@ -1,7 +1,7 @@
 import { chinaDateTime } from './schedule-editor-model.js';
 import { pageResources } from './lifecycle.js';
 import { state, store } from './store.js';
-import { getDeviceId } from './auth.js';
+import { getDeviceId, rejectAccountMismatch } from './auth.js';
 import { updateScheduleTimeline } from './schedule.js';
 import { updateExamsData } from './exams.js';
 const resources = pageResources('home');
@@ -597,7 +597,7 @@ export async function loadUrgentEvent(options = {}) {
             reportRelogin(data?.message || '登录已失效，请重新登录教务账号。');
             return;
         }
-        if (data?.code === 'ACCOUNT_MISMATCH' || (username && data?.account && data.account !== username)) {
+        if (rejectAccountMismatch(data, username)) {
             reportRelogin(data?.message || '当前登录账号已变更，请重新登录教务账号。');
             return;
         }
@@ -623,6 +623,7 @@ export async function loadUrgentEvent(options = {}) {
                 event: data.event,
                 refreshedAt: new Date().toISOString(),
             });
+            return true;
         } else if (data?.success) {
             reportError('安排数据异常，请重试。');
         } else {
@@ -879,7 +880,7 @@ export function displayUrgentEvent(eventData) {
 }
 
 export async function syncHomeSchedule() {
-    if (homeScheduleSync) return;
+    if (state.isGuestMode || homeScheduleSync) return;
     const operation = resources.capture();
     const generation = state.academicCacheGeneration;
     const username = state.currentUsername;
@@ -895,15 +896,17 @@ export async function syncHomeSchedule() {
         status.hidden = false;
     }
     try {
+        const headers = username ? { 'X-Account': username } : {};
         const fetcher = typeof globalThis.apiClient?.request === 'function'
-            ? () => resources.api.request(endpoint, { method: 'POST', timeout: 60000 })
+            ? () => resources.api.request(endpoint, { method: 'POST', timeout: 60000, headers })
             : () => resources.fetch(endpoint, {
                 method: 'POST',
-                headers: { 'X-Device-ID': getDeviceId() },
+                headers: { ...headers, 'X-Device-ID': getDeviceId() },
             });
         const response = await operation.wait(fetcher());
         const data = await operation.wait(response.json());
         if (token !== homeScheduleSync || username !== state.currentUsername || generation !== state.academicCacheGeneration || !operation.isActive()) return;
+        if (rejectAccountMismatch(data, username)) return;
         if (isHomeAuthExpired(response, data)) {
             rejectExamSession(data?.message || '登录已失效，请重新登录教务账号。');
             dispatchHomeStateChange({ phase: 'relogin', source: 'sync', message: data?.message });

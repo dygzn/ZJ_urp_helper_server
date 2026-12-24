@@ -151,6 +151,10 @@ async function saveShot(page, filename) {
             if (url.pathname.startsWith('/static/')) {
                 return route.fulfill({ path: path.join(root, url.pathname) });
             }
+            if (url.pathname === '/api/login') {
+                const { username } = req.postDataJSON();
+                return route.fulfill({ json: { success: true, bound: true, username } });
+            }
             if (url.pathname === '/api/check_bind') {
                 return route.fulfill({ json: { success: true, bound: true, username: '20240001' } });
             }
@@ -494,11 +498,22 @@ async function saveShot(page, filename) {
         await page.locator('#urgent-content .event-title', { hasText: '高等数学期中考试' }).waitFor({ state: 'visible', timeout: 5000 });
         assert.ok(syncPollCalls >= 2);
 
+        const reauthenticate = async (account = '20240001') => {
+            await page.locator('#login-modal.active').waitFor();
+            await page.fill('#username', account);
+            await page.fill('#password', 'test-only');
+            await page.locator('#login-form button[type=submit]').click();
+            await page.locator('#urgent-content .event-title').first().waitFor();
+            assert.equal(await page.evaluate(() => window.URP.store.getState().currentUsername), account);
+        };
+
         // 11. Cross-account response rejected without displaying account B
         urgentMode = 'wrong_account';
         await page.locator('#page-home .refresh-btn').click();
-        await page.locator('#urgent-content', { hasText: '重新登录' }).waitFor({ state: 'visible' });
-        assert.doesNotMatch(await page.locator('#urgent-content').innerText(), /他人课程不应显示/);
+        await page.locator('#login-modal.active #login-error', { hasText: '账号已变更' }).waitFor();
+        assert.doesNotMatch(await page.locator('#urgent-content').textContent(), /他人课程不应显示/);
+        urgentMode = 'normal';
+        await reauthenticate();
 
         // 12. 401 after valid snapshot clears residue & offers relogin without green receipt
         urgentMode = 'normal';
@@ -556,14 +571,69 @@ async function saveShot(page, filename) {
             success: true, account: '20240002', exams: [{ course: '他人考试', location: 'C999' }],
         } }));
         await examCard.click();
-        await page.locator('#exams-content', { hasText: '账号已变更' }).waitFor();
-        assert.doesNotMatch(await page.locator('#exams-content').innerText(), /C999|他人考试/);
+        await page.locator('#login-modal.active #login-error', { hasText: '账号已变更' }).waitFor();
+        assert.doesNotMatch(await page.locator('#exams-content').textContent(), /C999|他人考试/);
         await page.keyboard.press('Escape');
-        assert.equal(await page.evaluate(() => window.URP.store.getState().currentUsername), '20240001');
-        assert.doesNotMatch(await page.locator('#page-home').innerText(), /教B202|座位号 18|操作系统|大学英语期末|数据结构与算法/);
-        assert.match(await page.locator('#urgent-content').innerText(), /重新登录/);
+        assert.equal(await page.evaluate(() => window.URP.store.getState().currentUsername), null);
+        assert.doesNotMatch(await page.locator('#page-home').textContent(), /教B202|座位号 18|操作系统|大学英语期末|数据结构与算法/);
+        assert.ok(await page.locator('#login-modal.active').isVisible());
         await page.unroute('**/api/exams');
+        await reauthenticate();
+
+        // A committed update invalidates the old room before either follow-up GET settles.
+        let writes = 0;
+        let reads = 0;
+        let failReminder = false;
+        let listMode = 'failure';
+        await page.route('**/api/update_exams', route => {
+            writes++;
+            if (listMode === 'unsynced') listMode = 'empty';
+            examRoom = '教B202';
+            return route.fulfill({ json: { success: true } });
+        });
+        await page.route('**/api/exams', route => listMode === 'failure' ? route.abort('failed')
+            : route.fulfill({ json: { success: true, account: '20240001', exams: [], exams_status: listMode } }));
+        await page.route('**/api/urgent_event', route => {
+            reads++;
+            if (failReminder) return route.abort('failed');
+            const event = buildNormalEvent();
+            if (examRoom === '教A101') event.exams_sync_error = '自动同步失败';
+            return route.fulfill({ json: { success: true, account: '20240001', event } });
+        });
+        examRoom = '教A101';
         await refresh();
+        await page.locator('#home-source button', { hasText: '同步考试' }).click();
+        await page.locator('#urgent-content', { hasText: '教B202' }).waitFor();
+        await page.locator('#ui-toast-region', { hasText: '网络连接失败' }).waitFor();
+        assert.deepEqual([writes, reads], [1, 2]);
+        assert.doesNotMatch(await page.locator('#urgent-content').innerText(), /教A101/);
+        await saveShot(page, 'desktop-list-failed-home-fresh.png');
+        for (const mode of ['failure', 'empty']) {
+            listMode = mode;
+            examRoom = '教A101';
+            await refresh();
+            failReminder = true;
+            await page.evaluate(() => window.syncHomeExams());
+            assert.doesNotMatch(await page.locator('#page-home').innerText(), /教A101|正在考试/);
+            assert.match(await page.locator('#urgent-content').innerText(), /重试/);
+            assert.ok(await page.locator('#home-exams').isHidden());
+            failReminder = false;
+            await page.locator('#urgent-content button', { hasText: '重试' }).click();
+            await page.locator('#urgent-content', { hasText: '教B202' }).waitFor();
+        }
+        assert.equal(writes, 3);
+        await page.locator('#home-exams .home-agenda-link').click();
+        await page.locator('#exams-content', { hasText: '暂无考试安排' }).waitFor();
+        assert.equal(writes, 3);
+        await page.keyboard.press('Escape');
+        listMode = 'unsynced';
+        await page.locator('#home-exams .home-agenda-link').click();
+        await page.locator('#exams-content', { hasText: '暂无考试安排' }).waitFor();
+        assert.equal(writes, 4);
+        await page.keyboard.press('Escape');
+        await page.unroute('**/api/update_exams');
+        await page.unroute('**/api/exams');
+        await page.unroute('**/api/urgent_event');
 
         // Real browser timers must cross the 11:00 boundary without waiting a rounded minute.
         let boundaryReads = 0;
@@ -584,6 +654,118 @@ async function saveShot(page, filename) {
         await page.unroute('**/api/urgent_event');
         await page.evaluate(() => window.advanceFixtureTo('2026-09-30T09:30:00+08:00'));
         await refresh();
+
+        // Schedule-originated mismatch: verify the live DOM, cache and a late A response.
+        const scheduleData = account => ({
+            success: true, account,
+            data: {
+                semester_start: '2026-09-07', schedule_cached: true,
+                schedule: { 4: [{ 星期: 1, 节次: 1, 节数: 2, 课程名: '账号课程', 位置: account === '20240001' ? 'A301' : 'B301' }] },
+                exams: [{ week: 4, day: 3, course: '账号考试', time: '09:00-11:00', seat: '17', location: 'A101' }],
+            },
+        });
+        const goSchedule = () => page.locator('#desktop-navigation [data-page="schedule"]').click();
+        const mismatch = { success: false, code: 'ACCOUNT_MISMATCH', account: '20240002' };
+        const assertSignedOut = async () => {
+            await page.locator('#login-modal.active #login-error', { hasText: '账号已变更' }).waitFor();
+            await page.keyboard.press('Escape');
+            assert.ok(await page.locator('#login-modal.active').isVisible());
+            assert.ok(await page.locator('#exams-modal').isHidden());
+            assert.doesNotMatch(await page.locator('#page-schedule').textContent(), /账号课程|账号考试|A301|A101|座位号 17|B301/);
+            assert.doesNotMatch(await page.locator('#exams-content').textContent(), /A101|座位号 17/);
+            assert.deepEqual(await page.evaluate(() => {
+                const s = window.URP.store.getState();
+                return [s.currentUsername, s.isGuestMode, s.cachedSchedule, s.cachedExams,
+                    s.cachedScheduleExams.length, s.currentScheduleMap.size, s.scheduleReference, s.scheduleOwnerToken];
+            }), [null, true, null, null, 0, 0, null, null]);
+        };
+        let scheduleReads = 0;
+        let scheduleAccount = '20240001';
+        let unblockSchedule;
+        let blockedRead;
+        await page.route('**/api/schedule', async route => {
+            scheduleReads++;
+            assert.equal(route.request().headers()['x-account'], '20240001');
+            const snapshot = scheduleData(scheduleAccount);
+            if (blockedRead) await blockedRead;
+            await route.fulfill({ json: snapshot });
+        });
+        await page.route('**/api/exams', route => {
+            assert.equal(route.request().headers()['x-account'], '20240001');
+            return route.fulfill({ status: 409, json: mismatch });
+        });
+        for (const delay of [false, true]) {
+            await goSchedule();
+            await page.locator('.is-current .course-card', { hasText: 'A301' }).waitFor();
+            await page.locator('.is-current .course-card', { hasText: 'A101' }).waitFor();
+            assert.match(await page.locator('#page-schedule').innerText(), /座位号 17/);
+            if (delay) {
+                blockedRead = new Promise(resolve => { unblockSchedule = resolve; });
+                await Promise.all([page.waitForRequest('**/api/schedule'), page.evaluate(() => {
+                    window.pendingSchedule = window.refreshScheduleDisplay(4);
+                })]);
+            }
+            await page.locator('#schedule-more summary').click();
+            await page.locator('#schedule-exams-btn').click();
+            await assertSignedOut();
+            if (delay) {
+                unblockSchedule();
+                blockedRead = null;
+                await page.evaluate(() => window.pendingSchedule);
+                await assertSignedOut();
+            } else {
+                await saveShot(page, 'desktop-schedule-account-mismatch.png');
+            }
+            const beforeReentry = scheduleReads;
+            scheduleAccount = '20240002';
+            await page.evaluate(() => { window.switchPage('home'); window.switchPage('schedule'); });
+            await assertSignedOut();
+            assert.equal(scheduleReads, beforeReentry);
+            scheduleAccount = '20240001';
+            await reauthenticate();
+        }
+        await page.unroute('**/api/exams');
+        // Even a 200 response with a different account cannot authenticate the user.
+        scheduleAccount = '20240002';
+        await goSchedule();
+        await assertSignedOut();
+        await page.unroute('**/api/schedule');
+        await page.route('**/api/urgent_event', route => {
+            assert.equal(route.request().headers()['x-account'], '20240002');
+            const event = buildNormalEvent();
+            event.current.location = 'B401';
+            return route.fulfill({ json: { success: true, account: '20240002', event } });
+        });
+        await reauthenticate('20240002');
+        await page.locator('#urgent-content', { hasText: 'B401' }).waitFor();
+        await page.unroute('**/api/urgent_event');
+        await refresh();
+        await assertSignedOut();
+        await reauthenticate();
+
+        // A delayed 401 must not invalidate an account that has since logged in.
+        let releaseExpired;
+        const expired = new Promise(resolve => { releaseExpired = resolve; });
+        const expiredPost = async route => {
+            await expired;
+            await route.fulfill({ status: 401, json: { success: false, code: 'AUTH_EXPIRED', message: '旧会话过期' } });
+        };
+        await page.route('**/api/update_exams', expiredPost);
+        await Promise.all([page.waitForRequest('**/api/update_exams'), page.evaluate(() => {
+            window.oldJob = window.syncHomeExams();
+        })]);
+        await page.evaluate(() => {
+            window.URP.store.setState({ currentUsername: '20240002' });
+            window.rememberBoundUsername('20240002');
+        });
+        releaseExpired();
+        await page.evaluate(() => window.oldJob);
+        assert.ok(await page.locator('#login-modal').isHidden());
+        assert.equal(await page.evaluate(() => window.URP.store.getState().currentUsername), '20240002');
+        await page.unroute('**/api/update_exams', expiredPost);
+        await refresh();
+        await assertSignedOut();
+        await reauthenticate();
 
         // An actual account change clears synchronous DOM state and cancels in-flight A responses.
         let releaseOld;

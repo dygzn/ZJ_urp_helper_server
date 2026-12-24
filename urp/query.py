@@ -1285,7 +1285,7 @@ class URP_query:
         if len(non_empty) == 1:
             text = non_empty[0]
             if re.fullmatch(
-                r'(?:(?:暂无|没有|未找到|未安排|未查询到|查无|无)(?:任何|相关)?(?:考试安排|考试信息|考试|安排|数据|记录)'
+                r'(?:暂无|未安排|(?:暂无|没有|未找到|未安排|未查询到|查无|无)(?:任何|相关)?(?:考试安排信息|考试安排|考试信息|考试|安排|数据|记录)'
                 r'|共\s*0\s*条(?:记录)?|No items found|[-—–/]+)[。.!！]?',
                 text,
                 re.I,
@@ -1315,6 +1315,13 @@ class URP_query:
             raise ValueError('考试安排页面不完整，请稍后重试')
 
         soup = BeautifulSoup(html, 'html.parser')
+
+        # Some portals put an error banner outside an otherwise empty table,
+        # or use a spanning th instead of td. Never persist such a page as empty.
+        visible = re.sub(r'\s+', '', soup.get_text(' ', strip=True))
+        if re.search(r'(?:没有|暂无|无|未获得|缺少)(?:访问|查询|查看|操作)?权限|权限不足|无权(?:查看|访问|查询)'
+                     r'|(?:没有|尚未|未)登录|请(?:先|重新)登录|登录(?:已)?(?:失效|过期)', visible):
+            raise ValueError('考试安排访问受限或登录已失效，请重新登录后重试')
 
         exam_table = next(
             (t for t in soup.find_all('table')
@@ -1373,11 +1380,14 @@ class URP_query:
                 continue
             cols = row.find_all('td', recursive=False)
             if not cols:
+                labels = [_clean_table_text(cell) for cell in row.find_all('th', recursive=False)]
+                if not self._is_empty_exam_placeholder(labels) and not any('考试名' in label for label in labels):
+                    raise ValueError('考试安排表格包含无法识别的提示，请稍后重试')
                 continue
             texts = [_clean_table_text(cell).replace('&nbsp;', '').strip() for cell in cols]
             if self._is_empty_exam_placeholder(texts):
                 continue
-            if len(cols) < required_cols or sum(bool(text) for text in texts) == 1:
+            if len(cols) < required_cols or (sum(bool(text) for text in texts) == 1 and not texts[idx_map['课程']]):
                 raise ValueError('考试安排数据解析失败，请稍后重试')
             # 跳过正文内重复的表头行
             if texts[idx_map['考试名']] in ('考试名', '考试名称') and texts[idx_map['课程']] in ('课程', '课程名', '课程名称'):

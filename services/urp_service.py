@@ -1120,6 +1120,11 @@ def _read_schedule_state(username, config):
     }
 
 
+def get_exams_state(username, config):
+    """Return normalized records and cache status from the same read."""
+    return _read_exams_state(username, config)
+
+
 def _read_exams_state(username, config):
     path = user_data_file(username, 'exams.json')
     if not os.path.exists(path):

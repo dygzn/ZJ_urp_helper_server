@@ -13,7 +13,7 @@ from urp.query import GradeAccessDeniedError, GradeEvaluationRequiredError, Grad
 from database import get_db
 from services.config_service import get_config
 from services.urp_service import (
-    get_urgent_event, get_schedule, get_exams, is_calendar_cache_stale,
+    get_urgent_event, get_schedule, get_exams, get_exams_state, is_calendar_cache_stale,
     get_unevaluated_courses, do_evaluation,
     get_semesters, get_grades_by_semester,
     get_failed_grades, get_gpa, get_current_semester_grades,
@@ -69,6 +69,9 @@ def api_urgent_event(user):
 @data_bp.route('/api/schedule', methods=['GET'])
 @require_binding
 def api_schedule(user):
+    mismatch = _account_mismatch(user)
+    if mismatch:
+        return mismatch
     week = request.args.get('week', type=int)
     try:
         config = get_config()
@@ -89,6 +92,9 @@ def api_schedule(user):
 @data_bp.route('/api/update_schedule', methods=['POST'])
 @require_login
 def api_update_schedule(user):
+    mismatch = _account_mismatch(user)
+    if mismatch:
+        return mismatch
     try:
         from urp import URP_query
 
@@ -130,14 +136,15 @@ def api_exams(user):
         return mismatch
     try:
         config = get_config()
-        exams_stale = is_calendar_cache_stale(user['username'], 'exams', config)
-        exams = [] if exams_stale else get_exams(user['username'])
+        snapshot = get_exams_state(user['username'], config)
         response = jsonify({
-            'success': True,
-            'exams': exams,
+            'success': snapshot['status'] != 'error',
+            'message': snapshot['error'],
+            'exams_status': snapshot['status'],
+            'exams': snapshot['records'],
             'account': user['username'],
             'semester_start': config.get('semester_start', ''),
-            'cache_stale': exams_stale,
+            'cache_stale': snapshot['stale'],
         })
         response.cache_control.no_store = True
         return response

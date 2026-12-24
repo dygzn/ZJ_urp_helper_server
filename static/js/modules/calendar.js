@@ -1,6 +1,6 @@
 import { pageResources } from './lifecycle.js';
 import { state } from './store.js';
-import { getDeviceId, rememberBoundUsername } from './auth.js';
+import { getDeviceId, rejectAccountMismatch } from './auth.js';
 import { closeUiModal, openUiModal, showUiToast } from './ui.js';
 import { PERIOD_TIMES_DEFAULT, PERIOD_TIMES_FRESHMAN } from './schedule.js';
 const resources = pageResources('calendar');
@@ -18,16 +18,19 @@ export async function openCalendarExport(kind) {
     const operation = resources.activate();
     const scope = operation;
     if (state.currentPage) pageResources(state.currentPage).addCleanup(() => scope.dispose());
-    let generation = state.academicCacheGeneration;
+    const generation = state.academicCacheGeneration;
+    const username = state.currentUsername;
     try {
         const endpoints = kind === 'all' ? ['/api/schedule', '/api/exams']
             : [kind === 'schedule' ? '/api/schedule' : '/api/exams'];
         const replies = await operation.wait(Promise.all(endpoints.map(async url => {
-    const operation = resources.capture();
-            const response = await operation.wait(resources.fetch(url, { headers: { 'X-Device-ID': getDeviceId() } }));
+            const headers = { 'X-Device-ID': getDeviceId() };
+            if (username) headers['X-Account'] = username;
+            const response = await operation.wait(resources.fetch(url, { headers, cache: 'no-store' }));
             return { url, response, payload: await operation.wait(response.json()) };
         })));
-        if (generation !== state.academicCacheGeneration) return;
+        if (generation !== state.academicCacheGeneration || username !== state.currentUsername) return;
+        if (replies.some(({ payload }) => rejectAccountMismatch(payload, username))) return;
         for (const { response, payload } of replies) {
             if (!response.ok || !payload.success) throw new Error(payload.message || '读取日程数据失败');
         }
@@ -37,12 +40,6 @@ export async function openCalendarExport(kind) {
             throw new Error('课表与考试不属于同一账号，请重新登录后重试。');
         }
         const account = String(schedulePayload?.account || examPayload?.account || state.currentUsername || '').trim();
-        if (account && account !== state.currentUsername) {
-            state.currentUsername = account;
-            rememberBoundUsername(account);
-            generation = state.academicCacheGeneration;
-            document.getElementById('sidebar-username').textContent = account;
-        }
         const scheduleStale = !!schedulePayload?.data?.cache_stale && !Object.values(schedulePayload?.data?.schedule || {}).some(courses => courses.some(course => course.source === 'custom'));
         const examStale = !!examPayload?.cache_stale;
         if (kind === 'schedule' && scheduleStale) {

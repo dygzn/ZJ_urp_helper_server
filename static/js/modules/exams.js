@@ -1,5 +1,6 @@
 import { pageResources } from './lifecycle.js';
 import { state, store } from './store.js';
+import { rejectAccountMismatch } from './auth.js';
 import { loadSchedule } from './schedule.js';
 import { invalidateHomeCache, rejectExamSession } from './home.js';
 import { showUiToast } from './ui.js';
@@ -34,13 +35,14 @@ store.subscribe((_state, key) => {
 });
 
 function rejectChangedExamAccount(response, data, username) {
-    const changed = data?.code === 'ACCOUNT_MISMATCH' || (data?.account && username && data.account !== username);
-    if (!changed && response.status !== 401 && !data?.requires_relogin && data?.code !== 'AUTH_EXPIRED') return false;
-    rejectExamSession(changed ? '当前登录账号已变更，请重新登录。' : '登录已失效，请重新登录。');
+    if (rejectAccountMismatch(data, username)) return true;
+    if (response.status !== 401 && !data?.requires_relogin && data?.code !== 'AUTH_EXPIRED') return false;
+    rejectExamSession('登录已失效，请重新登录。');
     return true;
 }
 
 export function updateExamsData() {
+    if (state.isGuestMode) return;
     if (examUpdate) return examUpdate;
     const owner = state.currentPage === 'schedule'
         ? pageResources('schedule')
@@ -80,13 +82,26 @@ export function updateExamsData() {
         if (rejectChangedExamAccount(response, data, username)) return;
         if (!data.success) throw new Error(data.message || '更新考试安排失败，请重试。');
 
-        // The POST returns raw school fields. Read the normalized list once,
-        // including an empty list, without triggering another automatic update.
-        const fresh = await loadExams(true, owner);
-        if (!fresh || !isCurrent()) return;
+        // The committed POST invalidates both views even if either follow-up GET fails.
+        const onHome = state.currentPage === 'home';
+        state.cachedExams = null;
+        state.cachedScheduleExams = [];
+        document.getElementById('exams-content').textContent = '正在读取最新考试安排…';
+        const homeRead = invalidateHomeCache({ reload: onHome });
         if (state.currentPage === 'schedule') await loadSchedule(state.currentWeek, true);
-        if (state.currentPage === 'home') await invalidateHomeCache({ reload: true });
-        else invalidateHomeCache({ reload: false });
+        if (!isCurrent()) return;
+        const [list, home] = await Promise.allSettled([loadExams(true, owner), homeRead]);
+        if (!isCurrent()) return;
+        if (list.status === 'rejected') {
+            if (list.reason?.name === 'AbortError') return;
+            throw new Error('考试已更新，列表读取失败。' + (list.reason?.message || '请重新打开考试安排。'));
+        }
+        if (!list.value) return;
+        if (state.currentPage === 'schedule') await loadSchedule(state.currentWeek, true);
+        if (onHome && (home.status === 'rejected' || !home.value)) {
+            showUiToast('考试已更新，首页提醒读取失败，请重试。', 'error');
+            return;
+        }
         if (isCurrent()) {
             showUiToast('考试安排更新成功', 'success');
         }
@@ -103,6 +118,7 @@ export function updateExamsData() {
 }
 
 export async function loadExams(autoFetched = false, owner = resources) {
+    if (state.isGuestMode) return;
     const operation = owner.capture();
     const request = owner.api.beginRequest('exam-list');
     const generation = state.academicCacheGeneration;
@@ -132,7 +148,8 @@ export async function loadExams(autoFetched = false, owner = resources) {
             state.semesterStart = new Date(`${data.semester_start}T00:00:00`);
         }
         if (!Array.isArray(data.exams)) throw new Error('考试数据异常，请重试。');
-        if (!data.exams.length && !autoFetched && state.cachedExams?.length !== 0) {
+        if (!data.exams.length && data.exams_status === 'unsynced') {
+            if (autoFetched) throw new Error('尚未读取到新缓存，请稍后重试。');
             contentDiv.innerHTML = '<p style="text-align:center">正在从教务系统获取考试安排…</p>';
             return updateExamsData();
         }

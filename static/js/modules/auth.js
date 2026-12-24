@@ -1,6 +1,6 @@
 import { resetScheduleEditor } from './schedule-editor.js';
 import { pageResources } from './lifecycle.js';
-import { state } from './store.js';
+import { state, store } from './store.js';
 import { closeCalendarExport } from './calendar.js';
 import { boundUsernameStorageKey } from './ad.js';
 import { closeSidebar } from './navigation.js';
@@ -251,6 +251,32 @@ export function expireChatSession(message = '登录已失效，请重新输入�
     showLoginModal();
 }
 
+// Invalidate auth inspection immediately, including the gap before binding bookkeeping.
+store.subscribe((_state, key) => {
+    if (key === 'currentUsername' || key === 'user') globalThis.apiClient?.resetAuthState?.();
+});
+
+export function rejectAccountMismatch(data, username) {
+    if (data?.code !== 'ACCOUNT_MISMATCH' && !(username && data?.account && data.account !== username)) return false;
+    if (username !== state.currentUsername) return true;
+    expireWorkspaceSession('当前登录账号已变更，请重新登录后查看安排。');
+    return true;
+}
+
+function expireWorkspaceSession(message) {
+    resources.activate();
+    setTemporarySession(null);
+    state.loginStatusResult = null;
+    state.currentUsername = null;
+    state.isGuestMode = true;
+    rememberBoundUsername(null, { syncStorage: false });
+    const sidebar = document.getElementById('sidebar-username');
+    if (sidebar) sidebar.textContent = '未登录';
+    const error = document.getElementById('login-error');
+    if (error) error.textContent = message;
+    if (document.getElementById('login-modal')) showLoginModal();
+}
+
 export function rememberBoundUsername(username, { syncStorage = true } = {}) {
     const normalized = String(username || '').trim();
     const previous = String(state.academicCacheUsername || '').trim();
@@ -258,6 +284,7 @@ export function rememberBoundUsername(username, { syncStorage = true } = {}) {
         state.academicCacheGeneration++;
         if (typeof apiClient !== 'undefined') {
             apiClient.resetAuthState();
+            apiClient.cancelRequest('schedule');
             apiClient.cancelRequest('grades');
             apiClient.cancelRequest('grades-picker');
             apiClient.cancelRequest('login-status');
@@ -292,6 +319,10 @@ export function rememberBoundUsername(username, { syncStorage = true } = {}) {
             document.querySelectorAll('.schedule-unplaced-exams').forEach(el => { el.innerHTML = ''; el.hidden = true; });
             document.querySelectorAll('[data-schedule-date]').forEach(el => { el.textContent = ''; });
             document.querySelectorAll('.schedule-day-today').forEach(el => el.classList.remove('schedule-day-today'));
+            for (const id of ['course-detail-name', 'course-detail-body', 'schedule-message', 'historical-schedule-body']) {
+                const node = document.getElementById(id);
+                if (node) node.textContent = '';
+            }
             const examsContent = document.getElementById('exams-content');
             if (examsContent) examsContent.innerHTML = '<div class="loading">加载中...</div>';
             if (previous) {
@@ -801,8 +832,7 @@ document.addEventListener('api:auth-expired', event => {
         return;
     }
     if (state.temporaryReloginPromptShown) return;
+    expireWorkspaceSession(event.detail.message);
     state.temporaryReloginPromptShown = true;
-    document.getElementById('login-error').textContent = event.detail.message;
-    showLoginModal();
 });
 }

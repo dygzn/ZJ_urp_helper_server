@@ -6,7 +6,7 @@ import { currentSemesterStartValue } from './calendar.js';
 import { closeUiModal, openUiModal, showUiToast } from './ui.js';
 import { SCHEDULE_MAX_WEEK, SCHEDULE_MIN_WEEK, animateScheduleHeight, animateScheduleSwipeTo, ensureScheduleSwipePanels, getScheduleDataSource, getSchedulePanelElements, getScheduleSwipeElements, getScheduleSwipeWidth, getScheduleWeekPayload, hideScheduleActions, initScheduleActions, initScheduleSwipe, resetQueuedScheduleSwipe, resetScheduleSwipeGesture, scheduleSwipeGesture, setScheduleSwipeTransform } from './schedule-gestures.js';
 import { state } from './store.js';
-import { getDeviceId, rememberBoundUsername } from './auth.js';
+import { getDeviceId, rejectAccountMismatch } from './auth.js';
 import { invalidateHomeCache } from './home.js';
 const resources = pageResources('schedule');
 
@@ -122,8 +122,11 @@ export function renderHistoricalSchedule(courses) {
 }
 
 export async function updateScheduleData(event) {
+    if (state.isGuestMode) return;
     const operation = resources.capture();
     const generation = state.academicCacheGeneration;
+    const username = state.currentUsername;
+    const headers = username ? { 'X-Account': username } : {};
     const btn = event?.currentTarget || event?.target || document.getElementById('update-schedule-btn');
     if (!btn || btn.disabled) return;
     const originalText = btn.textContent;
@@ -133,9 +136,10 @@ export async function updateScheduleData(event) {
     showUiToast('正在更新课表…', 'info');
 
     try {
-        const response = await operation.wait(resources.api.request('/api/update_schedule', { method: 'POST', timeout: 60000 }));
+        const response = await operation.wait(resources.api.request('/api/update_schedule', { method: 'POST', timeout: 60000, headers }));
         const data = await operation.wait(response.json());
-        if (generation !== state.academicCacheGeneration) return;
+        if (generation !== state.academicCacheGeneration || username !== state.currentUsername) return;
+        if (rejectAccountMismatch(data, username)) return;
 
         if (data.success) {
             showUiToast('课程表更新成功', 'success');
@@ -190,9 +194,12 @@ export function refreshScheduleDisplay(week = null) {
 }
 
 export async function loadSchedule(week = null, autoFetched = false) {
+    if (state.isGuestMode) return;
     const operation = resources.capture();
     const request = resources.api.beginRequest('schedule');
-    let generation = state.academicCacheGeneration;
+    const generation = state.academicCacheGeneration;
+    const username = state.currentUsername;
+    const headers = username ? { 'X-Account': username } : {};
     const useActualWeek = week === null;
     const messageDiv = document.getElementById('schedule-message');
 
@@ -256,17 +263,11 @@ export async function loadSchedule(week = null, autoFetched = false) {
 
     // 没有缓存，请求全量数据（不传 week 参数）
     try {
-        const response = await operation.wait(resources.api.request('/api/schedule', { signal: request.signal }));
+        const response = await operation.wait(resources.api.request('/api/schedule', { signal: request.signal, headers, cache: 'no-store' }));
         const data = await operation.wait(response.json());
-        if (!request.isCurrent() || generation !== state.academicCacheGeneration) return;
+        if (!request.isCurrent() || generation !== state.academicCacheGeneration || username !== state.currentUsername) return;
 
-        if (data.success && data.account && data.account !== state.currentUsername) {
-            state.currentUsername = data.account;
-            rememberBoundUsername(state.currentUsername);
-            generation = state.academicCacheGeneration;
-            document.getElementById('sidebar-username').textContent = state.temporarySessionExpiresAt
-                ? `${state.currentUsername} · 临时` : state.currentUsername;
-        }
+        if (rejectAccountMismatch(data, username)) return;
         if (data.success && data.data?.owner_token) {
             if (state.scheduleOwnerToken && state.scheduleOwnerToken !== data.data.owner_token) resetScheduleEditor();
             state.scheduleOwnerToken = data.data.owner_token;
@@ -337,10 +338,11 @@ export async function loadSchedule(week = null, autoFetched = false) {
                 showMessage('正在从教务系统获取课表...');
                 try {
                     const updateResp = await operation.wait(resources.api.request('/api/update_schedule', {
-                        method: 'POST', signal: request.signal, timeout: 60000,
+                        method: 'POST', signal: request.signal, timeout: 60000, headers,
                     }));
                     const updateData = await operation.wait(updateResp.json());
-                    if (!request.isCurrent() || generation !== state.academicCacheGeneration) return;
+                    if (!request.isCurrent() || generation !== state.academicCacheGeneration || username !== state.currentUsername) return;
+                    if (rejectAccountMismatch(updateData, username)) return;
                     if (updateData.success) {
                         state.cachedSchedule = null;
                         return loadSchedule(week, true);
@@ -350,7 +352,7 @@ export async function loadSchedule(week = null, autoFetched = false) {
                     }
                 } catch (e) {
                     if (e?.name === 'AbortError') return;
-                    if (!request.isCurrent() || generation !== state.academicCacheGeneration) return;
+                    if (!request.isCurrent() || generation !== state.academicCacheGeneration || username !== state.currentUsername) return;
                     state.cachedSchedule = null;
                     showMessage(e.message || '获取课表失败，学校可能暂未开放查询', true);
                 }
@@ -364,7 +366,7 @@ export async function loadSchedule(week = null, autoFetched = false) {
         }
     } catch (error) {
         if (error?.name === 'AbortError') return;
-        if (!request.isCurrent() || generation !== state.academicCacheGeneration) return;
+        if (!request.isCurrent() || generation !== state.academicCacheGeneration || username !== state.currentUsername) return;
         if (error.name === 'AbortError') return;
         console.error('加载课程表失败:', error);
         resetScheduleDisplay();
