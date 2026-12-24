@@ -657,6 +657,98 @@ class LabUploadQueueTests(unittest.TestCase):
         after_late_finish = queue._finish_task(t2, status='succeeded', message='late overwrite')
         self.assertEqual(after_late_finish['status'], 'unverified')
 
+    def test_uwsgi_postfork_registration_and_pid_guard(self):
+        import builtins
+        import runpy
+        import sys
+        import types
+
+        root = Path(__file__).resolve().parents[1]
+        env = {
+            'FLASK_DEBUG': '0',
+            'SECRET_KEY': 'synthetic-session-key',
+            'ADMIN_KEY': 'synthetic-admin-key',
+            'MERCHANT_NUM': 'synthetic-merchant',
+            'PAY_SECRET_KEY': 'synthetic-payment-key',
+        }
+        with patch.dict(os.environ, env), \
+             patch('database.init_db'), \
+             patch('services.urp_routing_store.initialize_routing_store'), \
+             patch('constants.MERCHANT_NUM', env['MERCHANT_NUM']), \
+             patch('constants.PAY_SECRET_KEY', env['PAY_SECRET_KEY']):
+            loaded = runpy.run_path(str(root / 'app.py'), run_name='offline_uwsgi_test')
+
+        register_postfork = loaded['_register_uwsgi_postfork']
+        # _register_uwsgi_postfork looks up start_background_workers in its own globals dict
+        fn_globals = register_postfork.__globals__
+
+        # 1. 无 uwsgi 模块时静默忽略
+        real_import = builtins.__import__
+
+        def block_uwsgi(name, *args, **kwargs):
+            if name in ('uwsgidecorators', 'uwsgi'):
+                raise ImportError(f'blocked {name}')
+            return real_import(name, *args, **kwargs)
+
+        with patch.dict(sys.modules, {'uwsgidecorators': None, 'uwsgi': None}), \
+             patch.object(builtins, '__import__', side_effect=block_uwsgi):
+            self.assertFalse(register_postfork())
+
+        # 2. 有 uwsgidecorators.postfork 时注册并可触发 start_background_workers
+        registered = []
+        fake_decorators = types.ModuleType('uwsgidecorators')
+        fake_decorators.postfork = lambda fn: registered.append(fn)
+        called = []
+        with patch.dict(sys.modules, {'uwsgidecorators': fake_decorators}), \
+             patch.dict(fn_globals, {'start_background_workers': lambda: called.append('bg')}):
+            self.assertTrue(register_postfork())
+            self.assertEqual(len(registered), 1)
+            registered[0]()
+            self.assertEqual(called, ['bg'])
+
+        # 3. 仅有 uwsgi 模块时链式挂载 uwsgi.post_fork_hook
+        hook_order = []
+        fake_uwsgi = types.ModuleType('uwsgi')
+        fake_uwsgi.post_fork_hook = lambda: hook_order.append('prev')
+        with patch.dict(sys.modules, {'uwsgidecorators': None, 'uwsgi': fake_uwsgi}), \
+             patch.dict(fn_globals, {'start_background_workers': lambda: hook_order.append('bg')}):
+            self.assertTrue(register_postfork())
+            fake_uwsgi.post_fork_hook()
+            self.assertEqual(hook_order, ['prev', 'bg'])
+
+        # 4. 模拟 prefork 后子进程 PID 变化：start_lab_upload_worker 应为新 PID 启动线程
+        started = []
+
+        class DummyThread:
+            def __init__(self, target=None, args=(), name=None, daemon=None):
+                self._alive = False
+                self.name = name
+                self.daemon = daemon
+
+            def start(self):
+                self._alive = True
+                started.append(os.getpid())
+
+            def is_alive(self):
+                return self._alive
+
+            def join(self, timeout=None):
+                self._alive = False
+
+        queue.stop_lab_upload_worker()
+        try:
+            with patch.object(queue.threading, 'Thread', DummyThread), \
+                 patch.object(queue.os, 'getpid', return_value=1001):
+                queue.start_lab_upload_worker()
+                queue.start_lab_upload_worker()
+                self.assertEqual(len(started), 1)
+            with patch.object(queue.threading, 'Thread', DummyThread), \
+                 patch.object(queue.os, 'getpid', return_value=1002):
+                queue.start_lab_upload_worker()
+                self.assertEqual(len(started), 2)
+        finally:
+            queue.stop_lab_upload_worker()
+
 
 if __name__ == '__main__':
     unittest.main()
