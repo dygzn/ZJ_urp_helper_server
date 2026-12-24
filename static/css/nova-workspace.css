@@ -143,10 +143,44 @@
     padding: 0;
     border: 0;
 }
-:where(body.urp-app) :where(#page-home) .home-heading h2 { grid-area: 1 / 1; margin: 0; font-size: 22px; font-weight: 650; line-height: 1.35; }
+:where(body.urp-app) :where(#page-home) .home-heading :is(h1, h2) { grid-area: 1 / 1; margin: 0; font-size: 22px; font-weight: 650; line-height: 1.35; }
 :where(body.urp-app) :where(#page-home) .home-heading time { grid-area: 1 / 2; text-align: left; font-variant-numeric: tabular-nums; }
 :where(body.urp-app) :where(#page-home) .home-heading .refresh-btn { grid-column: 3; }
 :where(body.urp-app) :where(#page-home) .refresh-btn[aria-busy="true"] { cursor: progress; color: var(--ui-muted); }
+:where(body.urp-app) :where(#page-home) .refresh-btn.is-refreshed { color: var(--ui-success); border-color: color-mix(in srgb, var(--ui-success) 40%, var(--ui-line)); }
+:where(body.urp-app) :where(#page-home) .calendar-cache-notice.is-success {
+    margin: 0;
+    color: var(--ui-success);
+    font-size: 13px;
+}
+:where(body.urp-app) :where(#page-home) .calendar-cache-notice.is-actionable {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+    margin: 0 0 12px;
+    padding: 12px 14px;
+    border: 1px solid color-mix(in srgb, var(--ui-warning) 35%, var(--ui-line));
+    border-radius: var(--ui-radius);
+    background: color-mix(in srgb, var(--ui-warning) 8%, var(--ui-surface));
+    color: var(--ui-ink);
+    font-size: 13px;
+}
+:where(body.urp-app) :where(#page-home) .calendar-cache-notice.is-actionable p {
+    margin: 0;
+    flex: 1 1 220px;
+    color: var(--ui-warning);
+    font-weight: 500;
+}
+:where(body.urp-app) :where(#page-home) .calendar-cache-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+:where(body.urp-app) :where(#page-home) .urgent-content:has(.calendar-cache-notice.is-actionable) .home-state-empty button {
+    display: none;
+}
 :where(body.urp-app) :where(#page-home) :is(.home-exams-heading h2, .home-tool-group h2) { margin: 0; font-size: 16px; font-weight: 650; }
 :where(body.urp-app) :where(#page-home) :is(.home-columns, .home-overview-stage, .home-tools) {
     display: grid;
@@ -279,7 +313,26 @@
     background: var(--ui-surface);
     box-shadow: none;
     overflow-wrap: anywhere;
+    transition: background-color var(--ui-duration), border-color var(--ui-duration);
     --event-color: var(--ui-accent);
+}
+:where(body.urp-app) :where(#page-home) .event-card.is-clickable { cursor: pointer; }
+:where(body.urp-app) :where(#page-home) .event-card.is-clickable:hover {
+    border-color: var(--ui-control-hover-line);
+    background: var(--ui-surface-soft);
+}
+:where(body.urp-app) :where(#page-home) .event-card-current.is-clickable:hover {
+    background: color-mix(in srgb, var(--ui-accent-soft) 58%, var(--ui-surface));
+}
+:where(body.urp-app) :where(#page-home) .event-card.is-clickable:focus-visible {
+    outline: 3px solid var(--ui-accent);
+    outline-offset: 2px;
+}
+:where(body.urp-app) :where(#page-home) .event-facts .event-card-hint {
+    color: var(--ui-accent);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
 }
 :where(body.urp-app) :where(#page-home) .event-card:has(+ .event-card-next) {
     border-bottom: 0;
@@ -371,14 +424,37 @@
     margin-bottom: var(--ui-space-2);
 }
 :where(body.urp-app) :where(#page-home) .home-exam-item {
-    grid-template-columns: 120px minmax(0, 1fr) auto;
+    display: block;
+    min-height: 0;
+    padding: 0;
     overflow-wrap: anywhere;
     --event-color: var(--ui-muted);
 }
+:where(body.urp-app) :where(#page-home) .home-exam-trigger {
+    display: grid;
+    grid-template-columns: 120px minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 68px;
+    padding: 12px 6px;
+    border: 0;
+    border-radius: var(--ui-radius-sm);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--ui-duration);
+}
+:where(body.urp-app) :where(#page-home) .home-exam-trigger:hover { background: var(--ui-surface-soft); }
+:where(body.urp-app) :where(#page-home) .home-exam-trigger:focus-visible { outline: 3px solid var(--ui-accent); outline-offset: -2px; }
+:where(body.urp-app) :where(#page-home) .home-exam-copy { display: grid; gap: 4px; min-width: 0; }
+:where(body.urp-app) :where(#page-home) .home-card-arrow { color: var(--ui-subtle); font-size: 18px; line-height: 1; }
 :where(body.urp-app) :where(#page-home) .exam-today { --event-color: var(--ui-danger); }
 :where(body.urp-app) :where(#page-home) .exam-tomorrow { --event-color: var(--ui-warning); }
 :where(body.urp-app) :where(#page-home) .home-exam-item time strong { display: block; color: var(--event-color); font-size: 13px; }
-:where(body.urp-app) :where(#page-home) .home-exam-days { color: var(--event-color); font-size: 13px; font-weight: 600; }
+:where(body.urp-app) :where(#page-home) .home-exam-days { color: var(--event-color); font-size: 13px; font-weight: 600; white-space: nowrap; }
 :where(body.urp-app) :where(#page-home) .home-exam-seat { display: inline-block; margin-inline-start: 8px; }
 :where(body.urp-app) :where(#page-home) .home-state { min-height: 164px; padding: var(--ui-space-6); align-items: center; }
 :where(body.urp-app) :where(#page-home) .home-state-icon { color: var(--ui-muted); background: var(--ui-surface-soft); }
@@ -750,8 +826,10 @@
 .login-features li { gap: 12px; line-height: 1.5; color: var(--ui-muted); }
 .login-features svg { color: var(--ui-accent); }
 .login-features strong { min-width: 4em; font-size: 15px; font-weight: 600; color: var(--ui-ink); }
-.login-card h2 { margin-top: 24px; font-size: 21px; line-height: 1.4; }
-.login-card h2:focus { outline: none; }
+.login-card :is(h1, h2) { margin-top: 24px; font-size: 21px; line-height: 1.4; }
+.login-card :is(h1, h2):focus { outline: none; }
+.login-card .wechat-tip { margin-top: 14px; padding: 10px 12px; gap: 6px 8px; }
+.login-card .wechat-tip p { font-size: 13px; line-height: 1.5; }
 .login-field { margin-top: 20px; }
 .login-field label { font-size: 15px; font-weight: 600; }
 .login-field-heading button { margin-block: -8px; }
@@ -809,7 +887,7 @@
     .login-card { min-height: 100%; margin-block: 0; border-block: 0; border-radius: 0; }
     .login-heading { min-height: 62px; }
     .login-features { padding-block: 14px; gap: 10px; }
-    .login-card h2 { margin-top: 18px; }
+    .login-card :is(h1, h2) { margin-top: 18px; }
     .login-field { margin-top: 12px; }
     .login-bind-option { margin-top: 7px; }
     .login-card .login-submit, .login-footer { margin-top: 14px; }
@@ -830,6 +908,65 @@
 :where(body.campaign-body) .campaign-prose { font-size: 15px; line-height: 1.9; }
 :where(body.campaign-body) .campaign-actions { padding-top: 24px; }
 :where(body.campaign-body) .campaign-button { display: inline-flex; align-items: center; justify-content: center; gap: 10px; }
+:where(body.urp-app) .header-account-menu { display: none; }
+@media (min-width: 769px) {
+    :where(body.urp-app) .header-account-menu { display: block; position: relative; flex-shrink: 0; }
+    :where(body.urp-app) .header-account-menu > summary.desktop-account {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 44px;
+        max-width: none;
+        padding: 0 12px;
+        font-size: 13px;
+        white-space: nowrap;
+    }
+    :where(body.urp-app) .header-account-label { font-variant-numeric: tabular-nums; }
+    :where(body.urp-app) .header-account-temp {
+        display: inline-flex;
+        align-items: center;
+        flex-shrink: 0;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: var(--ui-accent-soft);
+        color: var(--ui-accent);
+        font-size: 11px;
+        font-weight: 650;
+        line-height: 1.4;
+    }
+    :where(body.urp-app) .header-account-temp[hidden] { display: none; }
+    :where(body.urp-app) .header-account-popover { min-width: 236px; padding: 8px; }
+    :where(body.urp-app) .header-account-summary {
+        display: grid;
+        gap: 3px;
+        padding: 6px 8px 10px;
+        margin-bottom: 6px;
+        border-bottom: 1px solid var(--ui-line);
+    }
+    :where(body.urp-app) .header-account-summary strong { font-size: 14px; font-weight: 650; color: var(--ui-ink); font-variant-numeric: tabular-nums; }
+    :where(body.urp-app) .header-account-summary span { font-size: 12px; color: var(--ui-muted); line-height: 1.45; }
+    :where(body.urp-app) .header-account-popover-member { color: var(--ui-accent); font-weight: 550; }
+    :where(body.urp-app) .header-account-popover-member[hidden] { display: none; }
+    :where(body.urp-app) .header-account-item {
+        display: flex;
+        align-items: center;
+        width: 100%;
+        min-height: 44px;
+        padding: 8px 10px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--ui-ink);
+        font: 500 13px/1.4 var(--ui-font);
+        text-align: left;
+        cursor: pointer;
+    }
+    :where(body.urp-app) .header-account-item:hover { background: var(--ui-accent-soft); color: var(--ui-accent); }
+    :where(body.urp-app) .header-account-rebind:hover { background: var(--ui-danger-soft); color: var(--ui-danger); }
+}
+@media (min-width: 900px) {
+    :where(body.urp-app) :where(#page-home) .home-columns { grid-template-columns: minmax(0, 1.35fr) minmax(290px, 1fr); align-items: start; }
+}
 @media (min-width: 1100px) {
     :where(body.urp-app) .desktop-brand { display: inline-flex; margin-right: 10px; }
     :where(body.urp-app) .header { min-height: 64px; gap: 6px; }
@@ -837,7 +974,7 @@
     :where(body.urp-app) :where(#desktop-navigation) .nav-item { min-height: 38px; padding: 8px 10px; border-radius: 6px; font-size: 13px; }
     :where(body.urp-app) :where(#desktop-navigation) .nav-item.active { box-shadow: none; border-bottom: 0; background: var(--ui-accent-soft); }
     :where(body.urp-app) .desktop-menu summary { min-height: 40px; padding: 0 12px; font-size: 13px; }
-    :where(body.urp-app) .desktop-member-slot { order: 1; margin-left: auto; display: flex; align-items: center; flex: 0 0 auto; }
+    :where(body.urp-app) .desktop-member-slot { margin-left: auto; display: flex; align-items: center; flex: 0 0 auto; }
     :where(body.urp-app) .desktop-member-slot:empty { display: none; }
     :where(body.urp-app) .desktop-member-slot .nav-item {
         display: inline-flex;
@@ -857,15 +994,17 @@
     :where(body.urp-app) .desktop-member-slot .nav-item.active { background: var(--ui-accent); color: var(--ui-on-accent); border-color: var(--ui-accent); box-shadow: none; }
     :where(body.urp-app) .header:has(#desktop-member-slot:not(:empty)) .appearance-trigger-header { margin-left: 0; }
     :where(body.urp-app) .appearance-trigger-header { min-height: 40px; padding: 8px 12px; font-size: 13px; }
-    :where(body.urp-app) .desktop-account { max-width: 124px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 40px; padding: 8px 12px; font-size: 13px; }
     :where(body.urp-app) .announcement-trigger { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
     :where(body.urp-app) .header:has(.header-ad-slot:not([hidden])) { flex-wrap: wrap; padding-block: 10px; }
-    :where(body.urp-app) .header:has(.header-ad-slot:not([hidden])) .header-ad-slot { order: 10; flex: 1 0 100%; max-width: none; margin: 4px 0 0; }
+    :where(body.urp-app) .header:has(.header-ad-slot:not([hidden])) .header-ad-slot { flex: 1 0 100%; max-width: none; margin: 4px 0 0; }
     :where(body.urp-app) :where(#page-home) .home-columns { grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr); align-items: start; }
     :where(body.urp-app) :where(#page-home) :is(.urgent-header, .home-group-head) { min-height: var(--ui-control-height); }
     :where(body.urp-app) .content-wrapper { padding-top: 36px; }
 }
 @media (max-width: 1099px) and (min-width: 769px) {
+    :where(body.urp-app) .header { gap: 8px; }
+    :where(body.urp-app) .header:has(.header-ad-slot:not([hidden])) { flex-wrap: wrap; padding-block: 10px; }
+    :where(body.urp-app) .header:has(.header-ad-slot:not([hidden])) .header-ad-slot { flex: 1 0 100%; max-width: none; margin: 6px 0 0; }
     :where(body.urp-app) .content-wrapper { padding-inline: 24px; }
 }
 @media (max-width: 768px) {
@@ -910,35 +1049,51 @@
 .home-source > div { display: flex; gap: 16px; }
 @media (max-width: 768px) {
     .home-heading.urgent-header { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; margin-bottom: 0; }
-    .home-heading.urgent-header h2 { font-size: 20px; }
+    .home-heading.urgent-header :is(h1, h2) { font-size: 20px; }
     .home-heading.urgent-header time { grid-area: 2 / 1; white-space: normal; }
     .home-heading.urgent-header .refresh-btn { grid-area: 1 / 2 / 3 / 3; }
     .home-columns .home-overview-stage { gap: 16px; }
-    .urgent-content .event-card { padding: 16px; gap: 10px; }
-    .urgent-content .event-main { flex-basis: 100%; gap: 5px; }
-    .urgent-content .event-card:not(.event-card-next) .event-title { font-size: 22px; }
-    .urgent-content .event-facts { gap: 4px 10px; }
+    .urgent-content .event-card {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: baseline;
+        gap: 6px 10px;
+        padding: 16px;
+    }
+    .urgent-content .event-card .event-main { display: contents; }
+    .urgent-content .event-card .event-type { grid-area: 1 / 1; }
+    .urgent-content .event-card .event-countdown-box { grid-area: 1 / 2; justify-self: end; }
+    .urgent-content .event-card .event-title { grid-area: 2 / 1 / 3 / -1; }
+    .urgent-content .event-card .event-facts { grid-area: 3 / 1 / 4 / -1; gap: 4px 10px; }
+    .urgent-content .event-card progress { grid-area: 4 / 1 / 5 / -1; margin-top: 4px; }
+    .urgent-content .event-card:not(.event-card-next) .event-title { font-size: 21px; }
+    .urgent-content .event-card:not(.event-card-next) .event-countdown-box .countdown { font-size: 20px; }
+    .urgent-content .event-card:not(.event-card-next) .event-countdown-box .countdown-label { font-size: 13px; }
     .urgent-content .event-facts > span { font-size: 13px; }
-    .urgent-content .event-countdown-box .countdown { font-size: 24px; }
-    .urgent-content .event-card-next { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding-block: 12px; }
-    .event-card-next .event-main { display: contents; }
-    .event-card-next .event-type { grid-area: 1 / 1; }
-    .event-card-next .event-countdown-box { grid-area: 1 / 2; }
+    .urgent-content .event-card-next { padding-block: 12px; }
     .event-card-next .event-countdown-box .countdown { font-size: 15px; }
     .event-card-next .event-countdown-box .countdown-label { font-size: 13px; }
-    .event-card-next .event-title { font-size: 17px; grid-area: 2 / 1 / 3 / -1; }
-    .event-card-next .event-facts { grid-area: 3 / 1 / 4 / -1; }
-    .home-exams .home-exam-item { grid-template-columns: 96px minmax(0, 1fr) auto; gap: 8px; }
+    .event-card-next .event-title { font-size: 17px; }
+    .home-exams .home-exam-trigger { grid-template-columns: 96px minmax(0, 1fr) auto auto; gap: 8px; padding: 12px 2px; }
     .home-exams .home-exam-seat { display: block; margin: 0; }
+    .home-followup .followup-item {
+        grid-template-columns: 84px minmax(0, 1fr);
+        gap: 2px 10px;
+        align-items: baseline;
+    }
+    .home-followup .followup-item time { grid-column: 1; grid-row: 1 / span 2; }
+    .home-followup .followup-item strong { grid-column: 2; grid-row: 1; }
+    .home-followup .followup-item span { grid-column: 2; grid-row: 2; text-align: left; }
 }
 @media (max-width: 374px) {
     .home-heading.urgent-header .refresh-btn { min-width: 44px; }
     .home-heading .refresh-btn span { display: none; }
-    .home-exams .home-exam-item { grid-template-columns: 96px minmax(0, 1fr); }
-    .home-exam-item > div { grid-area: 1 / 2 / 3 / 3; }
-    .home-exam-item .home-exam-days { grid-area: 2 / 1; }
+    .home-exams .home-exam-trigger { grid-template-columns: 88px minmax(0, 1fr) auto; }
+    .home-exam-trigger .home-exam-copy { grid-area: 1 / 2 / 3 / 3; }
+    .home-exam-trigger .home-exam-days { grid-area: 2 / 1; }
+    .home-exam-trigger .home-card-arrow { grid-area: 1 / 3 / 3 / 4; }
 }
-.home-followup h3 { font-size: 16px; margin: 0 0 8px; }
+.home-followup :is(h2, h3) { font-size: 16px; font-weight: 650; margin: 0 0 8px; }
 .followup-item {
     display: grid;
     grid-template-columns: max-content minmax(0,1fr) minmax(0,30%);

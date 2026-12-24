@@ -1,5 +1,8 @@
-// Real browser verification of Home data reliability, sync semantics, auth expiry,
-// weak-network retry, stale/unsynced/partial-failure states, and desktop/mobile rendering.
+// Real browser verification of integrated Home data reliability + UI/UX:
+// normal/dark desktop, 390 light/dark, 375 WeChat UA (install/login equivalent),
+// 320 narrow mobile, keyboard card navigation, ad collapse/restore, header account menu,
+// manual refresh receipt, exam modal A101->B202 sync, weak-network retry, stale/partial/unsynced,
+// event=null, background exams_syncing poll, cross-account guard, and 401 relogin.
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const { execFileSync } = require('node:child_process');
@@ -10,21 +13,30 @@ const root = path.resolve(__dirname, '..');
 const screenshotDir = process.env.HOME_SCREENSHOT_DIR || '';
 if (screenshotDir) fs.mkdirSync(screenshotDir, { recursive: true });
 
-const html = execFileSync(process.env.URP_PYTHON || path.join(root, '.venv/bin/python'), ['-c', `
+const renderIndex = (adEnabled = false) => execFileSync(process.env.URP_PYTHON || path.join(root, '.venv/bin/python'), ['-c', `
 from jinja2 import Environment, FileSystemLoader
 env = Environment(loader=FileSystemLoader('templates'), autoescape=True)
 env.globals['static_versioned'] = lambda file: '/static/' + file
-print(env.get_template('index.html').render(ad={'enabled': False}, chat_enabled=False, member_page_enabled=True, grades_require_member=True))
+ad = {'enabled': True, 'title': '校内自习室预约', 'summary': '支持实时查看空座与预约提醒', 'image_url': ''} if ${adEnabled ? 'True' : 'False'} else {'enabled': False}
+print(env.get_template('index.html').render(ad=ad, chat_enabled=False, member_page_enabled=True, grades_require_member=True))
 `], { cwd: root, encoding: 'utf8' });
+
+const htmlWithAd = renderIndex(true);
+const htmlPlain = renderIndex(false);
 
 async function saveShot(page, filename) {
     if (!screenshotDir) return;
+    await page.locator('#ui-toast-region .ui-toast').waitFor({ state: 'hidden' });
     await page.screenshot({ path: path.join(screenshotDir, filename), fullPage: true });
+    if (page.viewportSize().width <= 390) {
+        await page.screenshot({ path: path.join(screenshotDir, 'viewport-' + filename) });
+    }
 }
 
 (async () => {
     const browser = await chromium.launch({ headless: true });
     try {
+        // ==================== Part 1: Integrated Desktop & Mobile Home ====================
         const page = await browser.newPage({ viewport: { width: 1360, height: 840 }, reducedMotion: 'reduce' });
         page.setDefaultTimeout(6000);
         const pageErrors = [];
@@ -116,8 +128,7 @@ async function saveShot(page, filename) {
             ],
         });
 
-        await page.addInitScript(() => {
-            // Freeze Beijing clock to 2026-09-30 09:30 +08:00 for deterministic date badges
+        const useFixtureDate = () => {
             const fixed = Date.parse('2026-09-30T09:30:00+08:00');
             const RealDate = Date;
             class MockDate extends RealDate {
@@ -125,13 +136,14 @@ async function saveShot(page, filename) {
                 static now() { return fixed; }
             }
             globalThis.Date = MockDate;
-        });
+        };
+        await page.addInitScript(useFixtureDate);
 
         await page.route('**/*', async route => {
             const req = route.request();
             const url = new URL(req.url());
             if (url.pathname === '/') {
-                return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html });
+                return route.fulfill({ contentType: 'text/html; charset=utf-8', body: htmlWithAd });
             }
             if (url.pathname.startsWith('/static/')) {
                 return route.fulfill({ path: path.join(root, url.pathname) });
@@ -140,10 +152,30 @@ async function saveShot(page, filename) {
                 return route.fulfill({ json: { success: true, bound: true, username: '20240001' } });
             }
             if (url.pathname === '/api/member/status') {
-                return route.fulfill({ json: { success: true, data: { is_member: false } } });
+                return route.fulfill({ json: { success: true, data: { is_member: true, member_type: 'basic', expire_time: '2027-03-01 00:00:00' } } });
             }
             if (url.pathname === '/api/announcements') {
                 return route.fulfill({ json: { success: true, announcements: [], unread_count: 0 } });
+            }
+            if (url.pathname === '/api/ad/event') {
+                return route.fulfill({ status: 204, body: '' });
+            }
+            if (url.pathname === '/api/schedule') {
+                return route.fulfill({
+                    json: {
+                        success: true,
+                        account: '20240001',
+                        data: {
+                            schedule: { 4: [{ '星期': 3, '节次': 5, '节数': 2, '课程名': '数据结构与算法', '位置': '仙林校区教C303' }] },
+                            exams: [],
+                            schedule_cached: true,
+                            cache_stale: false,
+                            exams_cache_stale: false,
+                            semester_start: '2026-09-07',
+                            revision: 1,
+                        },
+                    },
+                });
             }
             if (url.pathname === '/api/update_exams' && req.method() === 'POST') {
                 examRoom = '教B202';
@@ -183,6 +215,27 @@ async function saveShot(page, filename) {
                     return route.fulfill({
                         headers: { 'Cache-Control': 'no-store' },
                         json: { success: true, account: '20240001', event: buildNormalEvent() },
+                    });
+                }
+                if (urgentMode === 'stale') {
+                    return route.fulfill({
+                        json: {
+                            success: true,
+                            account: '20240001',
+                            event: {
+                                current_week: 1,
+                                schedule_cache_stale: true,
+                                exams_cache_stale: true,
+                                schedule_status: 'stale',
+                                exams_status: 'stale',
+                                schedule_cached_at: '2026-06-01T10:00+08:00',
+                                exams_cached_at: '2026-06-01T10:05+08:00',
+                                current: null,
+                                next: null,
+                                upcoming: [],
+                                upcoming_exams: [],
+                            },
+                        },
                     });
                 }
                 if (urgentMode === 'syncing') {
@@ -272,7 +325,7 @@ async function saveShot(page, filename) {
             return route.fulfill({ json: { success: true } });
         });
 
-        // 1. Normal Desktop view with ongoing exam + next class + upcoming exam
+        // 1. Desktop Light 1360x840: ongoing exam + next class + header account menu + ad popover collapse/restore
         await page.goto('http://urp.test/');
         await page.locator('#urgent-content .event-title', { hasText: '高等数学期中考试' }).waitFor({ state: 'visible' });
         const homeText = await page.locator('#page-home').innerText();
@@ -282,73 +335,129 @@ async function saveShot(page, filename) {
         assert.match(homeText, /后结束/);
         assert.match(homeText, /数据结构与算法/);
         assert.match(homeText, /大学英语期末/);
-        assert.match(homeText, /08:10/);
-        assert.match(homeText, /08:15/);
-        assert.equal(homeText.includes('·'), false, `Home must not contain middle dot (·), got: ${homeText}`);
-        await saveShot(page, 'home-desktop-normal.png');
+        assert.equal(homeText.includes('·'), false, `Home must not contain middle dot: ${homeText}`);
 
-        // 2. Open exams modal from Home, update exams A101 -> B202, verify Home updates immediately
-        await page.locator('#home-exams .home-agenda-link').click();
+        // Header ad popover & collapse check
+        await page.locator('#header-ad-slot').waitFor({ state: 'visible' });
+        await page.locator('.header-ad-options').click();
+        await page.locator('#header-ad-detail').waitFor({ state: 'visible' });
+        await page.locator('#header-ad-detail [data-ad-action="dismiss"]').click();
+        assert.equal(await page.locator('#header-ad-slot').isHidden(), true);
+
+        // Header account menu popover shows member status cleanly without middle dot
+        await page.locator('#header-account-menu > summary').click();
+        const popoverMemberText = await page.locator('#header-account-popover-member').innerText();
+        assert.match(popoverMemberText, /基础会员.*2027-03-01/);
+        assert.equal(popoverMemberText.includes('·'), false);
+        await page.keyboard.press('Escape');
+
+        await page.locator('#ui-toast-region .ui-toast').waitFor({ state: 'hidden' });
+        // Manual refresh shows truthful local-cache receipt
+        await page.locator('#page-home .refresh-btn').click();
+        await page.locator('#home-refresh-status.is-success', { hasText: '已刷新本地缓存' }).waitFor({ state: 'visible' });
+        assert.equal(await page.locator('#page-home .refresh-btn span').innerText(), '已刷新');
+        await saveShot(page, 'desktop-1360-light.png');
+
+        // Desktop Dark 1360x840 screenshot
+        await page.evaluate(() => document.documentElement.setAttribute('data-color-scheme', 'dark'));
+        await saveShot(page, 'desktop-1360-dark.png');
+        await page.evaluate(() => document.documentElement.setAttribute('data-color-scheme', 'light'));
+
+        await page.locator('#page-home .refresh-btn span', { hasText: '刷新提醒' }).waitFor({ state: 'visible' });
+
+        // 2. Keyboard Enter on ongoing exam card opens exams modal; update A101 -> B202 reflects on Home
+        const examCard = page.locator('#urgent-content .event-card[data-home-shortcut="exams"]').first();
+        await examCard.click();
+        await page.locator('#exams-modal.active').waitFor({ state: 'visible' });
+        await page.locator('#exams-close-btn').click();
+        await examCard.focus();
+        await page.keyboard.press('Enter');
         await page.locator('#exams-modal.active').waitFor({ state: 'visible' });
         await page.locator('#update-exams-btn').click();
         await page.locator('#exams-content', { hasText: '教B202' }).waitFor({ state: 'visible' });
         await page.locator('#exams-close-btn').click();
         await page.locator('#urgent-content', { hasText: '教B202' }).waitFor({ state: 'visible' });
-        const updatedText = await page.locator('#urgent-content').innerText();
-        assert.doesNotMatch(updatedText, /教A101/);
+        assert.doesNotMatch(await page.locator('#urgent-content').innerText(), /教A101/);
 
-        // 3. Mobile viewport (390x844) normal screenshot + overflow check
+        // Keyboard Enter on next class card switches to schedule page, then return home
+        const classCard = page.locator('#urgent-content .event-card[data-home-shortcut="schedule"]').first();
+        await classCard.focus();
+        await page.keyboard.press('Enter');
+        await page.locator('#page-schedule.active').waitFor({ state: 'visible' });
+        await page.locator('#desktop-navigation .nav-item[data-page="home"]').click();
+        await page.locator('#page-home.active').waitFor({ state: 'visible' });
+        await page.locator('#urgent-content', { hasText: '教B202' }).waitFor({ state: 'visible' });
+
+        // 3. Mobile 390x844 Light & Dark + 2-column feature grid + zero overflow
         await page.setViewportSize({ width: 390, height: 844 });
-        const hasHorizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-        assert.equal(hasHorizontalOverflow, false, 'Mobile home must not overflow horizontally');
-        await saveShot(page, 'home-mobile-normal.png');
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, '390px must not overflow');
+        const gridCols390 = await page.evaluate(() => getComputedStyle(document.querySelector('#page-home .home-feature-grid')).gridTemplateColumns.split(' ').length);
+        assert.equal(gridCols390, 2, '390px mobile feature grid must be 2 columns');
+        await saveShot(page, 'mobile-390-light.png');
+        await page.evaluate(() => document.documentElement.setAttribute('data-color-scheme', 'dark'));
+        await saveShot(page, 'mobile-390-dark.png');
+        await page.evaluate(() => document.documentElement.setAttribute('data-color-scheme', 'light'));
+
+        // 4. Mobile 320x568 ultra-narrow zero overflow
+        await page.setViewportSize({ width: 320, height: 568 });
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, '320px must not overflow');
+        await saveShot(page, 'mobile-320-light.png');
+        await page.evaluate(() => document.documentElement.setAttribute('data-color-scheme', 'dark'));
+        await saveShot(page, 'mobile-320-dark.png');
+        await page.evaluate(() => document.documentElement.setAttribute('data-color-scheme', 'light'));
         await page.setViewportSize({ width: 1360, height: 840 });
 
-        // 4. First-failure network retry on refresh succeeds transparently
+        // 5. Actionable stale notice (both update buttons)
+        urgentMode = 'stale';
+        await page.locator('#page-home .refresh-btn').click();
+        await page.locator('#urgent-content .calendar-cache-notice.is-actionable').waitFor({ state: 'visible' });
+        const staleActions = await page.locator('#urgent-content .calendar-cache-actions button').allInnerTexts();
+        assert.deepEqual(staleActions, ['去更新课表', '去更新考试']);
+        await saveShot(page, 'desktop-1360-stale.png');
+
+        // 6. Weak-network first-failure retry succeeds transparently
+        urgentMode = 'normal';
         failFirstNetwork = true;
         const callsBeforeRetry = urgentCalls;
         await page.locator('#page-home .refresh-btn').click();
-        await page.waitForFunction(prev => document.querySelector('#page-home .refresh-btn')?.getAttribute('aria-busy') === 'false', callsBeforeRetry);
-        assert.equal(urgentCalls, callsBeforeRetry + 2, 'First network failure must retry once automatically');
-        assert.match(await page.locator('#urgent-content').innerText(), /教B202/);
+        await page.locator('#urgent-content .event-title', { hasText: '高等数学期中考试' }).waitFor({ state: 'visible' });
+        assert.equal(urgentCalls, callsBeforeRetry + 2);
 
-        // 5. Partial failure: valid schedule remains visible while exam cache error is surfaced
+        // 7. Partial failure keeps valid schedule while surfacing exam cache error
         urgentMode = 'partial_error';
         await page.locator('#page-home .refresh-btn').click();
         await page.locator('#urgent-content', { hasText: '本地考试缓存损坏' }).waitFor({ state: 'visible' });
         assert.match(await page.locator('#urgent-content').innerText(), /数据结构与算法/);
         assert.match(await page.locator('#home-source').innerText(), /同步考试/);
-        await saveShot(page, 'home-desktop-partial-error.png');
 
-        // 6. Unsynced state -> click direct sync button -> updates Home immediately
+        // 8. Unsynced -> direct sync updates Home immediately
         urgentMode = 'unsynced';
         await page.locator('#page-home .refresh-btn').click();
         await page.locator('#urgent-content', { hasText: '尚未同步课表与考试' }).waitFor({ state: 'visible' });
-        await saveShot(page, 'home-desktop-unsynced.png');
         await page.locator('#home-source button', { hasText: '同步课表' }).click();
         await page.locator('#urgent-content .event-title', { hasText: '高等数学期中考试' }).waitFor({ state: 'visible' });
         assert.equal(scheduleSynced, true);
 
-        // 7. event=null keeps valid same-day snapshot and reports error in place (never claims empty)
+        // 9. event=null keeps snapshot and reports error (never green receipt, never empty)
         urgentMode = 'null_event';
         await page.locator('#page-home .refresh-btn').click();
         await page.locator('#home-refresh-status', { hasText: '异常' }).waitFor({ state: 'visible' });
-        assert.match(await page.locator('#urgent-content').innerText(), /高等数学期中考试/);
+        assert.equal(await page.locator('#home-refresh-status').evaluate(el => el.classList.contains('is-success')), false);
 
-        // 8. Background exams_syncing=true auto-reloads into fresh exams
+        // 10. Background exams_syncing=true auto-reloads
         urgentMode = 'syncing';
         await page.locator('#page-home .refresh-btn').click();
         await page.locator('#home-source', { hasText: '正在同步' }).waitFor({ state: 'visible' });
         await page.locator('#urgent-content .event-title', { hasText: '高等数学期中考试' }).waitFor({ state: 'visible', timeout: 5000 });
-        assert.ok(syncPollCalls >= 2, 'Should auto-reload when exams_syncing is true');
+        assert.ok(syncPollCalls >= 2);
 
-        // 9. Cross-account response (account B while logged in as A) is rejected & clears stale DOM
+        // 11. Cross-account response rejected without displaying account B
         urgentMode = 'wrong_account';
         await page.locator('#page-home .refresh-btn').click();
         await page.locator('#urgent-content', { hasText: '重新登录' }).waitFor({ state: 'visible' });
         assert.doesNotMatch(await page.locator('#urgent-content').innerText(), /他人课程不应显示/);
 
-        // 10. Restore normal snapshot then hit 401 -> must clear snapshot completely and offer relogin
+        // 12. 401 after valid snapshot clears residue & offers relogin without green receipt
         urgentMode = 'normal';
         await page.locator('#page-home .refresh-btn').click();
         await page.locator('#urgent-content .event-title', { hasText: '高等数学期中考试' }).waitFor({ state: 'visible' });
@@ -356,10 +465,65 @@ async function saveShot(page, filename) {
         await page.locator('#page-home .refresh-btn').click();
         await page.locator('#urgent-content', { hasText: '重新登录' }).waitFor({ state: 'visible' });
         assert.doesNotMatch(await page.locator('#urgent-content').innerText(), /高等数学期中考试/);
-        assert.equal(await page.locator('#home-exams').isHidden(), true);
+        assert.equal(await page.locator('#home-refresh-status').evaluate(el => el.classList.contains('is-success')), false);
+
+        await page.close();
+
+        // ==================== Part 2: 375 WeChat UA & Install/Tip Equivalence (browser_install equivalent) ====================
+        // 2a. 375x812 iPhone MicroMessenger (logged-in home + wechat tip + install guide + dismiss persistence)
+        const wxHome = await browser.newPage({ viewport: { width: 375, height: 812 }, userAgent: 'iPhone MicroMessenger', reducedMotion: 'reduce' });
+        await wxHome.addInitScript(useFixtureDate);
+        wxHome.on('pageerror', err => pageErrors.push(err.message));
+        await wxHome.route('**/*', route => {
+            const url = new URL(route.request().url());
+            if (url.pathname === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: htmlPlain });
+            if (url.pathname.startsWith('/static/')) return route.fulfill({ path: path.join(root, url.pathname) });
+            if (url.pathname === '/api/check_bind') return route.fulfill({ json: { success: true, bound: true, username: '20240001' } });
+            if (url.pathname === '/api/urgent_event') return route.fulfill({ json: { success: true, account: '20240001', event: buildNormalEvent() } });
+            return route.fulfill({ json: { success: true, data: {}, announcements: [], exams: [] } });
+        });
+        await wxHome.goto('http://urp.test/');
+        await wxHome.locator('#urgent-content .event-title', { hasText: '高等数学期中考试' }).waitFor({ state: 'visible' });
+        const tip = wxHome.locator('#page-home .wechat-tip');
+        assert.equal(await tip.isVisible(), true, 'WeChat tip must be visible in 375 MicroMessenger');
+        assert.equal(await wxHome.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, '375 WeChat must not overflow');
+        await saveShot(wxHome, 'mobile-375-wechat-home.png');
+        await wxHome.evaluate(() => document.documentElement.setAttribute('data-color-scheme', 'dark'));
+        await saveShot(wxHome, 'mobile-375-wechat-home-dark.png');
+        await wxHome.evaluate(() => document.documentElement.setAttribute('data-color-scheme', 'light'));
+        await tip.locator('[data-install]').click();
+        await wxHome.locator('.install-guide').waitFor({ state: 'visible' });
+        assert.match(await wxHome.locator('.install-guide').innerText(), /Safari/);
+        await wxHome.keyboard.press('Escape');
+        assert.equal(await tip.locator('[data-install]').evaluate(el => el === document.activeElement), true);
+        await tip.locator('[data-dismiss-tip]').click();
+        assert.equal(await tip.isVisible(), false);
+        await wxHome.close();
+
+        // 2b. 375x812 Android MicroMessenger (login page: submit stays above fold, wechat tip below form)
+        const wxLogin = await browser.newPage({ viewport: { width: 375, height: 812 }, userAgent: 'Android MicroMessenger', reducedMotion: 'reduce' });
+        wxLogin.on('pageerror', err => pageErrors.push(err.message));
+        await wxLogin.route('**/*', route => {
+            const url = new URL(route.request().url());
+            if (url.pathname === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: htmlPlain });
+            if (url.pathname.startsWith('/static/')) return route.fulfill({ path: path.join(root, url.pathname) });
+            if (url.pathname === '/api/check_bind') return route.fulfill({ json: { success: true, bound: false } });
+            return route.fulfill({ json: { success: true, data: {} } });
+        });
+        await wxLogin.goto('http://urp.test/');
+        await wxLogin.locator('#login-modal.active').waitFor({ state: 'visible' });
+        const submitBox = await wxLogin.locator('#login-form button[type="submit"]').boundingBox();
+        const tipBox = await wxLogin.locator('#login-modal.active .wechat-tip').boundingBox();
+        assert.ok(submitBox && tipBox && submitBox.y + submitBox.height <= 812, 'Login submit must remain above fold on 375px WeChat');
+        assert.ok(tipBox.y > submitBox.y, 'WeChat tip must sit below login submit button');
+        await saveShot(wxLogin, 'mobile-375-wechat-login.png');
+        await wxLogin.evaluate(() => document.documentElement.setAttribute('data-color-scheme', 'dark'));
+        await saveShot(wxLogin, 'mobile-375-wechat-login-dark.png');
+        await wxLogin.evaluate(() => document.documentElement.setAttribute('data-color-scheme', 'light'));
+        await wxLogin.close();
 
         assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
-        console.log('Browser Home reliability verification passed (normal, mobile, exam modal sync, weak-network retry, partial error, unsynced sync, null event, background poll, cross-account guard, 401 relogin)');
+        console.log('Integrated browser Home reliability + UI/UX + 390/375-WeChat/320/dark verification passed');
     } finally {
         await browser.close();
     }

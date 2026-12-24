@@ -271,6 +271,21 @@ test('a response arriving after Beijing midnight is replaced by a new reading', 
     assert.doesNotMatch(content.innerHTML, /昨天的课程/);
 });
 
+test('repeated date changes stop retrying without showing stale data or locking refresh', async () => {
+    const { context, content } = homeContext();
+    let calls = 0;
+    context.fetch = async () => {
+        calls++;
+        context.getCalendarChinaToday = () => `2026-10-0${calls}`;
+        return { json: async () => ({ success: true, event: { next: { title: '过期课程' } } }) };
+    };
+    await context.loadUrgentEvent({ manual: true });
+    assert.equal(calls, 3);
+    assert.match(content.innerHTML, /日期已变更/);
+    assert.doesNotMatch(content.innerHTML, /过期课程/);
+    assert.equal(vm.runInContext('homeRequest', context), null);
+});
+
 test('failed automatic refresh after class ends cannot leave a live course on screen', async () => {
     const { context, content } = homeContext({ success: true, event: {
         current: { title: '高数', remaining: 0, time: '08:20-10:00' },
@@ -826,4 +841,98 @@ test('double-stale schedule clears old semester exam A101 and shows newly synced
     assert.equal(displayed[1].stale, false);
     assert.equal(displayed[1].exams.length, 1);
     assert.equal(displayed[1].exams[0].location, 'B202');
+});
+
+test('manual refresh receipt is never shown on 401, account mismatch, null event, or account switch/unmount', async () => {
+    const status = {
+        hidden: true,
+        textContent: '',
+        _cls: new Set(),
+        classList: {
+            add(c) { status._cls.add(c); },
+            remove(c) { status._cls.delete(c); },
+            contains(c) { return status._cls.has(c); },
+        },
+    };
+    const refreshSpan = { textContent: '刷新提醒' };
+    const refreshBtn = {
+        attrs: new Map(),
+        _cls: new Set(),
+        setAttribute(k, v) { this.attrs.set(k, String(v)); },
+        getAttribute(k) { return this.attrs.get(k); },
+        classList: { toggle(c, f) { if (f) refreshBtn._cls.add(c); else refreshBtn._cls.delete(c); } },
+        querySelector: () => refreshSpan,
+    };
+    const { context, content } = homeContext();
+    const lookup = context.document.getElementById;
+    context.document.getElementById = id => id === 'home-refresh-status' ? status : lookup(id);
+    context.document.querySelectorAll = () => [];
+    context.document.querySelector = sel => sel === '#page-home .refresh-btn' ? refreshBtn : null;
+    vm.runInContext("currentUsername = 'userA'; isGuestMode = false;", context);
+
+    // 1. 401 auth expiry
+    context.fetch = async () => ({
+        status: 401, ok: false,
+        json: async () => ({ success: false, code: 'AUTH_EXPIRED', requires_relogin: true, message: '登录已失效' }),
+    });
+    await context.refreshUrgentEvent();
+    assert.equal(status.classList.contains('is-success'), false);
+    assert.equal(refreshSpan.textContent, '刷新提醒');
+    assert.match(content.innerHTML, /重新登录/);
+
+    // 2. Account mismatch
+    context.fetch = async () => ({
+        status: 200, ok: true,
+        json: async () => ({ success: true, account: 'userB', event: { current: null, next: null } }),
+    });
+    await context.refreshUrgentEvent();
+    assert.equal(status.classList.contains('is-success'), false);
+    assert.equal(refreshSpan.textContent, '刷新提醒');
+
+    // 3. event === null
+    context.fetch = async () => ({
+        status: 200, ok: true,
+        json: async () => ({ success: true, account: 'userA', event: null }),
+    });
+    await context.refreshUrgentEvent();
+    assert.equal(status.classList.contains('is-success'), false);
+    assert.equal(refreshSpan.textContent, '刷新提醒');
+
+    // 4. Switch accounts before the response arrives
+    let resolveSlow;
+    context.fetch = () => new Promise(resolve => { resolveSlow = resolve; });
+    const switched = context.refreshUrgentEvent();
+    vm.runInContext("currentUsername = 'userB';", context);
+    resolveSlow({ status: 200, ok: true, json: async () => ({ success: true, account: 'userA', event: { current: null, next: null } }) });
+    await switched;
+    assert.equal(status.classList.contains('is-success'), false);
+    assert.equal(refreshSpan.textContent, '刷新提醒');
+
+    // 5. Unmount mid-request
+    vm.runInContext("currentUsername = 'userA';", context);
+    const pending = context.refreshUrgentEvent();
+    context.unmountHome();
+    resolveSlow({ status: 200, ok: true, json: async () => ({ success: true, account: 'userA', event: { current: null, next: null } }) });
+    await pending;
+    assert.equal(status.classList.contains('is-success'), false);
+    assert.equal(refreshSpan.textContent, '刷新提醒');
+});
+
+test('ongoing exam card wires clickable exam shortcut while ongoing class card wires schedule shortcut', () => {
+    const { context, content } = homeContext();
+    context.displayUrgentEvent({
+        current: {
+            type: 'exam', title: '高数期中', location: '教A101', seat: '12',
+            time: '2026-09-30 09:00-11:00', time_range: '09:00-11:00', remaining: 60,
+            start_at: '2026-09-30T09:00:00+08:00', end_at: '2026-09-30T11:00:00+08:00',
+        },
+        next: {
+            type: 'class', title: '操作系统', location: '教B201',
+            time: '2026-09-30 14:10-15:50', time_range: '14:10-15:50', countdown: 120,
+        },
+    });
+    assert.match(content.innerHTML, /data-home-shortcut="exams"[^>]*onclick="openHomeShortcut\('exams'\)"/);
+    assert.match(content.innerHTML, /查看考试 ›/);
+    assert.match(content.innerHTML, /data-home-shortcut="schedule"[^>]*onclick="openHomeShortcut\('schedule'\)"/);
+    assert.match(content.innerHTML, /查看日程 ›/);
 });

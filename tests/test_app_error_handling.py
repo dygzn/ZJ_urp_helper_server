@@ -178,7 +178,8 @@ class AppErrorHandlingTests(unittest.TestCase):
                 html = render_template('index.html', ad={}, grades_require_member=required)
                 soup = BeautifulSoup(html, 'html.parser')
                 names = [item.get_text(strip=True) for item in soup.select('.member-benefits strong')]
-                self.assertIn('教务查询', names)
+                self.assertIn('历年课表', names)
+                self.assertNotIn('教务查询', names)
                 self.assertEqual('成绩与绩点' in names, required)
                 for selector in ('#home-member-desc', '#more-member-strip-desc'):
                     self.assertEqual(soup.select_one(selector).get_text(strip=True), '、'.join(names))

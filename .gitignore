@@ -83,6 +83,7 @@ Thumbs.db
 !/tests/test_grade_evaluation_ui.js
 !/tests/browser_grade_evaluation.cjs
 !/tests/test_grade_alerts_ui.js
+!/tests/test_home_ui_ux.js
 !/tests/browser_grade_alerts.cjs
 !/tests/browser_grade_alerts_integration.cjs
 !/tests/grade_alerts_flask_fixture.py
@@ -93,6 +94,7 @@ Thumbs.db
 /tests/helpers/*
 !/tests/helpers/app-source.js
 !/tests/helpers/browser-api.js
+!/tests/helpers/render-template.py
 
 # Keep reports and development notes local; track deployment and design guides
 /*.md
