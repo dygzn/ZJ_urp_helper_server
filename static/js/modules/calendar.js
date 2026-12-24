@@ -1,6 +1,6 @@
 import { pageResources } from './lifecycle.js';
 import { state } from './store.js';
-import { getDeviceId, rejectAccountMismatch } from './auth.js';
+import { getDeviceId, rejectAcademicSession } from './auth.js';
 import { closeUiModal, openUiModal, showUiToast } from './ui.js';
 import { PERIOD_TIMES_DEFAULT, PERIOD_TIMES_FRESHMAN } from './schedule.js';
 const resources = pageResources('calendar');
@@ -15,22 +15,35 @@ export function currentSemesterStartValue() {
 
 export async function openCalendarExport(kind) {
     if (kind !== 'schedule' && kind !== 'exams' && kind !== 'all') return;
+    if (state.isGuestMode || !state.currentUsername) return;
     const operation = resources.activate();
-    const scope = operation;
-    if (state.currentPage) pageResources(state.currentPage).addCleanup(() => scope.dispose());
+    if (state.currentPage) pageResources(state.currentPage).addCleanup(() => operation.dispose());
     const generation = state.academicCacheGeneration;
     const username = state.currentUsername;
+    const isCurrent = () => operation.isActive() && generation === state.academicCacheGeneration
+        && username === state.currentUsername && !state.isGuestMode;
+    const read = async url => {
+        const headers = { 'X-Device-ID': getDeviceId(), 'X-Account': username };
+        const response = await operation.fetch(url, { headers, cache: 'no-store' });
+        // Handle each response independently, even if its sibling has failed or is still pending.
+        if (!isCurrent()) return;
+        if (rejectAcademicSession(response, null, username)) {
+            operation.dispose();
+            return;
+        }
+        const payload = await operation.wait(response.json());
+        if (!isCurrent()) return;
+        if (rejectAcademicSession(response, payload, username)) {
+            operation.dispose();
+            return;
+        }
+        return { url, response, payload };
+    };
     try {
         const endpoints = kind === 'all' ? ['/api/schedule', '/api/exams']
             : [kind === 'schedule' ? '/api/schedule' : '/api/exams'];
-        const replies = await operation.wait(Promise.all(endpoints.map(async url => {
-            const headers = { 'X-Device-ID': getDeviceId() };
-            if (username) headers['X-Account'] = username;
-            const response = await operation.wait(resources.fetch(url, { headers, cache: 'no-store' }));
-            return { url, response, payload: await operation.wait(response.json()) };
-        })));
-        if (generation !== state.academicCacheGeneration || username !== state.currentUsername) return;
-        if (replies.some(({ payload }) => rejectAccountMismatch(payload, username))) return;
+        const replies = await operation.wait(Promise.all(endpoints.map(read)));
+        if (!isCurrent()) return;
         for (const { response, payload } of replies) {
             if (!response.ok || !payload.success) throw new Error(payload.message || '读取日程数据失败');
         }
@@ -108,8 +121,10 @@ export async function openCalendarExport(kind) {
         openUiModal(document.getElementById('calendar-export-modal'), { initialFocusSelector: '#calendar-export-start' });
     } catch (error) {
         if (error?.name === 'AbortError') return;
-        if (generation !== state.academicCacheGeneration) return;
-        showUiToast(error.message || '读取日程数据失败', 'error');
+        if (!isCurrent()) return;
+        const message = error.name === 'TypeError' ? '网络连接失败，请检查网络后重试。'
+            : error.name === 'SyntaxError' ? '日程数据格式异常，请稍后重试。' : error.message;
+        showUiToast(message || '读取日程数据失败', 'error');
     }
 }
 
@@ -129,6 +144,11 @@ export function unmountCalendar() {
 
 export function downloadCalendarExport(event) {
     event.preventDefault();
+    if (!state.calendarExportData || state.isGuestMode || !state.currentUsername
+        || state.calendarExportAccount !== state.currentUsername) {
+        closeCalendarExport();
+        return;
+    }
     const start = document.getElementById('calendar-export-start').value;
     const error = document.getElementById('calendar-export-error');
     const showError = message => {

@@ -256,6 +256,25 @@ store.subscribe((_state, key) => {
     if (key === 'currentUsername' || key === 'user') globalThis.apiClient?.resetAuthState?.();
 });
 
+export function isAcademicAuthExpired(response, data) {
+    if (response?.status === 401) return true;
+    if (data?.requires_relogin === true) return true;
+    if (!data || data.success !== false) return false;
+    if (['EXPIRED', 'AUTH_EXPIRED', 'SESSION_EXPIRED', 'TOKEN_EXPIRED', 'UNAUTHORIZED', 'URP_LOGIN_REQUIRED'].includes(data.code)) {
+        return true;
+    }
+    return /登录(?:已)?(?:失效|过期)|请先绑定账号|未绑定账号|设备未绑定/.test(data.message || '');
+}
+
+export function rejectAcademicSession(response, data, username) {
+    if (username !== state.currentUsername) return true;
+    // Schedule and exam reads reserve HTTP 409 for a binding mismatch.
+    if (rejectAccountMismatch(response.status === 409 ? { code: 'ACCOUNT_MISMATCH' } : data, username)) return true;
+    if (!isAcademicAuthExpired(response, data)) return false;
+    expireWorkspaceSession('登录已失效，请重新登录后查看安排。');
+    return true;
+}
+
 export function rejectAccountMismatch(data, username) {
     if (data?.code !== 'ACCOUNT_MISMATCH' && !(username && data?.account && data.account !== username)) return false;
     if (username !== state.currentUsername) return true;
@@ -265,6 +284,7 @@ export function rejectAccountMismatch(data, username) {
 
 function expireWorkspaceSession(message) {
     resources.activate();
+    document.getElementById('ui-toast-region')?.replaceChildren?.();
     setTemporarySession(null);
     state.loginStatusResult = null;
     state.currentUsername = null;

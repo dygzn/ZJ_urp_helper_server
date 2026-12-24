@@ -65,6 +65,7 @@ Thumbs.db
 !/tests/browser_chat.cjs
 !/tests/browser_login.cjs
 !/tests/browser_schedule_actions.cjs
+!/tests/browser_calendar_export.cjs
 !/tests/browser_admin_chat.cjs
 !/tests/browser_admin_account.cjs
 !/tests/test_admin_account.py

@@ -1278,6 +1278,28 @@ class URP_query:
     # ==================== 考试查询 ====================
 
     @staticmethod
+    def _has_exam_access_error(soup):
+        # Keep inline fragments together, without joining unrelated help, menu
+        # or course text into a single synthetic error message.
+        blocks = defaultdict(list)
+        for text in soup.strings:
+            if not text.strip():
+                continue
+            block = text.find_parent(['p', 'div', 'li', 'td', 'th', 'section', 'body'])
+            blocks[id(block) if block is not None else id(soup)].append(text)
+
+        for parts in blocks.values():
+            message = re.sub(r'\s+', '', ''.join(parts))
+            for sentence in re.split(r'[。！!；;]', message):
+                if re.match(r'^(?:(?:温馨提示|提示|帮助|说明|系统提示)[：:,，]?)?(?:如|若|当您|遇到)', sentence):
+                    continue
+                if re.search(r'(?:没有|暂无|无|未获得|缺少)(?:(?:此|该|本)功能的?)?(?:访问|查询|查看|操作|使用)?权限'
+                             r'|权限不足|无权(?:查看|访问|查询)|(?:没有|尚未|未)登录|请(?:先|重新)登录|登录(?:已)?(?:失效|过期)',
+                             sentence):
+                    return True
+        return False
+
+    @staticmethod
     def _is_empty_exam_placeholder(cells):
         non_empty = [c for c in cells if c]
         if not non_empty:
@@ -1316,11 +1338,19 @@ class URP_query:
 
         soup = BeautifulSoup(html, 'html.parser')
 
-        # Some portals put an error banner outside an otherwise empty table,
-        # or use a spanning th instead of td. Never persist such a page as empty.
-        visible = re.sub(r'\s+', '', soup.get_text(' ', strip=True))
-        if re.search(r'(?:没有|暂无|无|未获得|缺少)(?:访问|查询|查看|操作)?权限|权限不足|无权(?:查看|访问|查询)'
-                     r'|(?:没有|尚未|未)登录|请(?:先|重新)登录|登录(?:已)?(?:失效|过期)', visible):
+        # Ignore hidden errors in both the message and placeholder checks,
+        # without stripping legitimate data from responsive table columns.
+        for node in reversed(soup.find_all(True)):
+            if node.name in ('head', 'script', 'style', 'template', 'noscript'):
+                node.clear()
+                continue
+            hidden = (node.has_attr('hidden') or node.get('aria-hidden', '').lower() == 'true'
+                      or {'hidden', 'd-none', 'hide'}.intersection(node.get('class', ()))
+                      or re.search(r'(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b',
+                                   node.get('style', ''), re.I))
+            if hidden and self._has_exam_access_error(node):
+                node.clear()
+        if self._has_exam_access_error(soup):
             raise ValueError('考试安排访问受限或登录已失效，请重新登录后重试')
 
         exam_table = next(

@@ -1,7 +1,7 @@
 import { chinaDateTime } from './schedule-editor-model.js';
 import { pageResources } from './lifecycle.js';
 import { state, store } from './store.js';
-import { getDeviceId, rejectAccountMismatch } from './auth.js';
+import { getDeviceId, isAcademicAuthExpired, rejectAccountMismatch } from './auth.js';
 import { updateScheduleTimeline } from './schedule.js';
 import { updateExamsData } from './exams.js';
 const resources = pageResources('home');
@@ -334,16 +334,6 @@ function clearHomeReminder() {
     }
 }
 
-function isHomeAuthExpired(response, data) {
-    if (response?.status === 401) return true;
-    if (!data || data.success !== false) return false;
-    if (data.requires_relogin === true) return true;
-    if (['EXPIRED', 'AUTH_EXPIRED', 'SESSION_EXPIRED', 'TOKEN_EXPIRED', 'UNAUTHORIZED', 'URP_LOGIN_REQUIRED'].includes(data.code)) {
-        return true;
-    }
-    return /登录(?:已)?(?:失效|过期)|请先绑定账号|未绑定账号|设备未绑定/.test(data.message || '');
-}
-
 function makeHomeFetchError(name, code, message, retryable) {
     const error = new Error(message);
     error.name = name;
@@ -593,7 +583,7 @@ export async function loadUrgentEvent(options = {}) {
             return;
         }
 
-        if (isHomeAuthExpired(response, data)) {
+        if (isAcademicAuthExpired(response, data)) {
             reportRelogin(data?.message || '登录已失效，请重新登录教务账号。');
             return;
         }
@@ -907,7 +897,7 @@ export async function syncHomeSchedule() {
         const data = await operation.wait(response.json());
         if (token !== homeScheduleSync || username !== state.currentUsername || generation !== state.academicCacheGeneration || !operation.isActive()) return;
         if (rejectAccountMismatch(data, username)) return;
-        if (isHomeAuthExpired(response, data)) {
+        if (isAcademicAuthExpired(response, data)) {
             rejectExamSession(data?.message || '登录已失效，请重新登录教务账号。');
             dispatchHomeStateChange({ phase: 'relogin', source: 'sync', message: data?.message });
             return;

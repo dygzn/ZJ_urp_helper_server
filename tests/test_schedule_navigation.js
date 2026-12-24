@@ -205,3 +205,79 @@ test('mini program a late unauthorized response cannot clear a newer login token
     await currentRequest;
     assert.equal(token, '');
 });
+
+function exportContext(fetch) {
+    const context = vm.createContext({
+        fetch, window: {}, console, TextEncoder,
+        document: { addEventListener() {}, getElementById: () => null, querySelectorAll: () => [] },
+        localStorage: { getItem: () => 'dev' },
+    });
+    vm.runInContext(readAppSource(), context);
+    vm.runInContext(`
+        getDeviceId = () => 'dev';
+        currentUsername = 'A';
+        rememberBoundUsername('A', { syncStorage: false });
+        cachedSchedule = { 4: [{ 位置: 'A301' }] };
+        cachedScheduleExams = [{ location: 'A101' }];
+        currentScheduleMap.set(1, 'A301');
+    `, context);
+    return context;
+}
+
+test('calendar rejects an old session even when its sibling already rejected or has no JSON body', async () => {
+    for (const endpoint of ['/api/schedule', '/api/exams']) {
+        for (const status of [401, 409, 200]) {
+            let reply;
+            const context = exportContext(async (url, { headers }) => {
+                assert.equal(headers['X-Account'], 'A');
+                if (url !== endpoint) throw new TypeError('offline');
+                return new Promise(resolve => { reply = resolve; });
+            });
+            await context.openCalendarExport('all');
+            assert.equal(context.currentUsername, 'A');
+            reply({ status, ok: status === 200, json: async () => {
+                if (status !== 200) throw new SyntaxError('invalid body');
+                return { success: false, requires_relogin: true };
+            } });
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(context.currentUsername, null);
+            assert.equal(context.isGuestMode, true);
+            assert.equal(context.currentScheduleMap.size, 0);
+            assert.equal(context.cachedSchedule, null);
+            assert.equal(context.cachedScheduleExams.length, 0);
+            assert.equal(context.calendarExportData, null);
+        }
+    }
+});
+
+test('a delayed export body cannot invalidate a new login, including one with the same username', async () => {
+    for (const next of ['A', 'B']) {
+        let release;
+        const context = exportContext(async () => ({
+            status: 200, ok: true, json: () => new Promise(resolve => { release = resolve; }),
+        }));
+        const pending = context.openCalendarExport('exams');
+        await new Promise(resolve => setImmediate(resolve));
+        context.rememberBoundUsername(null, { syncStorage: false });
+        context.currentUsername = next;
+        context.rememberBoundUsername(next, { syncStorage: false });
+        context.cachedSchedule = { 4: [{ 位置: '新课程' }] };
+        release({ success: false, code: 'ACCOUNT_MISMATCH' });
+        await pending;
+        assert.equal(context.currentUsername, next);
+        assert.equal(context.isGuestMode, false);
+        assert.equal(context.cachedSchedule[4][0].位置, '新课程');
+        assert.equal(context.calendarExportData, null);
+    }
+});
+
+test('calendar download checks the owner again before touching the file APIs', () => {
+    const context = exportContext(async () => {});
+    context.calendarExportData = { exams: [{ location: 'A101' }] };
+    context.calendarExportKind = 'all';
+    context.calendarExportAccount = 'A';
+    context.currentUsername = 'B';
+    context.downloadCalendarExport({ preventDefault() {} });
+    assert.equal(context.calendarExportData, null);
+    assert.equal(context.calendarExportKind, null);
+});

@@ -109,6 +109,10 @@ class ExamParsingAndCacheTests(unittest.TestCase):
         for html in (
             empty.replace('</tbody>', '<tr><th colspan="9">没有权限查看考试安排</th></tr></tbody>'),
             '<div>暂无<span>访问权限</span></div>' + empty,
+            '<div>您没有此功能的使用权限</div>' + empty,
+            '<div>当前账号无查询权限</div>' + empty,
+            '<p>您没有<span>该功能的</span>使用权限。</p>' + empty,
+            '<div hidden>如无查询权限，请联系教务处。</div><p>权限不足</p>' + empty,
             empty + '<p>登录已失效，请重新登录</p>',
             empty.replace('</tbody>', '<tr><th colspan="9">请求异常</th></tr></tbody>'),
         ):
@@ -118,6 +122,36 @@ class ExamParsingAndCacheTests(unittest.TestCase):
                     self.query.exam_cx()
                 self.assertEqual(json.loads(self.exams_path.read_text()), old)
                 self.assertEqual(json.loads(marker.read_text()), {'manual_updated_at_ns': 13})
+
+    def test_hidden_or_conditional_notices_do_not_mask_valid_results(self):
+        for notice in (
+            '<div hidden>登录已失效</div>',
+            '<div class="hidden">登录已失效</div>',
+            '<div aria-hidden="true"><b>权限不足</b></div>',
+            '<div style="color:red; DISPLAY: none !important"><span>登录已失效</span></div>',
+            '<div style="visibility: hidden">无访问权限</div>',
+            '<template>您没有此功能的使用权限</template>',
+            '<p>如无查询权限，请联系教务处。</p>',
+            '<p>提示：如果您没有此功能的使用权限，请联系管理员。</p>',
+        ):
+            for table in (EXAM_TABLE_9_HTML, EXAM_EMPTY_HTML):
+                with self.subTest(notice=notice, empty=table == EXAM_EMPTY_HTML):
+                    self.exams_path.write_text('{"4":[{"位置":"B202"}]}')
+                    self._mock_exam_html(notice + table)
+                    result = self.query.exam_cx()
+                    self.assertEqual(json.loads(self.exams_path.read_text()), result)
+                    if table == EXAM_TABLE_9_HTML:
+                        self.assertEqual(result['4'][0]['位置'], '仙林校区教A101')
+                    else:
+                        self.assertEqual(result, {})
+
+    def test_hidden_error_row_does_not_hide_visible_exam(self):
+        hidden = '<tr hidden><td colspan="9">没有查询权限</td></tr>'
+        html = EXAM_TABLE_9_HTML.replace('<tbody>', '<tbody>' + hidden)
+        self._mock_exam_html(html.replace('<td>18</td>', '<td class="d-none">18</td>'))
+        exam = self.query.exam_cx()['4'][0]
+        self.assertEqual(exam['位置'], '仙林校区教A101')
+        self.assertEqual(exam['座位号'], '18')
 
     def test_course_only_in_full_width_row_is_an_unplaced_exam(self):
         cells = ''.join(f'<td>{v}</td>' for v in ('', '', '', '', '高数', '', '', '', ''))
