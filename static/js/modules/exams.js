@@ -1,8 +1,7 @@
 import { pageResources } from './lifecycle.js';
-import { state } from './store.js';
-import { rememberBoundUsername } from './auth.js';
+import { state, store } from './store.js';
 import { loadSchedule } from './schedule.js';
-import { invalidateHomeCache } from './home.js';
+import { invalidateHomeCache, rejectExamSession } from './home.js';
 import { showUiToast } from './ui.js';
 import { currentSemesterStartValue } from './calendar.js';
 const resources = pageResources('exams');
@@ -22,6 +21,24 @@ export function unmountExams() { resources.dispose(); }
 // A menu update belongs to the schedule, even when the exam dialog has never
 // opened (or has already been closed). Both entry points share the same POST.
 let examUpdate = null;
+let resetExamUpdate = null;
+store.subscribe((_state, key) => {
+    if (['currentUsername', 'user', 'academicCacheGeneration', 'isGuestMode'].includes(key)) {
+        resetExamUpdate?.();
+        state.cachedExams = null;
+        state.cachedScheduleExams = [];
+        const modal = document.getElementById('exams-content');
+        if (modal) modal.textContent = '';
+        globalThis.apiClient?.cancelRequest?.('exam-list');
+    }
+});
+
+function rejectChangedExamAccount(response, data, username) {
+    const changed = data?.code === 'ACCOUNT_MISMATCH' || (data?.account && username && data.account !== username);
+    if (!changed && response.status !== 401 && !data?.requires_relogin && data?.code !== 'AUTH_EXPIRED') return false;
+    rejectExamSession(changed ? '当前登录账号已变更，请重新登录。' : '登录已失效，请重新登录。');
+    return true;
+}
 
 export function updateExamsData() {
     if (examUpdate) return examUpdate;
@@ -33,6 +50,7 @@ export function updateExamsData() {
     const operation = owner.capture();
     if (!operation.isActive()) return;
     const generation = state.academicCacheGeneration;
+    const username = state.currentUsername;
     const buttons = ['schedule-update-exams', 'update-exams-btn']
         .map(id => document.getElementById(id)).filter(Boolean);
     const labels = buttons.map(button => button.textContent);
@@ -41,63 +59,66 @@ export function updateExamsData() {
         button.textContent = '更新考试中…';
     });
 
+    const reset = () => {
+        if (resetExamUpdate !== reset) return;
+        buttons.forEach((button, index) => {
+            button.disabled = false;
+            button.textContent = labels[index];
+        });
+        examUpdate = resetExamUpdate = null;
+    };
+    resetExamUpdate = reset;
+    const isCurrent = () => resetExamUpdate === reset && operation.isActive()
+        && generation === state.academicCacheGeneration && username === state.currentUsername;
     if (state.uiModalState.activeModal?.id !== 'exams-modal') showUiToast('正在更新考试安排…', 'info');
     examUpdate = (async () => {
-        const response = await owner.api.request('/api/update_exams', { method: 'POST', timeout: 60000 });
+        const response = await owner.api.request('/api/update_exams', {
+            method: 'POST', timeout: 60000, headers: username ? { 'X-Account': username } : {},
+        });
         const data = await response.json();
-        if (!operation.isActive() || generation !== state.academicCacheGeneration) return;
+        if (!isCurrent()) return;
+        if (rejectChangedExamAccount(response, data, username)) return;
         if (!data.success) throw new Error(data.message || '更新考试安排失败，请重试。');
 
         // The POST returns raw school fields. Read the normalized list once,
         // including an empty list, without triggering another automatic update.
         const fresh = await loadExams(true, owner);
-        if (!fresh || generation !== state.academicCacheGeneration) return;
+        if (!fresh || !isCurrent()) return;
         if (state.currentPage === 'schedule') await loadSchedule(state.currentWeek, true);
         if (state.currentPage === 'home') await invalidateHomeCache({ reload: true });
         else invalidateHomeCache({ reload: false });
-        if (generation === state.academicCacheGeneration && operation.isActive()) {
+        if (isCurrent()) {
             showUiToast('考试安排更新成功', 'success');
         }
     })().catch(error => {
-        if (error.name === 'AbortError' || generation !== state.academicCacheGeneration) return;
+        if (!isCurrent() || error.name === 'AbortError') return;
         const message = error.message || '更新考试安排失败，请重试。';
         if (state.uiModalState.activeModal?.id === 'exams-modal') {
             if (state.cachedExams?.length) displayExams(state.cachedExams);
             else document.getElementById('exams-content').textContent = message;
         }
         showUiToast(message, 'error');
-    }).finally(() => {
-        buttons.forEach((button, index) => {
-            button.disabled = false;
-            button.textContent = labels[index];
-        });
-        examUpdate = null;
-    });
+    }).finally(reset);
     return examUpdate;
 }
 
 export async function loadExams(autoFetched = false, owner = resources) {
     const operation = owner.capture();
     const request = owner.api.beginRequest('exam-list');
-    let generation = state.academicCacheGeneration;
+    const generation = state.academicCacheGeneration;
+    const username = state.currentUsername;
     const contentDiv = document.getElementById('exams-content');
     if (!autoFetched) contentDiv.innerHTML = '<div class="loading">加载中</div>';
 
     try {
         const response = await operation.wait(owner.api.request('/api/exams', {
-            signal: request.signal, cache: 'no-store',
+            signal: request.signal, cache: 'no-store', headers: username ? { 'X-Account': username } : {},
         }));
         const data = await operation.wait(response.json());
-        if (!request.isCurrent() || generation !== state.academicCacheGeneration) return;
+        if (!request.isCurrent() || generation !== state.academicCacheGeneration || username !== state.currentUsername) return;
+        if (rejectChangedExamAccount(response, data, username)) return;
         if (!data.success) throw new Error(data.message || '读取考试安排失败，请重试。');
 
-        if (data.account && data.account !== state.currentUsername) {
-            state.currentUsername = data.account;
-            rememberBoundUsername(state.currentUsername);
-            generation = state.academicCacheGeneration;
-            document.getElementById('sidebar-username').textContent = state.temporarySessionExpiresAt
-                ? `${state.currentUsername} · 临时` : state.currentUsername;
-        }
         if (data.cache_stale) {
             state.cachedExams = null;
             state.cachedScheduleExams = [];
@@ -122,7 +143,7 @@ export async function loadExams(autoFetched = false, owner = resources) {
         else contentDiv.innerHTML = '<p style="text-align:center;color:var(--text-tertiary);">暂无考试安排</p>';
         return true;
     } catch (error) {
-        if (error.name === 'AbortError' || !request.isCurrent() || generation !== state.academicCacheGeneration) return;
+        if (error.name === 'AbortError' || username !== state.currentUsername || !request.isCurrent() || generation !== state.academicCacheGeneration) return;
         if (autoFetched) throw error;
         contentDiv.textContent = error.message || '读取考试安排失败，请重试。';
     }

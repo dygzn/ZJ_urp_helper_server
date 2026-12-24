@@ -161,6 +161,16 @@ print(env.get_template('index.html').render(ad={'enabled': False}, grades_requir
         assert.equal(await login.isVisible(), true);
         await submit.click();
         await page.getByText('密码错误，请重试').waitFor();
+        assert.equal(await page.locator('#login-form [aria-invalid="true"]').count(), 2);
+        for (const failure of ['network', 'service']) {
+            await page.route('**/api/login', route => failure === 'network'
+                ? route.abort('failed')
+                : route.fulfill({ status: 503, json: { success: false, message: '教务服务暂不可用' } }), { times: 1 });
+            await submit.click();
+            await page.locator('#login-error', { hasText: failure === 'network' ? '网络连接失败' : '教务服务暂不可用' }).waitFor();
+            assert.equal(await page.locator('#login-form [aria-invalid="true"]').count(), 0);
+            assert.equal(await page.inputValue('#password'), 'wrong');
+        }
         const other = await context.newPage();
         other.setDefaultTimeout(5000);
         other.on('pageerror', error => errors.push(error.message));

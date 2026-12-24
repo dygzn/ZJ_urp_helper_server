@@ -1284,17 +1284,18 @@ class URP_query:
             return True
         if len(non_empty) == 1:
             text = non_empty[0]
-            if re.search(
-                r'(?:暂无|没有|未找到|未安排|未查询到|查无|无(?:任何|相关)?(?:考试|安排|数据|记录))'
-                r'|共\s*0\s*条|No items found|^[-—–/]+$',
+            if re.fullmatch(
+                r'(?:(?:暂无|没有|未找到|未安排|未查询到|查无|无)(?:任何|相关)?(?:考试安排|考试信息|考试|安排|数据|记录)'
+                r'|共\s*0\s*条(?:记录)?|No items found|[-—–/]+)[。.!！]?',
                 text,
                 re.I,
             ):
                 return True
         return False
 
-    def exam_cx(self):
-        from services.urp_service import persist_exams_cache
+    def exam_cx(self, *, started_ns=None):
+        from services.urp_service import ExamUpdateSuperseded, persist_exams_cache
+        started_ns = started_ns or time.time_ns()
 
         headers = {
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
@@ -1376,7 +1377,7 @@ class URP_query:
             texts = [_clean_table_text(cell).replace('&nbsp;', '').strip() for cell in cols]
             if self._is_empty_exam_placeholder(texts):
                 continue
-            if len(cols) < required_cols:
+            if len(cols) < required_cols or sum(bool(text) for text in texts) == 1:
                 raise ValueError('考试安排数据解析失败，请稍后重试')
             # 跳过正文内重复的表头行
             if texts[idx_map['考试名']] in ('考试名', '考试名称') and texts[idx_map['课程']] in ('课程', '课程名', '课程名称'):
@@ -1389,7 +1390,8 @@ class URP_query:
             week = exam['考试周次']
             exams_by_week.setdefault(week, []).append(exam)
 
-        persist_exams_cache(self.account, exams_by_week)
+        if not persist_exams_cache(self.account, exams_by_week, started_ns=started_ns):
+            raise ExamUpdateSuperseded('已有更新的考试安排，请刷新查看')
         return exams_by_week
 
     # ==================== 网上选课（不含退课） ====================

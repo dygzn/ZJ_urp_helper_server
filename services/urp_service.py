@@ -910,7 +910,9 @@ def _read_daily_exams_state(username):
 def _hold_exams_write_lock(username):
     lock_path = user_data_file(username, 'exams.lock')
     os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-    with _hold_login_lock(('exams-write', lock_path)):
+    with _hold_login_lock(('exams-write', lock_path)) as acquired:
+        if not acquired:
+            raise TimeoutError('考试缓存写入繁忙，请稍后重试')
         with open(lock_path, 'a+b') as stream:
             if os.name == 'nt':
                 import msvcrt
@@ -947,7 +949,11 @@ def _daily_exam_write_guard(username, started_ns, before_mtime_ns, before_manual
         _DAILY_EXAM_GUARD.reset(token)
 
 
-def persist_exams_cache(username, exams_by_week):
+class ExamUpdateSuperseded(ValueError):
+    """A newer successful exam request already owns this account's cache."""
+
+
+def persist_exams_cache(username, exams_by_week, *, started_ns=None):
     """原子写入考试缓存；慢速每日同步绝不覆盖期间已完成的手动更新。"""
     exams_file = user_data_file(username, 'exams.json')
     meta_file = user_data_file(username, 'exams_meta.json')
@@ -966,10 +972,16 @@ def persist_exams_cache(username, exams_by_week):
             save_json_file(exams_file, exams_by_week)
             return True
 
+        # Compare successful request start times under the cross-worker lock.
+        # A failed newer query never reserves the cache or blocks an older success.
+        started_ns = started_ns or time.time_ns()
+        if started_ns <= int(meta.get('manual_started_at_ns') or 0):
+            return False
         save_json_file(exams_file, exams_by_week)
         config = get_config()
         now = datetime.now(CHINA)
         save_json_file(meta_file, {
+            'manual_started_at_ns': started_ns,
             'manual_updated_at_ns': max(time.time_ns(), manual_ns + 1),
             'date': now.date().isoformat(),
             'semester': _semester_marker(config),
@@ -1086,8 +1098,11 @@ def _read_schedule_state(username, config):
         with open(path, 'rb') as handle:
             content = handle.read()
         parsed = json.loads(content.decode('utf-8'))
-        if not isinstance(parsed, dict):
-            raise ValueError('schedule cache must be a JSON object')
+        if not isinstance(parsed, dict) or any(
+            not isinstance(rows, list) or any(not isinstance(row, dict) or not row for row in rows)
+            for rows in parsed.values()
+        ):
+            raise ValueError('invalid schedule cache')
     except (OSError, ValueError, TypeError):
         return {
             'status': 'error',
@@ -1116,8 +1131,13 @@ def _read_exams_state(username, config):
     try:
         with open(path, 'r', encoding='utf-8') as handle:
             parsed = json.load(handle)
-        if not isinstance(parsed, (dict, list)):
-            raise ValueError('exams cache must be a JSON object or list')
+        groups = parsed.values() if isinstance(parsed, dict) else [parsed]
+        if any(not isinstance(rows, list) or any(not isinstance(row, dict) or not row for row in rows)
+               for rows in groups):
+            raise ValueError('invalid exam cache')
+        records = list(_iter_exam_records(parsed))
+        if any(not any(record[key] for key in ('course', 'exam_name', 'location', 'time')) for record in records):
+            raise ValueError('invalid exam record')
     except (OSError, ValueError, TypeError):
         return {
             'status': 'error',
@@ -1126,7 +1146,6 @@ def _read_exams_state(username, config):
             'error': '本地考试缓存损坏，请重新同步考试安排',
             'records': [],
         }
-    records = list(_iter_exam_records(parsed))
     return {
         'status': 'ready' if records else 'empty',
         'stale': False,
@@ -1140,9 +1159,7 @@ def get_urgent_event(username):
     """获取正在进行的课程或考试、当天剩余课程和下一个最紧急的事件"""
     config = get_config()
     schedule_state = _read_schedule_state(username, config)
-    exams_state = _read_exams_state(username, config)
     schedule_cache_stale = schedule_state['stale']
-    exams_cache_stale = exams_state['stale']
     semester_start_str = config.get('semester_start', '2026-03-02')
     semester_start = _parse_semester_start(semester_start_str)
     now = datetime.now(CHINA).replace(microsecond=0)
@@ -1188,6 +1205,17 @@ def get_urgent_event(username):
     next_exam_time = None
     unplaced_exams_count = 0
 
+    # Sample activity before reading. A completion during the read always
+    # leaves a pending poll. Detect a whole sync inside the read as well.
+    exams_syncing = is_daily_exam_update_running(username)
+    exams_path = user_data_file(username, 'exams.json')
+    version = _file_mtime_ns(exams_path)
+    exams_state = _read_exams_state(username, config)
+    if not exams_syncing:
+        exams_syncing = is_daily_exam_update_running(username)
+        if version != _file_mtime_ns(exams_path):
+            exams_state = _read_exams_state(username, config)
+    exams_cache_stale = exams_state['stale']
     if exams_state['records']:
         for exam in exams_state['records']:
             if not semester_start:
@@ -1270,7 +1298,6 @@ def get_urgent_event(username):
     elif next_exam:
         next_event = next_exam
 
-    exams_syncing = is_daily_exam_update_running(username)
     daily_state = _read_daily_exams_state(username)
     exams_meta = _read_exams_meta(username)
     exams_sync_error = None
@@ -1347,7 +1374,10 @@ def update_daily_exams(user):
                 semester = _semester_marker(config)
                 if previous.get('date') == today and previous.get('semester') == semester:
                     return
+                started_ns = time.time_ns()
+                before_mtime_ns = _file_mtime_ns(exams_file)
                 meta = _read_exams_meta(username)
+                before_manual_ns = int(meta.get('manual_updated_at_ns') or 0)
                 if meta.get('date') == today and meta.get('semester') == semester:
                     return
                 if now.timestamp() < previous.get('retry_at', 0):
@@ -1377,12 +1407,13 @@ def update_daily_exams(user):
                     return
                 from urp import URP_query
                 url = getattr(details, 'url', None) or get_current_urp_url()
-                started_ns = time.time_ns()
-                before_mtime_ns = _file_mtime_ns(exams_file)
-                before_manual_ns = int(_read_exams_meta(username).get('manual_updated_at_ns') or 0)
                 try:
                     with _daily_exam_write_guard(username, started_ns, before_mtime_ns, before_manual_ns):
                         URP_query(url, username).exam_cx()
+                except ExamUpdateSuperseded:
+                    # A manual success is authoritative, not a daily sync failure.
+                    save({})
+                    return
                 except Exception as exc:
                     save({
                         'retry_at': now.timestamp() + 60,

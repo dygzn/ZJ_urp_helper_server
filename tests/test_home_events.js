@@ -936,3 +936,41 @@ test('ongoing exam card wires clickable exam shortcut while ongoing class card w
     assert.match(content.innerHTML, /data-home-shortcut="schedule"[^>]*onclick="openHomeShortcut\('schedule'\)"/);
     assert.match(content.innerHTML, /查看日程 ›/);
 });
+
+test('an exact end_at triggers a read in one second and replaces the old countdown', async () => {
+    const { context, content } = homeContext({ success: true, event: { current: null, next: null } });
+    let now = Date.parse('2026-09-30T10:59:59+08:00');
+    context.Date = class extends Date { static now() { return now; } };
+    const timers = new Map();
+    let id = 0;
+    context.setTimeout = (fn, delay) => { timers.set(++id, { fn, delay }); return id; };
+    context.clearTimeout = key => timers.delete(key);
+    const current = { type: 'exam', title: '期末', remaining: 1, end_at: '2026-09-30T11:00:00+08:00' };
+    context.displayUrgentEvent({ current });
+    context.displayUrgentEvent({ current });
+    assert.equal(timers.size, 1);
+    const [boundary] = timers.values();
+    assert.equal(boundary.delay, 1000);
+    now += 1000;
+    boundary.fn();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.doesNotMatch(content.innerHTML, /正在考试/);
+    assert.match(content.innerHTML, /暂无后续安排/);
+});
+
+test('mixed missing, corrupt and undated caches cannot masquerade as a confirmed empty agenda', () => {
+    const { context, content } = homeContext();
+    for (const [schedule_status, exams_status, title] of [
+        ['empty', 'unsynced', '尚未同步考试'], ['unsynced', 'empty', '尚未同步课表'],
+        ['error', 'error', '安排暂时未能读取'], ['empty', 'error', '安排暂时未能读取'],
+    ]) {
+        context.displayUrgentEvent({ schedule_status, exams_status });
+        assert.ok(content.innerHTML.includes(title));
+        assert.doesNotMatch(content.innerHTML, /暂无后续安排|当前暂无本地缓存/);
+    }
+    context.displayUrgentEvent({ unplaced_exams_count: 2, schedule_status: 'empty', exams_status: 'ready' });
+    assert.match(content.innerHTML, /2 场考试暂未排定时间/);
+    assert.match(content.innerHTML, /openHomeShortcut\('exams'\)/);
+    context.displayUrgentEvent({ unplaced_exams_count: 1, current: { type: 'class', remaining: 30, title: '高数' } });
+    assert.match(content.innerHTML, /另有 1 场考试时间待确认/);
+});

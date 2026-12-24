@@ -4,8 +4,9 @@
 import os
 import json
 import logging
+import time
 import requests
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, g
 from auth import require_login, require_binding, require_member, require_grade_login, require_member_login
 from urp.login import URPSessionExpiredError
 from urp.query import GradeAccessDeniedError, GradeEvaluationRequiredError, GradePageError
@@ -28,9 +29,14 @@ from services.config_service import get_current_urp_url
 data_bp = Blueprint('data', __name__)
 
 
-@data_bp.route('/api/urgent_event', methods=['GET'])
-@require_binding(auth_error=True)
-def api_urgent_event(user):
+@data_bp.before_request
+def _mark_exam_update_start():
+    if request.endpoint == 'data.api_update_exams':
+        # Session renewal may finish out of order across workers.
+        g.exam_update_started_ns = time.time_ns()
+
+
+def _account_mismatch(user):
     expected_account = (request.headers.get('X-Account') or '').strip()
     if expected_account and expected_account != user['username']:
         response = jsonify({
@@ -41,6 +47,14 @@ def api_urgent_event(user):
         })
         response.cache_control.no_store = True
         return response, 409
+
+
+@data_bp.route('/api/urgent_event', methods=['GET'])
+@require_binding(auth_error=True)
+def api_urgent_event(user):
+    mismatch = _account_mismatch(user)
+    if mismatch:
+        return mismatch
     try:
         event = get_urgent_event(user['username'])
         response = jsonify({'success': True, 'account': user['username'], 'event': event})
@@ -111,6 +125,9 @@ def api_historical_schedule(user):
 @data_bp.route('/api/exams', methods=['GET'])
 @require_binding
 def api_exams(user):
+    mismatch = _account_mismatch(user)
+    if mismatch:
+        return mismatch
     try:
         config = get_config()
         exams_stale = is_calendar_cache_stale(user['username'], 'exams', config)
@@ -131,13 +148,16 @@ def api_exams(user):
 @data_bp.route('/api/update_exams', methods=['POST'])
 @require_login
 def api_update_exams(user):
+    mismatch = _account_mismatch(user)
+    if mismatch:
+        return mismatch
     try:
         from urp import URP_query
 
         username = user['username']
         current_url = get_current_urp_url()
         urp = URP_query(current_url, username)
-        exams_data = urp.exam_cx()
+        exams_data = urp.exam_cx(started_ns=g.exam_update_started_ns)
 
         return jsonify({'success': True, 'message': '考试安排更新成功', 'data': exams_data})
     except URPSessionExpiredError:

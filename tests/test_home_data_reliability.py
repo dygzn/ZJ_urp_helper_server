@@ -81,6 +81,25 @@ class ExamParsingAndCacheTests(unittest.TestCase):
         self.assertEqual(result, {})
         self.assertEqual(json.loads(self.exams_path.read_text(encoding='utf-8')), {})
 
+    def test_permission_and_login_rows_do_not_confirm_empty_or_mark_success(self):
+        original = {'4': [{'课程': '高等数学', '位置': 'B202'}]}
+        self.exams_path.write_text(json.dumps(original))
+        for message in ('没有权限查看考试安排', '暂无访问权限', '没有登录，请重新登录', '暂无数据，登录已失效'):
+            with self.subTest(message=message):
+                self._mock_exam_html(EXAM_EMPTY_HTML.replace('暂无数据', message))
+                with self.assertRaises(ValueError):
+                    self.query.exam_cx()
+                self.assertEqual(json.loads(self.exams_path.read_text()), original)
+                self.assertFalse((self.directory / 'exams_meta.json').exists())
+
+    def test_confirmed_empty_variants_and_header_only_are_accepted(self):
+        for message in ('暂无考试安排', '共 0 条记录', 'No items found.', ''):
+            with self.subTest(message=message):
+                self._mock_exam_html(EXAM_EMPTY_HTML.replace('暂无数据', message))
+                self.assertEqual(self.query.exam_cx(), {})
+        self._mock_exam_html(f'<table>{EXAM_HEADER_9_HTML}<tbody></tbody></table>')
+        self.assertEqual(self.query.exam_cx(), {})
+
     def test_truncated_exam_html_raises_and_preserves_existing_cache(self):
         original = {'4': [{'课程': '高等数学', '位置': 'A101'}]}
         self.exams_path.write_text(json.dumps(original, ensure_ascii=False), encoding='utf-8')
@@ -118,6 +137,44 @@ class UrgentEventSemanticsTests(unittest.TestCase):
         else:
             path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
         return path
+
+    def test_cache_shape_errors_are_distinct_from_valid_empty_weeks(self):
+        for payload in ({'4': [None]}, {'4': 'not an array'}, {'4': [{}]}):
+            with self.subTest(payload=payload):
+                self._write('exams.json', payload)
+                self._write('schedule.json', payload)
+                event = service.get_urgent_event('student')
+                self.assertEqual((event['schedule_status'], event['exams_status']), ('error', 'error'))
+        for payload in ([], {}, {'4': []}):
+            self._write('exams.json', payload)
+            self.assertEqual(service.get_urgent_event('student')['exams_status'], 'empty')
+
+    def test_daily_completion_during_snapshot_cannot_publish_old_room_as_ready(self):
+        def put(room):
+            self._write('exams.json', {'4': [{'课程': '高数', '位置': room, '考试星期': '3', '考试时间': '09:00-11:00'}]})
+        put('A101')
+        read = service._read_exams_state
+        def finish_after_read(*args):
+            snapshot = read(*args)
+            if snapshot['records'][0]['location'] == 'A101':
+                put('B202')
+                os.utime(self.directory / 'exams.json', (1700000000, 1700000000))
+            return snapshot
+        with patch.object(service, '_read_exams_state', side_effect=finish_after_read), \
+                patch.object(service, 'is_daily_exam_update_running', return_value=False):
+            event = service.get_urgent_event('student')
+        self.assertEqual(event['current']['location'], 'B202')
+        self.assertFalse(event['exams_syncing'])
+
+    def test_cross_week_exam_and_last_second_keep_exact_end_time(self):
+        self._write('exams.json', {'4': [{'课程': '跨周考试', '考试星期': '7', '考试时间': '23:00-01:00'}]})
+        for minute, second, remaining in ((15, 0, 45), (59, 59, 1)):
+            self.clock.now.return_value = datetime(2026, 10, 5, 0, minute, second, tzinfo=CHINA)
+            current = service.get_urgent_event('student')['current']
+            self.assertEqual(current['remaining'], remaining)
+            self.assertEqual(current['end_at'], '2026-10-05T01:00:00+08:00')
+        self.clock.now.return_value = datetime(2026, 10, 5, 1, 0, tzinfo=CHINA)
+        self.assertIsNone(service.get_urgent_event('student')['current'])
 
     def test_ongoing_exam_09_to_11_stays_visible_at_0900_and_0930(self):
         self._write('schedule.json', {})
@@ -259,6 +316,67 @@ class DailyVsManualExamRaceTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    @staticmethod
+    def _query(html, wait=None):
+        query = object.__new__(URP_query)
+        query.url, query.account = 'https://urp.example/', 'student'
+        def request(*args, **kwargs):
+            if wait:
+                wait()
+            return SimpleNamespace(text=html, content=html.encode(), raise_for_status=lambda: None)
+        query._request = request
+        return query
+
+    def test_daily_login_window_preserves_manual_result(self):
+        def login(*args, **kwargs):
+            service.persist_exams_cache('student', {'4': [{'位置': '教B202'}]})
+            return True, {}
+        with self.app.test_request_context('/'), patch.object(service, 'check_login_status', side_effect=login), \
+                patch('urp.URP_query', return_value=self._query(EXAM_TABLE_9_HTML)):
+            service.update_daily_exams({'username': 'student'})
+            self.assertEqual(service.get_exams('student')[0]['location'], '教B202')
+
+    def test_post_order_including_login_delay_newer_empty_and_newer_failure(self):
+        for delay_login, newer, expected, newer_ok in (
+            (False, EXAM_TABLE_10_B202_HTML, '仙林校区教B202', True),
+            (True, EXAM_TABLE_10_B202_HTML, '仙林校区教B202', True),
+            (False, EXAM_EMPTY_HTML, None, True),
+            (False, EXAM_MALFORMED_ROW_HTML, '仙林校区教A101', False),
+        ):
+            with self.subTest(delay_login=delay_login, expected=expected):
+                started, release = threading.Event(), threading.Event()
+                results = {}
+                def wait():
+                    started.set()
+                    if not release.wait(5):
+                        raise TimeoutError('test barrier timed out')
+                def session(user, url, action):
+                    if delay_login and threading.current_thread() is slow:
+                        wait()
+                    return action()
+                def make_query(*args):
+                    if threading.current_thread() is slow:
+                        return self._query(EXAM_TABLE_9_HTML, None if delay_login else wait)
+                    return self._query(newer)
+                def post(key):
+                    results[key] = self.app.test_client().post('/api/update_exams', headers={'X-Device-ID': 'dev'}).get_json()
+                slow = threading.Thread(target=post, args=('old',))
+                with patch('urp.URP_query', side_effect=make_query), \
+                        patch('auth.get_user_by_device', return_value={'username': 'student'}), \
+                        patch('auth._run_with_urp_session', side_effect=session):
+                    slow.start()
+                    try:
+                        self.assertTrue(started.wait(3))
+                        post('new')
+                    finally:
+                        release.set()
+                        slow.join(5)
+                    self.assertFalse(slow.is_alive())
+                    self.assertEqual(results['new']['success'], newer_ok)
+                    self.assertEqual(results['old']['success'], not newer_ok)
+                    records = service.get_exams('student')
+                    self.assertEqual([r['location'] for r in records], [expected] if expected else [])
+
     def test_slow_daily_exam_update_cannot_overwrite_newer_manual_update(self):
         daily_started = threading.Event()
         release_daily = threading.Event()
@@ -357,6 +475,17 @@ class DataRoutesAuthAndAccountTests(unittest.TestCase):
             self.assertEqual(mbody['code'], 'ACCOUNT_MISMATCH')
             self.assertEqual(mbody['account'], 'userB')
             self.assertNotIn('event', mbody)
+
+    def test_exam_read_and_write_reject_other_bound_account(self):
+        with patch.object(auth, 'get_user_by_device', return_value={'username': 'userB'}), \
+                patch('auth._run_with_urp_session', side_effect=lambda user, url, action: action()), \
+                patch('urp.URP_query') as query:
+            for method, path in [('GET', '/api/exams'), ('POST', '/api/update_exams')]:
+                response = self.client.open(path, method=method, headers={'X-Device-ID': 'dev', 'X-Account': 'userA'})
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.get_json()['code'], 'ACCOUNT_MISMATCH')
+                self.assertNotIn('exams', response.get_json())
+            query.assert_not_called()
 
     def test_schedule_and_exams_routes_do_not_leak_stale_exams(self):
         exam_path = self.directory / 'exams.json'

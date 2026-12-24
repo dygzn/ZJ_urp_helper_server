@@ -659,7 +659,7 @@ export async function handleLogin(event) {
             }
         } else {
             errorDiv.textContent = data.message || '登录失败';
-            syncLoginErrorAccessibility(true);
+            syncLoginErrorAccessibility(/(?:学号|账号|用户名|密码).{0,8}(?:错误|不正确|不存在|不能为空)/.test(data.message || ''));
         }
     } catch (error) {
         if (error?.name === 'AbortError') return;
@@ -671,7 +671,7 @@ export async function handleLogin(event) {
                 : !response && error?.name === 'TypeError'
                     ? '网络连接失败，请检查网络后重试。'
                     : '登录过程中发生异常，请刷新页面后重试。';
-        syncLoginErrorAccessibility(true);
+        syncLoginErrorAccessibility(false);
     } finally {
         finishSessionWrite();
         if (bindControl) bindControl.disabled = false;

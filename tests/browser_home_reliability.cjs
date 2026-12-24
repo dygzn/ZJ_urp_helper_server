@@ -131,9 +131,12 @@ async function saveShot(page, filename) {
         const useFixtureDate = () => {
             const fixed = Date.parse('2026-09-30T09:30:00+08:00');
             const RealDate = Date;
+            let start = performance.now();
+            let base = fixed;
+            window.advanceFixtureTo = timestamp => { base = RealDate.parse(timestamp); start = performance.now(); };
             class MockDate extends RealDate {
-                constructor(...args) { super(...(args.length ? args : [fixed])); }
-                static now() { return fixed; }
+                constructor(...args) { super(...(args.length ? args : [MockDate.now()])); }
+                static now() { return base + Math.floor(performance.now() - start); }
             }
             globalThis.Date = MockDate;
         };
@@ -330,6 +333,10 @@ async function saveShot(page, filename) {
         await page.locator('#urgent-content .event-title', { hasText: '高等数学期中考试' }).waitFor({ state: 'visible' });
         const homeText = await page.locator('#page-home').innerText();
         assert.match(homeText, /正在考试/);
+        assert.match(await page.locator('#home-source').innerText(), /08:10.*08:15/);
+        await page.locator('#home-exams .home-agenda-link').click();
+        await page.locator('#exams-content', { hasText: '教A101' }).waitFor();
+        await page.keyboard.press('Escape');
         assert.match(homeText, /教A101/);
         assert.match(homeText, /座位号 18/);
         assert.match(homeText, /后结束/);
@@ -375,8 +382,13 @@ async function saveShot(page, filename) {
         await page.locator('#exams-modal.active').waitFor({ state: 'visible' });
         await page.locator('#update-exams-btn').click();
         await page.locator('#exams-content', { hasText: '教B202' }).waitFor({ state: 'visible' });
+        await page.locator('#urgent-content', { hasText: '教B202' }).waitFor({ state: 'attached' });
+        await page.keyboard.press('Escape');
+        assert.ok(await examCard.evaluate(el => el === document.activeElement));
+        await page.keyboard.press('Space');
+        await page.locator('#exams-content', { hasText: '教B202' }).waitFor();
         await page.locator('#exams-close-btn').click();
-        await page.locator('#urgent-content', { hasText: '教B202' }).waitFor({ state: 'visible' });
+        assert.ok(await examCard.evaluate(el => el === document.activeElement));
         assert.doesNotMatch(await page.locator('#urgent-content').innerText(), /教A101/);
 
         // Keyboard Enter on next class card switches to schedule page, then return home
@@ -415,6 +427,34 @@ async function saveShot(page, filename) {
         assert.deepEqual(staleActions, ['去更新课表', '去更新考试']);
         await saveShot(page, 'desktop-1360-stale.png');
 
+        // A direct POST stays pending while the same update is opened in the modal.
+        let releasePost;
+        let posts = 0;
+        const barrier = new Promise(resolve => { releasePost = resolve; });
+        await page.route('**/api/update_exams', async route => {
+            posts++;
+            assert.equal(route.request().headers()['x-account'], '20240001');
+            await barrier;
+            urgentMode = 'normal';
+            examRoom = '教B202';
+            await route.fulfill({ json: { success: true } });
+        });
+        await Promise.all([
+            page.waitForRequest('**/api/update_exams'),
+            page.locator('#home-source button', { hasText: '同步考试' }).click(),
+        ]);
+        await page.locator('.calendar-cache-actions button', { hasText: '去更新考试' }).click();
+        assert.ok(await page.locator('#update-exams-btn').isDisabled());
+        await page.evaluate(() => { window.updateExamsData(); });
+        releasePost();
+        await page.locator('#exams-content', { hasText: '教B202' }).waitFor();
+        await page.locator('#urgent-content', { hasText: '教B202' }).waitFor({ state: 'attached' });
+        await page.keyboard.press('Escape');
+        assert.equal(posts, 1);
+        await page.unroute('**/api/update_exams');
+        urgentMode = 'stale';
+        await page.evaluate(() => window.refreshUrgentEvent());
+
         // 6. Weak-network first-failure retry succeeds transparently
         urgentMode = 'normal';
         failFirstNetwork = true;
@@ -444,6 +484,9 @@ async function saveShot(page, filename) {
         await page.locator('#home-refresh-status', { hasText: '异常' }).waitFor({ state: 'visible' });
         assert.equal(await page.locator('#home-refresh-status').evaluate(el => el.classList.contains('is-success')), false);
 
+        assert.match(await page.locator('#urgent-content').innerText(), /教B202/);
+        assert.ok(await page.locator('#home-exams').isVisible());
+
         // 10. Background exams_syncing=true auto-reloads
         urgentMode = 'syncing';
         await page.locator('#page-home .refresh-btn').click();
@@ -467,6 +510,111 @@ async function saveShot(page, filename) {
         assert.doesNotMatch(await page.locator('#urgent-content').innerText(), /高等数学期中考试/);
         assert.equal(await page.locator('#home-refresh-status').evaluate(el => el.classList.contains('is-success')), false);
 
+        assert.ok(await page.locator('#home-exams').isHidden());
+        assert.equal(await page.locator('#home-exams-list').textContent(), '');
+        assert.ok(await page.locator('#home-source').isHidden());
+
+        // Mixed cache states, genuine empty results and storage recovery.
+        const refresh = () => page.evaluate(() => window.refreshUrgentEvent());
+        const empty = { current: null, next: null, upcoming: [], upcoming_exams: [],
+            schedule_status: 'unsynced', exams_status: 'empty', exams_cached_at: '2026-09-30T08:15+08:00' };
+        await page.route('**/api/urgent_event', route => route.fulfill({ json: { success: true, account: '20240001', event: empty } }));
+        await refresh();
+        assert.match(await page.locator('#urgent-content').innerText(), /尚未同步课表(?!与考试)/);
+        assert.match(await page.locator('#home-source').innerText(), /08:15/);
+        Object.assign(empty, { schedule_status: 'error', exams_status: 'error', schedule_error: '课表异常', exams_error: '考试异常' });
+        await refresh();
+        assert.doesNotMatch(await page.locator('#urgent-content').innerText(), /暂无后续安排/);
+        assert.equal(await page.locator('#home-refresh-status.is-success').count(), 0);
+        assert.equal(await page.locator('#page-home .refresh-btn').getAttribute('aria-label'), '刷新提醒');
+        await saveShot(page, 'desktop-double-error.png');
+        Object.assign(empty, { schedule_status: 'empty', exams_status: 'ready', schedule_error: null, exams_error: null, unplaced_exams_count: 2 });
+        await refresh();
+        assert.match(await page.locator('#urgent-content').innerText(), /2 场考试暂未排定时间/);
+        await page.setViewportSize({ width: 320, height: 568 });
+        await saveShot(page, 'mobile-320-pending.png');
+        await page.setViewportSize({ width: 1360, height: 840 });
+        Object.assign(empty, { exams_status: 'empty', unplaced_exams_count: 0 });
+        await refresh();
+        assert.match(await page.locator('#urgent-content').innerText(), /暂无后续安排/);
+        await page.evaluate(() => {
+            window.originalGetItem = Storage.prototype.getItem;
+            Storage.prototype.getItem = () => { throw new Error('storage disabled'); };
+        });
+        await refresh();
+        assert.equal(await page.locator('#page-home .refresh-btn').getAttribute('aria-busy'), 'false');
+        assert.match(await page.locator('#home-refresh-status').innerText(), /本地存储/);
+        await page.evaluate(() => { Storage.prototype.getItem = window.originalGetItem; });
+        await refresh();
+        assert.ok(await page.locator('#home-refresh-status.is-success').isVisible());
+        await page.unroute('**/api/urgent_event');
+
+        // A different account's exam response must never change identity or reveal either timetable.
+        urgentMode = 'normal';
+        await refresh();
+        await page.route('**/api/exams', route => route.fulfill({ json: {
+            success: true, account: '20240002', exams: [{ course: '他人考试', location: 'C999' }],
+        } }));
+        await examCard.click();
+        await page.locator('#exams-content', { hasText: '账号已变更' }).waitFor();
+        assert.doesNotMatch(await page.locator('#exams-content').innerText(), /C999|他人考试/);
+        await page.keyboard.press('Escape');
+        assert.equal(await page.evaluate(() => window.URP.store.getState().currentUsername), '20240001');
+        assert.doesNotMatch(await page.locator('#page-home').innerText(), /教B202|座位号 18|操作系统|大学英语期末|数据结构与算法/);
+        assert.match(await page.locator('#urgent-content').innerText(), /重新登录/);
+        await page.unroute('**/api/exams');
+        await refresh();
+
+        // Real browser timers must cross the 11:00 boundary without waiting a rounded minute.
+        let boundaryReads = 0;
+        await page.route('**/api/urgent_event', route => {
+            const event = buildNormalEvent();
+            if (++boundaryReads === 1) event.current.remaining = 1;
+            else event.current = null;
+            return route.fulfill({ json: { success: true, account: '20240001', event } });
+        });
+        await page.evaluate(() => {
+            window.advanceFixtureTo('2026-09-30T10:59:59+08:00');
+            return window.refreshUrgentEvent();
+        });
+        assert.match(await page.locator('#urgent-content').innerText(), /正在考试/);
+        await page.locator('.event-card-current').waitFor({ state: 'detached', timeout: 2500 });
+        await page.locator('#urgent-content .event-title', { hasText: '数据结构与算法' }).waitFor();
+        assert.equal(boundaryReads, 2);
+        await page.unroute('**/api/urgent_event');
+        await page.evaluate(() => window.advanceFixtureTo('2026-09-30T09:30:00+08:00'));
+        await refresh();
+
+        // An actual account change clears synchronous DOM state and cancels in-flight A responses.
+        let releaseOld;
+        const old = new Promise(resolve => { releaseOld = resolve; });
+        await page.route('**/api/urgent_event', async route => {
+            await old;
+            await route.fulfill({ json: { success: true, account: '20240001', event: buildNormalEvent() } });
+        });
+        await page.route('**/api/exams', async route => {
+            await old;
+            await route.fulfill({ json: { success: true, account: '20240001', exams: [{ course: '旧账号考试', location: 'A101' }] } });
+        });
+        await page.route('**/api/update_exams', async route => {
+            await old;
+            await route.fulfill({ json: { success: true } });
+        });
+        await Promise.all([page.waitForRequest('**/api/urgent_event'), page.locator('#page-home .refresh-btn').click()]);
+        await Promise.all([page.waitForRequest('**/api/exams'), examCard.click()]);
+        await Promise.all([page.waitForRequest('**/api/update_exams'), page.locator('#update-exams-btn').click()]);
+        const cleared = await page.evaluate(() => {
+            window.URP.store.setState({ currentUsername: '20240002' });
+            return ['urgent-content', 'home-followup', 'home-exams-list', 'home-source', 'exams-content']
+                .map(id => document.getElementById(id).textContent);
+        });
+        assert.deepEqual(cleared, ['', '', '', '', '']);
+        releaseOld();
+        await page.unrouteAll({ behavior: 'wait' });
+        assert.equal(await page.locator('#urgent-content').textContent(), '');
+        assert.equal(await page.locator('#exams-content').textContent(), '');
+        assert.equal(await page.evaluate(() => window.URP.store.getState().cachedExams), null);
+        assert.ok(await page.locator('#update-exams-btn').isEnabled());
         await page.close();
 
         // ==================== Part 2: 375 WeChat UA & Install/Tip Equivalence (browser_install equivalent) ====================

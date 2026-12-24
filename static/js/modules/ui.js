@@ -102,7 +102,11 @@ export function closeUiModal(modal, { restoreFocus = true, animate = true } = {}
     }
     if (state.uiModalState.activeModal === modal) {
         state.uiModalState.activeModal = null;
-        const focusTarget = state.uiModalState.returnFocus;
+        let focusTarget = state.uiModalState.returnFocus;
+        if (restoreFocus && modal.id === 'exams-modal' && focusTarget?.isConnected === false && state.currentPage === 'home') {
+            focusTarget = document.querySelector('#urgent-content [data-home-shortcut="exams"]')
+                || document.querySelector('#page-home .refresh-btn');
+        }
         state.uiModalState.returnFocus = null;
         if (restoreFocus && focusTarget && focusTarget.isConnected !== false) {
             focusUiElement(focusTarget);
