@@ -708,9 +708,9 @@ def send_verification_code(user, raw_email, *, mail_transport=None, smtp_config=
                 (ts, code_id),
             )
         _logger.warning('grade_alert_send_code_failed email=%s error=%s', mask_email(normalized), type(exc).__name__)
-        raise GradeAlertError(f'验证码邮件发送失败：{exc}', status=503, code='MAIL_SEND_FAILED') from exc
+        raise GradeAlertError('验证码邮件发送失败，之前的验证码已失效，请稍后重新获取。', status=503, code='MAIL_SEND_FAILED') from exc
 
-    return {'ok': True, 'message': f'验证码已发送至 {mask_email(normalized)}，10 分钟内有效。'}
+    return {'ok': True, 'message': f'验证码已发送至 {mask_email(normalized)}，10 分钟内有效。请使用最后一次申请的验证码。'}
 
 
 @_retry_short_transaction
@@ -796,7 +796,8 @@ def _reserve_verification_code(user, normalized, now_ts):
 def _verify_code_or_persist_penalty(username, normalized_email, raw_code, now_ts):
     """核验最新有效验证码；错码、过期或超限均在独立提交中持久落库，绝不因抛错回滚扣次。"""
     code = str(raw_code or '').strip()
-    if not re.fullmatch(r'\d{6}', code):
+    code = code.translate(str.maketrans('０１２３４５６７８９', '0123456789'))
+    if not re.fullmatch(r'[0-9]{6}', code):
         raise GradeAlertError('请输入 6 位数字验证码。', status=400, code='INVALID_CODE')
     ehash = email_hash(normalized_email)
     ts = _now_epoch(now_ts)
@@ -829,7 +830,7 @@ def _verify_code_or_persist_penalty(username, normalized_email, raw_code, now_ts
                     'used_at = CASE WHEN ? THEN ? ELSE used_at END WHERE id = ?',
                     (new_attempts, 1 if exhausted else 0, ts, row['id']),
                 )
-                msg = '验证码错误次数过多，请重新获取。' if exhausted else '验证码不正确，请核对后重试。'
+                msg = '验证码错误次数过多，请重新获取。' if exhausted else '验证码不正确，请核对最后一次申请的验证码。'
                 error_to_raise = GradeAlertError(msg, status=400, code='CODE_MISMATCH')
             else:
                 verified_id = int(row['id'])

@@ -84,7 +84,7 @@ def _current_web_user():
 
 
 def _error_response(exc):
-    response = jsonify({'ok': False, 'message': str(exc)})
+    response = jsonify({'ok': False, 'message': str(exc), 'code': exc.code})
     if exc.retry_after is not None:
         response.headers['Retry-After'] = str(exc.retry_after)
     return response, exc.status

@@ -514,8 +514,10 @@ test('send-code cooldown, consent guard, enable, rebind, disable and re-GET cont
 
     // Valid email sends code with X-Device-ID and X-CSRF-Token, starts cooldown, triggers re-GET without wiping form
     harness.nodes.get('grade-alerts-email').value = 'student@example.com';
+    harness.nodes.get('grade-alerts-code').value = '987654';
     await harness.context.gradeAlertsSendCode();
     await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(harness.nodes.get('grade-alerts-code').value, '');
 
     const sendReq = requests.find(r => r.url === '/api/grade-alerts/send-code');
     assert.ok(sendReq);
@@ -528,7 +530,7 @@ test('send-code cooldown, consent guard, enable, rebind, disable and re-GET cont
     assert.equal(harness.nodes.get('grade-alerts-email').value, 'student@example.com');
 
     // Submitting without explicit consent is blocked
-    harness.nodes.get('grade-alerts-code').value = '123456';
+    harness.nodes.get('grade-alerts-code').value = ' ０１2３４５ ';
     await harness.context.gradeAlertsSubmitEnable();
     assert.equal(harness.nodes.get('grade-alerts-consent-error').hidden, false);
     assert.equal(requests.filter(r => r.url.endsWith('/enable')).length, 0);
@@ -542,7 +544,7 @@ test('send-code cooldown, consent guard, enable, rebind, disable and re-GET cont
     assert.equal(enableReqs.length, 1);
     assert.deepEqual(enableReqs[0].body, {
         email: 'student@example.com',
-        code: '123456',
+        code: '012345',
         consent: true,
         include_scores: false,
     });
@@ -656,6 +658,59 @@ test('error recovery, guidance navigation, and failure isolation from ordinary g
     assert.equal(harness.getLoginOpens(), 1);
 
     harness.context.unmountGrades();
+});
+
+test('send failures clear a previous code only when the server invalidated it', async () => {
+    const h = createGradeAlertsHarness();
+    const responses = [
+        new Response('Bad Gateway', { status: 502 }),
+        Response.json({ ok: false, code: 'RATE_LIMITED', message: '稍后再试' }, { status: 429 }),
+        Response.json({ ok: false, code: 'MAIL_SEND_FAILED', message: '发送失败' }, { status: 503 }),
+    ];
+    h.context.fetch = async url => url.endsWith('/send-code')
+        ? responses.shift() : Response.json({ ok: true, state: 'off' });
+    h.context.mountGradeAlerts();
+    await new Promise(resolve => setTimeout(resolve, 15));
+    h.openModal();
+    h.nodes.get('grade-alerts-email').value = 'student@example.com';
+    const input = h.nodes.get('grade-alerts-code');
+    input.value = '123456';
+    await h.context.gradeAlertsSendCode();
+    assert.match(h.nodes.get('grade-alerts-form-error').textContent, /无法确认发送结果/);
+    assert.equal(input.value, '123456');
+    await h.context.gradeAlertsSendCode();
+    assert.equal(input.value, '123456');
+    await h.context.gradeAlertsSendCode();
+    assert.equal(input.value, '');
+    h.context.resetGradeAlertsForAccountSwitch();
+});
+
+test('invalid code stays local and a non-JSON failure does not blame the code', async () => {
+    const h = createGradeAlertsHarness();
+    let submits = 0;
+    h.context.fetch = async url => {
+        if (url.endsWith('/enable')) {
+            submits++;
+            return new Response('Bad Gateway', { status: 502 });
+        }
+        return { json: async () => ({ ok: true, state: 'off' }) };
+    };
+    h.context.mountGradeAlerts();
+    await new Promise(resolve => setTimeout(resolve, 15));
+    h.openModal();
+    h.nodes.get('grade-alerts-email').value = 'student@example.com';
+    h.nodes.get('grade-alerts-consent').checked = true;
+    for (const invalid of ['12345', '1234567', '12345a']) {
+        h.nodes.get('grade-alerts-code').value = invalid;
+        await h.context.gradeAlertsSubmitEnable();
+        assert.match(h.nodes.get('grade-alerts-code-error').textContent, /6 位数字/);
+    }
+    assert.equal(submits, 0);
+    h.nodes.get('grade-alerts-code').value = '012345';
+    await h.context.gradeAlertsSubmitEnable();
+    assert.equal(submits, 1);
+    assert.match(h.nodes.get('grade-alerts-form-error').textContent, /无法确认设置结果/);
+    h.context.resetGradeAlertsForAccountSwitch();
 });
 
 test('enable error preserves user input and account switch clears modal, draft and cooldown', async () => {

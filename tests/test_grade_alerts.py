@@ -253,6 +253,36 @@ class GradeAlertBackendTest(unittest.TestCase):
 
     # ==================== 2. 验证码限流防重放、首开空基线、失败不启用、安全换绑 ====================
 
+    def test_code_mail_failure_reports_invalidation(self):
+        self._bind_member('dev-mail', '2415108010')
+        with patch.object(grade_alert_service, 'send_email', side_effect=MailTemporaryError('timeout')):
+            response = self.client.post('/api/grade-alerts/send-code', headers=self._headers('dev-mail'),
+                                        json={'email': 'student@example.com'})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.get_json()['code'], 'MAIL_SEND_FAILED')
+        self.assertIn('已失效', response.get_json()['message'])
+
+    def test_code_resend_rejects_old_and_accepts_fullwidth_leading_zero(self):
+        username = '2415108010'
+        self._bind_member('dev-code', username)
+        user = {'username': username, 'device_id': 'dev-code'}
+        email = 'student@example.com'
+        now = grade_alert_service._now_epoch(None)
+        with patch.object(grade_alert_service.secrets, 'randbelow', side_effect=[123456, 12345]):
+            for ts in (now - grade_alert_service.CODE_COOLDOWN_SECONDS, now):
+                grade_alert_service.send_verification_code(user, email, now_ts=ts)
+        old, new = map(_extract_code, self.mailbox.sent)
+        self.assertEqual(new, '012345')
+
+        def submit(code):
+            return self.client.post('/api/grade-alerts/enable', headers=self._headers('dev-code'),
+                                    json={'email': email, 'code': code, 'consent': True})
+
+        with patch.object(grade_alert_service, 'fetch_trusted_grade_snapshot', side_effect=self._make_fetcher()):
+            self.assertIn('最后一次申请', submit(old).get_json()['message'])
+            self.assertIn('6 位数字', submit('①12345').get_json()['message'])
+            self.assertEqual(submit(' ０１2３４５ ').status_code, 200)
+
     def test_verification_code_security_rate_limit_and_replay_protection(self):
         self._bind_member('dev-v1', '2415108010', days=30)
         # 非法/头注入邮箱拒绝

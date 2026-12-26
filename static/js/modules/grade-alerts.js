@@ -847,6 +847,7 @@ export async function gradeAlertsSendCode() {
         && username === state.currentUsername;
 
     gradeAlertsStore.busyAction = 'send-code';
+    gradeAlertsSetFeedback('');
     gradeAlertsSyncFormControls();
 
     try {
@@ -860,13 +861,18 @@ export async function gradeAlertsSendCode() {
 
         gradeAlertsStore.busyAction = null;
         const ok = Boolean(response.ok && data && data.ok === true);
+        const codeInput = gradeAlertsGetEl('grade-alerts-code');
+        if (ok || data?.code === 'MAIL_SEND_FAILED') {
+            if (codeInput) codeInput.value = '';
+            gradeAlertsSetFieldError('grade-alerts-code', 'grade-alerts-code-error', '');
+        }
         if (ok) {
             const cooldown = gradeAlertsParseCooldown(data, response) || GRADE_ALERTS_DEFAULT_COOLDOWN_SECONDS;
             gradeAlertsStartCooldown(cooldown);
             gradeAlertsSetFormError('');
-            gradeAlertsSetFeedback(data.message || '验证码已发送，请查收邮件。', 'success');
+            gradeAlertsSetFeedback(data.message || '验证码已发送，请使用最后一次申请的验证码。', 'success');
             gradeAlertsSyncFormControls();
-            focusUiElement(gradeAlertsGetEl('grade-alerts-code'));
+            focusUiElement(codeInput);
             void refreshGradeAlerts({ silent: true, preserveForm: true, keepFeedback: true });
             return;
         }
@@ -875,7 +881,7 @@ export async function gradeAlertsSendCode() {
         if (retryCooldown) {
             gradeAlertsStartCooldown(retryCooldown);
         }
-        gradeAlertsSetFormError(data?.message || '验证码发送失败，请检查邮箱地址后重试。');
+        gradeAlertsSetFormError(data?.message || '暂时无法确认发送结果，请先查看邮箱，稍后再试。');
         gradeAlertsSyncFormControls();
     } catch (error) {
         if (error?.name === 'AbortError' || !isCurrent()) return;
@@ -895,15 +901,16 @@ export async function gradeAlertsSubmitEnable(event) {
     const consentInput = gradeAlertsGetEl('grade-alerts-consent');
 
     const email = String(emailInput?.value || '').trim();
-    const code = String(codeInput?.value || '').trim();
+    const code = String(codeInput?.value || '').trim()
+        .replace(/[０-９]/g, digit => String.fromCharCode(digit.charCodeAt(0) - 0xfee0));
     const consent = Boolean(consentInput?.checked);
     const includeScores = Boolean(includeScoresInput?.checked);
 
     const emailError = gradeAlertsValidateEmail(email);
     const codeError = !code
         ? '请输入邮件中收到的验证码。'
-        : code.length < 4
-            ? '验证码长度不足，请核对邮件中的验证码。'
+        : !/^[0-9]{6}$/.test(code)
+            ? '请输入 6 位数字验证码。'
             : '';
     const consentError = consent ? '' : '请先勾选同意授权，再开启出分提醒。';
 
@@ -966,7 +973,7 @@ export async function gradeAlertsSubmitEnable(event) {
             return;
         }
 
-        gradeAlertsSetFormError(data?.message || '开启失败，请核对验证码后重试。');
+        gradeAlertsSetFormError(data?.message || '暂时无法确认设置结果，请刷新页面后确认提醒状态。');
         gradeAlertsSyncFormControls();
     } catch (error) {
         if (error?.name === 'AbortError' || !isCurrent()) return;
