@@ -326,7 +326,7 @@
 :where(body.urp-app) :is(.evaluation-container, .feedback-container, .member-container, .lab-wrap, .grades-dashboard-main) h2 { font-size: var(--ui-text-title); font-weight: 680; line-height: 1.35; }
 :where(body.urp-app) :is(.feedback-hero, .member-page-head, .lab-heading, .grades-dashboard-header) { margin-bottom: var(--ui-space-6); }
 :where(body.urp-app) .action-bar { gap: 10px; margin-block: 24px; padding-bottom: 24px; border-bottom: 1px solid var(--ui-line); }
-:where(body.urp-app) :is(.evaluation-course, .exam-card, .feedback-new-box, .feedback-item, .lab-card, .member-plan-card, .invitation-card) {
+:where(body.urp-app) :is(.exam-card, .feedback-new-box, .feedback-item, .lab-card, .member-plan-card, .invitation-card) {
     border: 1px solid var(--ui-line);
     border-radius: var(--ui-radius);
     background: var(--ui-surface);
@@ -667,8 +667,6 @@
 :where(body.urp-app) .feedback-form-status:empty { min-height: 0; margin: 0; }
 :where(body.urp-app, body.urp-admin) .empty-state-icon { color: var(--ui-subtle); opacity: 1; }
 :where(body.urp-app, body.urp-admin) .empty-state-icon svg { width: 28px; height: 28px; }
-:where(body.urp-app) .evaluation-success-icon svg { width: 32px; height: 32px; }
-:where(body.urp-app) .evaluation-success { padding: 40px 24px; border: 1px solid var(--ui-line); border-radius: var(--ui-radius); background: var(--ui-surface); }
 /* More is a touch-friendly settings surface, not another dashboard. */
 :where(body.urp-app) .more-heading h2 { font-weight: 680; font-size: 28px; }
 :where(body.urp-app) .more-account-card {

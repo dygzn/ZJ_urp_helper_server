@@ -582,7 +582,55 @@
                 </div>
             </div>
 
-            <div id="page-evaluation" class="page"><div class="page-access-gate" data-page-access-gate hidden></div><div class="evaluation-container"><h2>教学评估</h2><p class="page-section-desc">查询待评课程，支持一键提交默认评教。</p><div class="action-bar"><button class="btn-secondary" id="do-eval-btn" type="button" onclick="checkUnevaluatedCourses()">查询待评课程</button><button class="btn-primary" id="one-click-eval-btn" type="button" onclick="oneClickEvaluation()">一键评教</button></div><div id="evaluation-result" class="evaluation-result"></div></div></div>
+            <div id="page-evaluation" class="page">
+                <div class="page-access-gate" data-page-access-gate hidden></div>
+                <div class="evaluation-container">
+                    <h2>教学评估</h2>
+                    <div class="evaluation-layout">
+                        <section class="evaluation-panel evaluation-courses" aria-labelledby="evaluation-courses-heading">
+                            <header class="evaluation-header">
+                                <h3 id="evaluation-courses-heading">本学期待评课程</h3>
+                                <button class="btn-secondary" id="do-eval-btn" type="button" aria-controls="evaluation-result" onclick="checkUnevaluatedCourses()">查询待评课程</button>
+                            </header>
+                            <div id="evaluation-result" class="evaluation-result" role="region" aria-label="评教结果" aria-live="polite" tabindex="-1"></div>
+                            <div class="evaluation-intro">
+                                <img src="{{ static_versioned('images/evaluation.webp') }}" alt="" width="480" height="439" loading="lazy">
+                                <strong>先核对课程和教师</strong>
+                                <p>查询只显示待评清单，不会提交评价。</p>
+                            </div>
+                        </section>
+                        <div class="evaluation-side">
+                            <section class="evaluation-panel evaluation-quick" aria-labelledby="evaluation-quick-heading">
+                                <h3 id="evaluation-quick-heading">
+                                    <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><use href="#home-icon-evaluation"/></svg>
+                                    批量评教
+                                </h3>
+                                <p id="evaluation-scope">确认后自动查询本学期待评课程，为所有待评教师提交默认好评。</p>
+                                <p class="evaluation-warning" id="evaluation-warning">
+                                    <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-warning"/></svg>
+                                    提交后不可撤销
+                                </p>
+                                <button class="btn-primary" id="one-click-eval-btn" type="button" aria-describedby="evaluation-scope evaluation-warning" onclick="oneClickEvaluation()">一键评教</button>
+                            </section>
+                            <section class="evaluation-panel evaluation-help" aria-labelledby="evaluation-help-heading">
+                                <h3 id="evaluation-help-heading">常见问题</h3>
+                                <details>
+                                    <summary>为什么没有待评课程？</summary>
+                                    <p>可能已全部评完，或当前不在学校的评教时间内。请核对学校通知中的开放时间。</p>
+                                </details>
+                                <details>
+                                    <summary>可以单独给一位教师打分吗？</summary>
+                                    <p>本站只支持批量提交默认好评。如需逐位打分或填写评语，请前往学校教务系统。</p>
+                                </details>
+                                <details>
+                                    <summary>评教后怎么查成绩？</summary>
+                                    <p>回到「成绩查询」重新查询。若仍提示评教未完成，可在这里再查一次待评课程。</p>
+                                </details>
+                            </section>
+                        </div>
+                    </div>
+                </div>
+            </div>
 
             <div id="page-service-status" class="page">
                 <div class="service-status-container">

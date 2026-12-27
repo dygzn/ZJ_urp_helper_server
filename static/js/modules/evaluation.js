@@ -11,6 +11,34 @@ export function mountEvaluation() {
 }
 export function unmountEvaluation() { resources.dispose(); }
 
+function showConfirmedProgress(resultDiv, message) {
+    resultDiv.className = 'evaluation-result';
+    resultDiv.innerHTML = `<div class="loading">${escapeHtml(message)}</div>`;
+    // A long list may have collapsed above the visible part of the page.
+    resultDiv.focus?.({ preventScroll: true });
+    resultDiv.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+}
+
+function showEvaluationMessage(resultDiv, message, empty = false) {
+    const icon = empty ? 'book-open-check' : 'circle-check';
+    resultDiv.className = empty ? 'evaluation-result result-empty' : 'evaluation-result result-success';
+    resultDiv.innerHTML = `
+        <div class="evaluation-success">
+            <svg class="evaluation-success-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <use href="/static/icons/lucide.svg#${icon}"/>
+            </svg>
+            <p class="evaluation-success-message">${escapeHtml(message || '当前没有待评课程')}</p>
+        </div>`;
+}
+
+function evaluationRows(courses) {
+    return courses.map(course => `
+        <li class="evaluation-course">
+            <span class="evaluation-course-name">${escapeHtml(course['未评课程'])}</span>
+            <span class="evaluation-course-teacher">教师: ${escapeHtml(course['教师'])}</span>
+        </li>`).join('');
+}
+
 export async function doFullEvaluation() {
     const operation = resources.capture();
     const scope = resources.capture();
@@ -20,7 +48,8 @@ export async function doFullEvaluation() {
     await operation.wait(checkLoginStatus());
     if (!scope.isActive()) return;
     const btn = document.getElementById('do-eval-btn');
-    const restoreButton = () => { btn.disabled = false; btn.textContent = '完成教学评估'; };
+    const originalLabel = btn.textContent;
+    const restoreButton = () => { btn.disabled = false; btn.textContent = originalLabel; };
     const releaseButton = operation.addCleanup(restoreButton);
     btn.disabled = true; btn.textContent = '评估中...';
     resultDiv.className = 'evaluation-result';
@@ -33,30 +62,23 @@ export async function doFullEvaluation() {
         if (!data.success) {
             resultDiv.className = 'evaluation-result result-error';
             resultDiv.textContent = data.message || '查询失败';
-            btn.disabled = false; btn.textContent = '完成教学评估'; return;
+            return;
         }
 
         if (!data.has_courses) {
-            resultDiv.className = 'evaluation-result result-success';
-            resultDiv.innerHTML = `<div class="evaluation-success"><div class="evaluation-success-icon"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="/static/icons/lucide.svg#circle-check"/></svg></div><div class="evaluation-success-message">${escapeHtml(data.message || '没有未评估的课程')}</div></div>`;
-            btn.disabled = false; btn.textContent = '完成教学评估'; return;
+            showEvaluationMessage(resultDiv, data.message, true);
+            return;
         }
 
-        // 显示找到的课程
-        let coursesHtml = '<div class="evaluation-course-preview">';
-        data.courses.forEach(course => {
-            coursesHtml += `<div class="evaluation-course evaluation-course-compact"><span class="evaluation-course-name">${escapeHtml(course['未评课程'])}</span><span class="evaluation-course-teacher evaluation-course-teacher-inline">教师: ${escapeHtml(course['教师'])}</span></div>`;
-        });
-        coursesHtml += '</div>';
-        resultDiv.innerHTML = coursesHtml + '<div class="loading">正在提交评教...</div>';
+        resultDiv.innerHTML = `<ol class="evaluation-course-preview">${evaluationRows(data.courses)}</ol>
+            <div class="loading">正在提交评教...</div>`;
 
         const evalResponse = await operation.wait(resources.fetch('/api/evaluation', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Device-ID': getDeviceId() }, body: JSON.stringify({ courses: data.courses }) }));
         const evalData = await operation.wait(evalResponse.json());
 
         if (evalData.success) {
             state.unevaluatedCoursesData = [];
-            resultDiv.className = 'evaluation-result result-success';
-            resultDiv.innerHTML = `<div class="evaluation-success"><div class="evaluation-success-icon"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="/static/icons/lucide.svg#circle-check"/></svg></div><div class="evaluation-success-message">${escapeHtml(evalData.message || '评估成功')}</div></div>`;
+            showEvaluationMessage(resultDiv, evalData.message || '评估成功');
         } else {
             resultDiv.className = 'evaluation-result result-error';
             resultDiv.textContent = evalData.message || '评价失败';
@@ -90,8 +112,7 @@ export async function checkUnevaluatedCourses() {
                 displayUnevaluatedCourses(data.courses);
             } else {
                 state.unevaluatedCoursesData = [];
-                resultDiv.className = 'evaluation-result result-success';
-                resultDiv.innerHTML = `<div class="evaluation-success"><div class="evaluation-success-icon"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="/static/icons/lucide.svg#circle-check"/></svg></div><div class="evaluation-success-message">${escapeHtml(data.message)}</div></div>`;
+                showEvaluationMessage(resultDiv, data.message, true);
             }
         } else {
             resultDiv.className = 'evaluation-result result-error';
@@ -107,12 +128,14 @@ export async function checkUnevaluatedCourses() {
 export function displayUnevaluatedCourses(courses) {
     const resultDiv = document.getElementById('evaluation-result');
     resultDiv.className = 'evaluation-result';
-    let html = '<div class="unevaluated-courses"><h3 class="evaluation-courses-title">未评估课程列表</h3>';
-    courses.forEach(course => {
-        html += `<div class="evaluation-course"><div class="evaluation-course-name evaluation-course-heading">${escapeHtml(course['未评课程'])}</div><div class="evaluation-course-teacher">教师: ${escapeHtml(course['教师'])}</div></div>`;
-    });
-    html += '<div class="evaluation-course-actions"><button class="btn-primary" onclick="doEvaluation()">完成评估</button></div></div>';
-    resultDiv.innerHTML = html;
+    resultDiv.innerHTML = `
+        <ol class="unevaluated-courses">${evaluationRows(courses)}</ol>
+        <div class="evaluation-course-actions">
+            <p class="evaluation-courses-title" id="evaluation-summary">
+                <strong>共 ${courses.length} 项</strong>统一提交默认好评，不可撤销。
+            </p>
+            <button type="button" class="btn-primary" aria-describedby="evaluation-summary" onclick="doEvaluation()">完成评估</button>
+        </div>`;
 }
 
 export async function doEvaluation() {
@@ -133,15 +156,13 @@ export async function doEvaluation() {
         danger: true,
     }));
     if (!confirmed || !scope.isActive()) return;
-    resultDiv.className = 'evaluation-result';
-    resultDiv.innerHTML = '<div class="loading">正在提交评教...</div>';
+    showConfirmedProgress(resultDiv, '正在提交评教...');
     try {
         const response = await operation.wait(resources.fetch('/api/evaluation', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Device-ID': getDeviceId() }, body: JSON.stringify({ courses }) }));
         const data = await operation.wait(response.json());
         if (data.success) {
             state.unevaluatedCoursesData = [];
-            resultDiv.className = 'evaluation-result result-success';
-            resultDiv.innerHTML = `<div class="evaluation-success"><div class="evaluation-success-icon"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="/static/icons/lucide.svg#circle-check"/></svg></div><div class="evaluation-success-message">${escapeHtml(data.message || '评价完成')}</div></div>`;
+            showEvaluationMessage(resultDiv, data.message || '评价完成');
         } else {
             resultDiv.className = 'evaluation-result result-error';
             resultDiv.textContent = data.message || '评价失败';
@@ -168,8 +189,7 @@ export async function oneClickEvaluation() {
     const restoreButton = () => { btn.disabled = false; btn.textContent = '一键评教'; };
     const releaseButton = operation.addCleanup(restoreButton);
     btn.disabled = true; btn.textContent = '评教中...';
-    resultDiv.className = 'evaluation-result';
-    resultDiv.innerHTML = '<div class="loading">加载中...</div>';
+    showConfirmedProgress(resultDiv, '加载中...');
     try {
         await operation.wait(checkLoginStatus());
         if (!scope.isActive()) return;
@@ -182,8 +202,7 @@ export async function oneClickEvaluation() {
             btn.disabled = false; btn.textContent = '一键评教'; return;
         }
         if (!data.has_courses) {
-            resultDiv.className = 'evaluation-result result-success';
-            resultDiv.innerHTML = `<div class="evaluation-success"><div class="evaluation-success-icon"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="/static/icons/lucide.svg#circle-check"/></svg></div><div class="evaluation-success-message">没有未评估的课程</div></div>`;
+            showEvaluationMessage(resultDiv, data.message, true);
             btn.disabled = false; btn.textContent = '一键评教'; return;
         }
         resultDiv.innerHTML = '<div class="loading">正在提交评教...</div>';
@@ -191,8 +210,7 @@ export async function oneClickEvaluation() {
         const evalData = await operation.wait(evalResponse.json());
         if (evalData.success) {
             state.unevaluatedCoursesData = [];
-            resultDiv.className = 'evaluation-result result-success';
-            resultDiv.innerHTML = `<div class="evaluation-success"><div class="evaluation-success-icon"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="/static/icons/lucide.svg#circle-check"/></svg></div><div class="evaluation-success-message">${escapeHtml(evalData.message)}</div></div>`;
+            showEvaluationMessage(resultDiv, evalData.message || '评价完成');
         } else {
             resultDiv.className = 'evaluation-result result-error';
             resultDiv.textContent = evalData.message || '评价失败';

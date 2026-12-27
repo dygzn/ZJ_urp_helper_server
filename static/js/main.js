@@ -15,7 +15,7 @@ import * as announcements from './modules/announcements.js';
 import * as miniapp from './modules/miniapp.js';
 import * as feedback from './modules/feedback.js';
 import * as member from './modules/member.js';
-import * as evaluation from './modules/evaluation.js';
+import * as evaluation from './modules/evaluation.js?v=20261228';
 import * as service from './modules/service.js';
 import * as ad from './modules/ad.js';
 import { initializeChatIndicators, mountChat, unmountChat } from './modules/chat.js';

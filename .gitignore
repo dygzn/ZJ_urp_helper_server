@@ -136,6 +136,7 @@ Thumbs.db
 !/tests/test_grade_trend.js
 !/tests/browser_grades_workspace.cjs
 !/tests/browser_grade_evaluation.cjs
+!/tests/browser_evaluation_text.cjs
 !/tests/test_grade_alerts_ui.js
 !/tests/browser_grade_alerts.cjs
 !/tests/browser_grade_alerts_integration.cjs
