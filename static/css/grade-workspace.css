@@ -254,7 +254,9 @@
         justify-content: flex-end;
         min-width: 44px;
     }
-    .gw-sort b { font-size: 15px; font-weight: 500; }
+    .gw-sort svg { flex: none; width: 16px; height: 16px; }
+    .gw-table [aria-sort="ascending"] .gw-sort-down,
+    .gw-table [aria-sort="descending"] .gw-sort-up { opacity: .25; }
     .gw-table th:is([aria-sort="ascending"], [aria-sort="descending"]) .gw-sort { color: var(--ui-accent); }
     .grade-workspace .gw-table td.gw-wait { color: var(--ui-warning); font-size: 13px; font-weight: 540; }
 

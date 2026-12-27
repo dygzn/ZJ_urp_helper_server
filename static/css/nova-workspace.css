@@ -403,7 +403,15 @@
 :where(body.urp-app) .member-plan-list li::before { color: var(--ui-subtle); }
 :where(body.urp-app) .member-plan-list li::marker { color: var(--ui-subtle); }
 
-:where(#page-member) .member-dashboard { display: grid; gap: clamp(16px, 2.5vw, 24px); }
+:where(#page-member) .member-dashboard {
+    --member-gap: clamp(12px, 2vw, 20px);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+    align-items: start;
+    gap: var(--member-gap);
+    overflow-wrap: anywhere;
+}
+:where(#page-member) :is(.member-overview, .member-activity) { grid-column: 1 / -1; }
 :where(#page-member) .member-overview {
     display: flex;
     flex-wrap: wrap;
@@ -427,11 +435,9 @@
 }
 :where(#page-member) .member-offers {
     display: grid;
-    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
-    align-items: start;
-    gap: clamp(14px, 2.2vw, 24px);
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--member-gap);
 }
-:where(#page-member) .member-offer-side { display: grid; gap: 14px; min-width: 0; }
 :where(#page-member) :is(.member-offer, .member-support, .member-activity, .member-dashboard .invitation-card) {
     border: 1px solid var(--ui-line);
     border-radius: var(--ui-radius);
@@ -447,7 +453,7 @@
     gap: 10px 14px;
 }
 :where(#page-member) :is(.member-offer-head, .member-offer-body, .member-support, .member-activity, .member-dashboard .invitation-card) {
-    padding: clamp(16px, 2.6vw, 26px);
+    padding: clamp(14px, 2.2vw, 22px);
 }
 :where(#page-member) .member-offer-head {
     background: var(--ui-accent-soft);
@@ -475,13 +481,19 @@
 :where(#page-member) .member-offer-price span { color: var(--ui-muted); font-size: 12px; }
 :where(#page-member) .member-benefits {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
+    gap: 14px;
     margin: 0;
     padding: 0;
     list-style: none;
 }
-:where(#page-member) .member-benefits li { position: relative; padding-inline-start: 18px; }
+:where(#page-member) .member-benefits li {
+    position: relative;
+    display: grid;
+    grid-template-columns: 5.4em minmax(0, 1fr);
+    gap: 10px;
+    align-items: baseline;
+    padding-inline-start: 18px;
+}
 :where(#page-member) .member-benefits li::before {
     content: "";
     position: absolute;
@@ -493,7 +505,7 @@
     transform: rotate(45deg);
 }
 :where(#page-member) .member-benefits strong { display: block; color: var(--ui-ink); font-size: 14px; }
-:where(#page-member) .member-benefits span { display: block; color: var(--ui-muted); font-size: 12px; line-height: 1.55; }
+:where(#page-member) .member-benefits span { color: var(--ui-muted); font-size: 13px; line-height: 1.55; }
 :where(#page-member) .member-offer-action { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--ui-line); }
 :where(#page-member) .member-offer-action .btn-primary { width: 100%; }
 :where(#page-member) .member-offer-action p { margin: 6px 0 0; font-size: 12px; text-align: center; color: var(--ui-muted); }
@@ -511,33 +523,139 @@
     box-shadow: none;
 }
 :where(#page-member) .member-activity .member-orders-empty { padding: 0; margin: 0; color: var(--ui-muted); text-align: left; }
-:where(#page-member) .member-dashboard .invitation-card { margin: 0; }
-:where(#page-member) .member-dashboard .invitation-card h3 { margin-bottom: 12px; }
+/* 返佣与订单按内容自然增高。先显示邀请方式和余额，再展示阶梯与明细。 */
+:where(#page-member) .member-dashboard .invitation-card {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+}
+:where(#page-member) [id="invitation-earnings-content"] { display: contents; }
+:where(#page-member) .invitation-card h3 { order: -3; }
+:where(#page-member) .invitation-promo { order: -2; color: var(--ui-accent); margin: 5px 0 2px; }
+:where(#page-member) :is(.invitation-link-content, .inviter-info, .earnings-total, .earnings-withdrawn) { order: -1; }
+:where(#page-member) .invitation-link-content { border: 0; padding: 12px 0 0; }
+:where(#page-member) .invitation-link-label { margin-bottom: 5px; }
+:where(#page-member) .invitation-link-row .btn-secondary { flex: none; }
+:where(#page-member) .invitation-link-empty { flex-direction: column; align-items: stretch; }
 :where(#page-member) .member-dashboard .earnings-summary {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: 18px;
+    gap: 12px 16px;
     background: var(--ui-surface-soft);
-    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius-sm);
+    padding: 14px;
+    margin: 0;
 }
-:where(#page-member) .member-dashboard :is(.earnings-row, .order-item, .member-pay-link-row) { gap: 8px; flex-wrap: wrap; }
-:where(#page-member) .member-dashboard .earnings-row-total { border: 0; margin: 0; padding: 5px 0; }
-:where(#page-member) .member-dashboard .earnings-amount { font-variant-numeric: tabular-nums; }
+:where(#page-member) .earnings-summary .earnings-row {
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 2px 6px;
+    color: var(--ui-muted);
+    padding: 0;
+    border: 0;
+    margin: 0;
+    font-weight: 400;
+}
+:where(#page-member) .earnings-row span:last-child { color: var(--ui-ink); font-size: 14px; font-weight: 620; }
 :where(#page-member) .member-dashboard .earnings-total {
     gap: 8px;
     flex-wrap: wrap;
     padding-block: 12px;
 }
-:where(#page-member) .member-dashboard .earnings-total .btn-withdraw { margin-inline-start: auto; min-height: var(--ui-control-height); }
-:where(#page-member) .member-dashboard .invite-hint { background: var(--ui-surface-soft); color: var(--ui-muted); text-align: start; }
-:where(#page-member) .member-dashboard .order-info { flex-wrap: wrap; }
-:where(#page-member) .member-dashboard .invitation-link-input { min-width: 0; }
-@media (max-width: 760px) {
-    :where(#page-member) .member-overview .member-status-panel { width: 100%; }
-    :where(#page-member) .member-offers { grid-template-columns: minmax(0, 1fr); }
+:where(#page-member) .earnings-total .btn-withdraw {
+    margin-inline-start: auto;
+    min-height: var(--ui-control-height);
+    padding-inline: 18px;
+    border-radius: var(--ui-radius-sm);
+    color: var(--ui-on-accent);
+    background: var(--ui-accent);
 }
-@media (max-width: 380px) {
-    :where(#page-member) .member-dashboard .earnings-summary { grid-template-columns: minmax(0, 1fr); }
+:where(#page-member) .earnings-total .btn-withdraw:disabled { cursor: default; }
+:where(#page-member) .earnings-withdrawn { margin-bottom: 6px; }
+:where(#page-member) .member-dashboard .invite-hint {
+    padding: 0;
+    background: transparent;
+    color: var(--ui-muted);
+    text-align: start;
+    line-height: 1.6;
+}
+:where(#page-member) .referral-levels {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding: 0;
+}
+:where(#page-member) .referral-section-title { grid-column: 1 / -1; margin: 16px 0 2px; }
+:where(#page-member) .referral-levels .referral-level-row {
+    margin: 0;
+    flex-wrap: wrap;
+    gap: 2px 4px;
+    padding: 7px 9px;
+    background: var(--ui-surface-soft);
+    border-radius: var(--ui-radius-sm);
+}
+:where(#page-member) .earnings-list { margin-top: 14px; gap: 0; }
+:where(#page-member) :is(.earning-item, .order-item) {
+    gap: 6px 10px;
+    flex-wrap: wrap;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--ui-line);
+    border-radius: 0;
+    background: transparent;
+}
+:where(#page-member) .order-item:last-child { border: 0; padding-bottom: 0; }
+:where(#page-member) .member-dashboard .order-info { flex-wrap: wrap; gap: 8px; }
+:where(#page-member) .member-activity .active-pay-links {
+    border-bottom: 1px solid var(--ui-line);
+    padding-bottom: 6px;
+}
+:where(#page-member) .member-pay-links-title { margin: 0; font-size: 13px; color: var(--ui-muted); }
+:where(#page-member) .member-pay-link-row { font-size: 13px; }
+:where(#page-member) .member-pay-link-row .member-order-pay { margin-inline-start: auto; }
+:where(#page-member) .orders-list { gap: 0; font-variant-numeric: tabular-nums; }
+:where(#page-member) .order-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    padding: 0;
+    background: transparent;
+}
+:where(#page-member) .order-status-paid { color: var(--ui-success); }
+:where(#page-member) .order-status-pending { color: var(--ui-warning); }
+:where(#page-member) .order-status-failed { color: var(--ui-danger); }
+:where(#page-member) :is(.order-time, .earning-time) { color: var(--ui-muted); font-size: 12px; }
+:where(#page-member) .member-dashboard .invitation-link-input { min-width: 0; }
+@media (min-width: 769px) {
+    :where(#page-member) .member-dashboard .order-info {
+        display: grid;
+        grid-template-columns: 1fr 1fr 1.5fr;
+        flex: 1;
+    }
+}
+@media (max-width: 768px) {
+    :where(#page-member) .member-dashboard { grid-template-columns: minmax(0, 1fr); }
+    :where(#page-member) .member-overview .member-status-panel { padding: 0; border: 0; background: transparent; }
+    :where(#page-member) .member-overview .member-term { gap: 6px; }
+    :where(#page-member) .member-benefits { gap: 8px; }
+    :where(#page-member) .member-offer-action { margin-top: 12px; padding-top: 12px; }
+    :where(#page-member) .member-support-note { margin: 6px 0; font-size: 13px; }
+    :where(#page-member) .member-support-action { border: 0; padding-top: 0; }
+}
+@media (max-width: 400px) {
+    :where(#page-member) .member-benefits li { gap: 6px; padding-inline-start: 16px; }
+    :where(#page-member) .member-benefits span { text-wrap: balance; }
+    :where(#page-member) .earnings-summary .earnings-row { flex-direction: column; }
+    :where(#page-member) .referral-levels .referral-level-row { flex-direction: column; }
+    :where(#page-member) .earnings-total:has(.btn-secondary) { display: grid; grid-template-columns: auto 1fr; }
+    :where(#page-member) .earnings-total:has(.btn-secondary) .btn-withdraw { margin: 0; }
+    :where(#page-member) .earnings-total .btn-secondary { justify-self: end; }
+    :where(#page-member) .order-info { width: 100%; }
+    :where(#page-member) .order-status { margin-inline-start: auto; }
+}
+@media (max-width: 359px) {
+    :where(#page-member) .member-benefits span { font-size: 12px; }
 }
 
 :where(body.urp-app) .service-status-text { font-size: 26px; font-weight: 650; line-height: 1.45; }

@@ -679,9 +679,9 @@ function gradeOrder(a, b, direction) {
 }
 
 function sortAttributes(direction) {
-    if (direction < 0) return ['descending', '按分数从低到高排序', '↓'];
-    if (direction > 0) return ['ascending', '恢复教务顺序', '↑'];
-    return ['none', '按分数从高到低排序', '↕'];
+    if (direction < 0) return ['descending', '按分数从低到高排序'];
+    if (direction > 0) return ['ascending', '恢复教务顺序'];
+    return ['none', '按分数从高到低排序'];
 }
 
 function cycleGradesSort(button) {
@@ -691,17 +691,16 @@ function cycleGradesSort(button) {
     const items = Array.from(body.rows, row => ({
         row, index: Number(row.dataset.index), score: row.dataset.score,
     }));
-    const [order, label, arrow] = sortAttributes(direction);
+    const [order, label] = sortAttributes(direction);
     items.sort((a, b) => gradeOrder(a, b, direction));
     body.replaceChildren(...items.map(item => item.row));
     button.closest('th').setAttribute('aria-sort', order);
     button.setAttribute('aria-label', label);
-    button.querySelector('b').textContent = arrow;
 }
 
 export function gradesBuildSimpleTable(grades, heading = '课程名称') {
     const hasCredit = grades.some(grade => String(grade.credit ?? '').trim());
-    const [order, label, arrow] = sortAttributes(gradeView.sort);
+    const [order, label] = sortAttributes(gradeView.sort);
     const items = grades.map((grade, index) => ({grade, index, score:String(grade.score ?? '').trim()}));
     if (gradeView.sort) items.sort((a, b) => gradeOrder(a, b, gradeView.sort));
     const rows = items.map(({grade, index, score}) => {
@@ -710,7 +709,14 @@ export function gradesBuildSimpleTable(grades, heading = '课程名称') {
     }).join('');
     return `<div class="gw-box"><table class="grades-table grades-course-table gw-table"><thead><tr>
         <th scope="col">${escapeHtml(heading)}</th>${hasCredit ? '<th scope="col">学分</th>' : ''}
-        <th scope="col" aria-sort="${order}"><button class="gw-sort" type="button" aria-label="${label}">成绩<b aria-hidden="true">${arrow}</b></button></th>
+        <th scope="col" aria-sort="${order}">
+            <button class="gw-sort" type="button" aria-label="${label}">成绩
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path class="gw-sort-up" d="m4.5 6 3.5-3.5L11.5 6"/>
+                    <path class="gw-sort-down" d="m4.5 10 3.5 3.5 3.5-3.5"/>
+                </svg>
+            </button>
+        </th>
     </tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 

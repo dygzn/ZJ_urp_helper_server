@@ -4393,8 +4393,8 @@ width: 67vw;
     filter: blur(5px);
 }
 
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.header, .sidebar, .desktop-menu-items, .mobile-bottom-nav, .evaluation-container, .feedback-container, .member-container, .lab-card, .service-intro-card, .service-status-card, .service-offer-card, .service-process-step, .page-access-gate, .feedback-new-box, .member-plan-card, .feedback-item, .exam-card, .announcement-card, .service-contact-popover, .header-ad-detail, .header-ad-card, .gpa-info-card, .gpa-detail-card, .more-account-card),
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-member) :is(.member-container, .member-plan-card, .member-status-panel, .active-pay-links, .member-orders-content, .invitation-card),
+:where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.header, .sidebar, .desktop-menu-items, .mobile-bottom-nav, .evaluation-container, .feedback-container, .lab-card, .service-intro-card, .service-status-card, .service-offer-card, .service-process-step, .page-access-gate, .feedback-new-box, .member-plan-card, .feedback-item, .exam-card, .announcement-card, .service-contact-popover, .header-ad-detail, .header-ad-card, .gpa-info-card, .gpa-detail-card, .more-account-card),
+:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-member) :is(.member-offer, .member-support, .invitation-card, .member-activity),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) :is(.event-card, .home-agenda-list, .home-state, .home-feature-card, .home-member-banner),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.grades-kpi-strip, .grades-table-panel, .grades-query-toolbar .grades-query-menu),
 :where(html[data-ui-template="glass"]) :where(body.urp-admin) :is(.admin-header, .tabs, .config-section, .ud-section, .ud-cards, .member-table-wrap, .request-card, .announcement-card, .wechat-binding-card, .commission-summary-card, .member-form-card, .ad-editor-fields, .ad-editor aside, .login-box),
@@ -4522,8 +4522,7 @@ background: var(--glass-inset-fill);
     border-radius: 16px;
 }
 
-:where(html[data-ui-template="glass"]) :where(body.urp-app) .feedback-container .feedback-new-box,
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-member) .member-container :is(.member-plan-card, .member-status-panel, .active-pay-links, .member-orders-content, .invitation-card) {
+:where(html[data-ui-template="glass"]) :where(body.urp-app) .feedback-container .feedback-new-box {
 -webkit-backdrop-filter: none;
     backdrop-filter: none;
 }

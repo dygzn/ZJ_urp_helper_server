@@ -139,6 +139,12 @@ async function check(page) {
     }
     await page.setViewportSize({width:390,height:844});
 
+    // 避免 iOS 把表头的文本箭头渲染成彩色表情，点图标也应能排序。
+    const sortIcon = sort.locator('svg[aria-hidden="true"]');
+    assert.equal((await sort.textContent()).trim(), '成绩');
+    const strengths = () => sortIcon.locator('path').evaluateAll(paths =>
+        paths.map(path => Number(getComputedStyle(path).opacity)));
+    assert.deepEqual(await strengths(), [1, 1]);
     // Numeric sorting, text last, then restore the published order without querying again.
     const queries = requestsFor('latest_summary').length;
     for (const [order, expected] of [
@@ -146,8 +152,10 @@ async function check(page) {
         ['ascending',['76.5','88','100','优秀']],
         ['none',['88','优秀','100','76.5']],
     ]) {
-        await sort.click();
+        await sortIcon.tap();
         assert.equal(await table.locator('th[aria-sort]').getAttribute('aria-sort'),order);
+        const [up, down] = await strengths();
+        assert.ok(order === 'descending' ? down > up : order === 'ascending' ? up > down : up === down);
         assert.deepEqual(await scores(),expected);
     }
     assert.equal(requestsFor('latest_summary').length,queries);
