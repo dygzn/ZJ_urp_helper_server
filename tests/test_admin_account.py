@@ -166,8 +166,8 @@ class AdminAccountTests(unittest.TestCase):
                 old = self.proof().value
                 with patch('routes.admin_routes.update_config', return_value={}) as update:
                     def write():
-                        return self.client.post('/api/admin/config/member_page', headers=DEVICE,
-                                                json={'member_page_enabled': False})
+                        return self.client.post('/api/admin/config/grades_member', headers=DEVICE,
+                                                json={'grades_require_member': False})
                     self.assertEqual(write().status_code, 200)
                     self.assertTrue(self.client.post('/api/request_rebind', headers=DEVICE).json['success'])
                     self.assertIsNone(self.proof())

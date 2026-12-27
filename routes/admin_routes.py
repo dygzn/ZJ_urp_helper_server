@@ -35,6 +35,7 @@ admin_bp = Blueprint('admin_bp', __name__)
 def _public_config(config):
     """返回管理员前端可见的配置，不把数据库密码发回浏览器。"""
     public = dict(config or {})
+    public.pop('member_page_enabled', None)
     # 不回传已退役的网关密钥或旧线路字段。
     public = {k: v for k, v in public.items() if not k.startswith(('vpn_', 'admin_vpn_'))}
     if 'urp_routing' in public:
@@ -535,19 +536,6 @@ def admin_set_grades_member_required():
     update_config(lambda config: config.update(grades_require_member=require_member))
     message = '查成绩已设置为需要会员' if require_member else '查成绩已设置为无需会员'
     return jsonify(success=True, message=message, grades_require_member=require_member)
-
-
-@admin_bp.route('/api/admin/config/member_page', methods=['POST'])
-@require_admin
-def admin_set_member_page_enabled():
-    data = request.get_json() or {}
-    enabled = data.get('member_page_enabled') if isinstance(data, dict) else None
-    if not isinstance(enabled, bool):
-        return jsonify({'success': False, 'message': '前端充值页面开关必须是布尔值'}), 400
-
-    update_config(lambda config: config.update(member_page_enabled=enabled))
-    message = '前端充值页面已开启' if enabled else '前端充值页面已隐藏'
-    return jsonify(success=True, message=message, member_page_enabled=enabled)
 
 
 @admin_bp.route('/api/admin/config/url', methods=['POST'])

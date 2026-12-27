@@ -86,7 +86,7 @@ set +a
 
 仅加载自己维护的可信环境文件。systemd 部署时使用下文的 `EnvironmentFile` 注入变量；终端中的变量不会自动传给系统服务。
 
-当前生产启动会校验前四项变量，关闭前端会员入口也不会跳过支付配置校验。尚未接入支付时，可用 `FLASK_DEBUG=1` 在本机进行开发联调；不要用虚构商户配置作为正式支付部署方案。
+生产启动时会校验前四项变量，包括支付配置。尚未接入支付时，可用 `FLASK_DEBUG=1` 在本机进行开发联调；不要用虚构商户配置作为正式支付部署方案。
 
 保管并备份加密密钥。更换或丢失 `URP_CREDENTIAL_KEY` 会导致已有加密密码无法解密；多个实例应使用相同的密钥。
 
@@ -108,7 +108,6 @@ set +a
   "server_url": "https://urp-helper.example.com",
   "semester_start": "2026-09-01",
   "grades_require_member": false,
-  "member_page_enabled": false,
   "database": {
     "type": "sqlite",
     "sqlite_path": "data/urp_helper.db"
@@ -122,7 +121,7 @@ set +a
 - 在后台「系统配置 → 教务登录线路」维护教务地址和线路。连接方式由 `transport` 指定，可用值为 `zerotier`、`v5vpn` 和 `auto`。原有 `urp_urls` 仅用于兼容未配置 `urp_routing` 的部署。
 - 新登录按当前并发数和近一分钟的尝试量选择线路。登录成功后，实时教务操作继续沿用对应来源的 Cookie。主动登录共用 3 秒期限，提交前连接失败可换线，提交后不会向其他线路重复发送表单。只有当前模式下所有启用线路都在本次尝试中确认不可用或仍处于故障冷却期，才校验已保存的账号密码。
 - 同一台服务器的 worker 默认共享 `data/urp_routing.db`。可通过 `URP_ROUTING_DB_PATH` 指定同机共享的 SQLite 文件。线路使用记录滚动保留两天，统计不保存学号、密码或 Cookie。多台独立服务器上的统计和分配各自计算。
-- 上例关闭成绩会员限制并隐藏会员入口，仍需满足生产启动的环境变量要求。
+- 上例允许普通用户查询成绩。会员充值入口始终显示。
 
 ### 适配其他学校的 URP
 
@@ -386,7 +385,7 @@ log_format urp '$remote_addr [$time_local] "$request_method $urp_log_uri $server
 
 ### 会员支付
 
-当前支付接口地址和协议位于 `constants.py`、`services/member_service.py` 与 `routes/member_routes.py`。更换支付服务商需要同步适配下单、签名、通知和金额校验。设置正确的 `server_url`，确保公网可访问 `/api/member/pay_notify` 和 `/api/member/pay_return`。联调完成后按需在后台开启会员入口及成绩会员限制。
+当前支付接口地址和协议位于 `constants.py`、`services/member_service.py` 与 `routes/member_routes.py`。更换支付服务商需要同步适配下单、签名、通知和金额校验。设置正确的 `server_url`，确保公网可访问 `/api/member/pay_notify` 和 `/api/member/pay_return`。联调完成后可按需在后台设置成绩查询是否需要会员。
 
 ### 会员出成绩邮件提醒
 

@@ -41,9 +41,11 @@ test('late responses cannot replace member details or edit a renewal', async () 
 });
 
 test('权限加载失败时开关保持禁用，保存成功不会弹出错误', async () => {
-    const fields = Object.fromEntries(['grades-member-required','member-page-enabled','grades-member-status',
-        'member-page-status','permissions-status'].map(id=>[id,{}]));
-    const controls = [fields['grades-member-required'], fields['member-page-enabled']];
+    const html = fs.readFileSync(path.join(__dirname, '../templates/admin.html'), 'utf8');
+    assert.doesNotMatch(html, /member-page-enabled|显示前端充值页面/);
+    const fields = Object.fromEntries(['grades-member-required','grades-member-status',
+        'permissions-status'].map(id=>[id,{}]));
+    const controls = [fields['grades-member-required']];
     const alerts = [];
     const context = vm.createContext({
         document: {

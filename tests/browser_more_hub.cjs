@@ -376,12 +376,14 @@ async function checkLateResponses(page, more, writes) {
                 assert.equal(await more.locator('.home-feature-badge:visible').count(),3);
                 await checkAccount(page,more,true);
             });
+        // 旧配置即使关闭了充值页，各入口也应照常可用。
         await withMore(browser, {member:false}, async (page,more) => {
-            assert.ok(await more.locator('#more-member-strip').isHidden());
-            assert.equal(await more.locator('.home-feature-badge:visible').count(),0);
+            assert.ok(await more.locator('#more-member-strip').isVisible());
+            assert.equal(await more.locator('.home-feature-badge:visible').count(),3);
             await more.locator('#more-account-manage').click();
             await page.locator('#more-account-modal').waitFor();
-            assert.equal(await page.locator('#more-account-modal').getByText('查看会员权益').count(),0);
+            await page.locator('#more-account-modal').getByText('查看会员权益').click();
+            await page.locator('#page-member.active #member-buy').waitFor();
         });
         console.log('更多页通过账号隐私、换绑取消、配置开关、公告、外观、安装、工具导航与五套主题明暗布局验证');
     } finally {await browser.close();}

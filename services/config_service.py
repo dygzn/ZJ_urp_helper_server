@@ -291,7 +291,6 @@ def get_config(*, fresh=False):
         ],
         'semester_start': '2026-03-02',
         'grades_require_member': True,
-        'member_page_enabled': True,
         'database': {
             'type': 'sqlite',
             'sqlite_path': 'data/urp_helper.db',
@@ -307,7 +306,6 @@ def get_config(*, fresh=False):
     config = load_json_file(CONFIG_FILE, default_config)
     if not isinstance(config, dict):
         return default_config
-    config.setdefault('member_page_enabled', True)
     if not fresh and has_request_context():
         request.environ[cache_key] = copy.deepcopy(config)
     return config

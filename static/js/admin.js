@@ -647,7 +647,6 @@ async function loadConfig() {
     if (permissions) {
         controls.forEach(control => { control.disabled = true; });
         document.getElementById('grades-member-status').textContent = '';
-        document.getElementById('member-page-status').textContent = '';
     }
     const status = document.getElementById(adminView === 'permissions' ? 'permissions-status' : 'system-config-status');
     if (status) status.textContent = '';
@@ -683,15 +682,6 @@ function displayMemberPermissions(config) {
         gradesMemberRequired.checked = required;
         if (gradesMemberStatus) {
             gradesMemberStatus.textContent = required ? '当前：需要基础会员' : '当前：无需会员';
-        }
-    }
-    const memberPageEnabled = document.getElementById('member-page-enabled');
-    const memberPageStatus = document.getElementById('member-page-status');
-    if (memberPageEnabled) {
-        const enabled = config.member_page_enabled !== false;
-        memberPageEnabled.checked = enabled;
-        if (memberPageStatus) {
-            memberPageStatus.textContent = enabled ? '当前：显示' : '当前：隐藏';
         }
     }
 }
@@ -863,49 +853,6 @@ async function handleUpdateGradesMemberRequired() {
             status.textContent = '保存失败';
         }
         console.error('保存查成绩权限失败:', error);
-        showAdminToast('网络错误，请重试', 'error');
-    } finally {
-        checkbox.disabled = false;
-    }
-}
-
-async function handleUpdateMemberPageEnabled() {
-    const checkbox = document.getElementById('member-page-enabled');
-    const status = document.getElementById('member-page-status');
-    if (!checkbox) return;
-
-    const enabled = !!checkbox.checked;
-    checkbox.disabled = true;
-    if (status) {
-        status.textContent = '保存中...';
-    }
-
-    try {
-        const response = await adminFetch('/api/admin/config/member_page', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ member_page_enabled: enabled })
-        });
-        const data = await response.json();
-        if (response.ok && data.success) {
-            if (status) {
-                status.textContent = enabled ? '当前：显示（刷新前端后生效）' : '当前：隐藏（刷新前端后生效）';
-            }
-        } else {
-            checkbox.checked = !enabled;
-            if (status) {
-                status.textContent = '保存失败';
-            }
-            showAdminToast(data.message || '保存失败', 'error');
-        }
-    } catch (error) {
-        checkbox.checked = !enabled;
-        if (status) {
-            status.textContent = '保存失败';
-        }
-        console.error('保存前端充值页面显示设置失败:', error);
         showAdminToast('网络错误，请重试', 'error');
     } finally {
         checkbox.disabled = false;

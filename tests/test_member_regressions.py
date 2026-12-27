@@ -129,16 +129,18 @@ def test_config_reloads_after_snapshot_and_hides_password(panel, tmp_path, monke
     app, post = panel
     path = tmp_path / 'config.json'
     monkeypatch.setattr(config_service, 'CONFIG_FILE', path)
-    path.write_text(json.dumps({'database': {'mysql': {'password': 'private-value'}}}))
+    path.write_text(json.dumps({'member_page_enabled': False, 'database': {'mysql': {'password': 'private-value'}}}))
+    assert post('config/member_page', member_page_enabled=True).status_code == 404
+    public = app.test_client().get('/api/admin/config', headers={'X-Admin-Key': 'test-admin'}).json['config']
+    assert 'member_page_enabled' not in public and 'password' not in public['database']['mysql']
     assert post('config/grades_member', grades_require_member='false').status_code == 400
     with app.test_request_context():
         config_service.get_config()
-        assert post('config/member_page', member_page_enabled=False).json['success']
+        response = post('config/grades_member', grades_require_member=False)
+        assert response.json['success'] and b'private-value' not in response.data
         config_service.update_config(lambda cfg: cfg.update(semester_start='2030-04-01'))
-    response = post('config/grades_member', grades_require_member=False)
-    assert response.json['success'] and b'private-value' not in response.data
     saved = json.loads(path.read_text(encoding='utf8'))
-    assert not saved['member_page_enabled'] and not saved['grades_require_member']
+    assert saved['grades_require_member'] is False
     assert saved['semester_start'] == '2030-04-01'
     assert saved['database']['mysql']['password'] == 'private-value'
 
