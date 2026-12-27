@@ -287,10 +287,7 @@ async function runScenario(browser, width, colorScheme, captureScreenshots = fal
         await page.locator('#admin-key').fill('sysconfig-test-key');
         await page.locator('#admin-login-form button[type="submit"]').click();
         await page.locator('#admin-panel').waitFor();
-        if (await page.locator('.admin-nav-toggle').isVisible()) {
-            await page.locator('.admin-nav-toggle').click();
-        }
-        await page.getByRole('tab', { name: '系统配置' }).click();
+        await page.getByRole('tab', { name: '系统设置' }).click();
 
         // 1. 首屏直接看到「教务线路状态总览」，无 URL 编辑表单，每条启用 URL 全页仅出现 1 次
         const table = page.locator('#urp-lines-table');
@@ -308,22 +305,14 @@ async function runScenario(browser, width, colorScheme, captureScreenshots = fal
         // 2. 390px/1440px 绝对零横向滚动溢出
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${width}px 首屏不得出现横向溢出`);
 
-        // 3. 「本学期第一周」常驻可见，数据库配置与归档旧绑定默认折叠且可展开
+        // 3. 学期设置及高级运维从二级视图进入。
+        await page.locator('#tab-semester-button').click();
         assert.equal(await page.locator('#semester-section').isVisible(), true);
         assert.equal(await page.locator('#semester-start').inputValue(), '2026-09-07');
+        await page.locator('#tab-advanced-button').click();
         assert.equal(await page.locator('#advanced-database-details').evaluate(el => el.open), false);
         assert.equal(await page.locator('#advanced-archive-details').evaluate(el => el.open), false);
         assert.match(await page.locator('#database-summary-badge').textContent(), /当前：SQLite 本机/);
-
-        // 4. 9002 明确展示「可达但已隔离」
-        const row9002 = table.locator(`tr.urp-line-row[data-line-url="${URLS[1]}"]`);
-        assert.equal(await row9002.getByText('可达但已隔离', { exact: true }).count(), 1);
-
-        if (captureScreenshots && screenshotDir) {
-            fs.mkdirSync(screenshotDir, { recursive: true });
-            const tag = width >= 1000 ? `desktop-${width}-${colorScheme}` : `mobile-${width}-${colorScheme}`;
-            await page.screenshot({ path: path.join(screenshotDir, `sysconfig-${tag}.png`), fullPage: false });
-        }
 
         // 5. 展开「数据库配置」和「归档旧绑定」手风琴
         await page.locator('#advanced-database-details summary').click();
@@ -335,6 +324,18 @@ async function runScenario(browser, width, colorScheme, captureScreenshots = fal
         assert.equal(await page.locator('#advanced-archive-details').evaluate(el => el.open), true);
         assert.equal(await page.locator('#archive-preview-button').isVisible(), true);
         await page.locator('#advanced-archive-details summary').click();
+
+        await page.locator('#tab-config-button').click();
+        await page.locator('#urp-lines-table').waitFor();
+        // 4. 9002 明确展示「可达但已隔离」
+        const row9002 = table.locator(`tr.urp-line-row[data-line-url="${URLS[1]}"]`);
+        assert.equal(await row9002.getByText('可达但已隔离', { exact: true }).count(), 1);
+
+        if (captureScreenshots && screenshotDir) {
+            fs.mkdirSync(screenshotDir, { recursive: true });
+            const tag = width >= 1000 ? `desktop-${width}-${colorScheme}` : `mobile-${width}-${colorScheme}`;
+            await page.screenshot({ path: path.join(screenshotDir, `sysconfig-${tag}.png`), fullPage: false });
+        }
 
         // 6. 行展开显示完整指标（进行中、今日尝试、超时、其他连接失败、拒登、通道验证详情）
         await row9002.locator('.urp-expand-btn').click();
@@ -422,8 +423,7 @@ async function runScenario(browser, width, colorScheme, captureScreenshots = fal
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
 
         // 12. 离开「系统配置」Tab 清理定时器，切回正常恢复
-        if (await page.locator('.admin-nav-toggle').isVisible()) await page.locator('.admin-nav-toggle').click();
-        await page.getByRole('tab', { name: '个人状态' }).click();
+        await page.getByRole('button', { name: '接单状态', exact: true }).click();
         const timersStopped = await page.evaluate(() => (
             urpVpnCompareState.expiryTimer === null
             && urpVpnCompareState.ttlTickTimer === null
@@ -542,8 +542,7 @@ async function runDrawerSafetyAndOptimisticLockRegression(browser, width, colorS
         await page.locator('#admin-key').fill('sysconfig-test-key');
         await page.locator('#admin-login-form button[type="submit"]').click();
         await page.locator('#admin-panel').waitFor();
-        if (await page.locator('.admin-nav-toggle').isVisible()) await page.locator('.admin-nav-toggle').click();
-        await page.getByRole('tab', { name: '系统配置' }).click();
+        await page.getByRole('tab', { name: '系统设置' }).click();
         await initialGetStarted;
 
         // P1-1a: 首次 GET 在途时打开抽屉 -> 全部控件禁用，且脚本强行触发表单提交也不得取消 GET 或发空列表 PATCH

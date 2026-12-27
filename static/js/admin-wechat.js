@@ -45,3 +45,33 @@ async function loadWechatBindings(page = wechatPage) {
         document.getElementById('wechat-next').disabled = wechatPage * 50 >= result.total;
     } catch (error) { if (requestId === wechatRequest) container.textContent = error.message; }
 }
+
+// 查账号时只读该学号的绑定摘要。解绑和翻页仍统一由微信绑定视图处理。
+async function loadAccountWechat(username, isCurrent) {
+    const panel = document.getElementById('account-wechat');
+    panel.hidden = false;
+    panel.textContent = '正在查询微信绑定…';
+    try {
+        const response = await adminFetch('/api/admin/wechat/bindings?page=1&username=' + encodeURIComponent(username));
+        const result = await response.json();
+        if (!isCurrent()) return;
+        if (!response.ok || !result.success || !Array.isArray(result.data)) throw new Error();
+        panel.textContent = result.total ? `微信绑定 ${result.total} 个` : '暂无微信绑定';
+        if (result.total) {
+            const manage = document.createElement('button');
+            manage.className = 'icon-btn';
+            manage.type = 'button';
+            manage.textContent = '管理该学号的微信绑定';
+            manage.addEventListener('click', () => {
+                if (!isCurrent()) return;
+                document.getElementById('wechat-username-filter').value = username;
+                wechatPage = 1;
+                switchTab('wechat');
+                document.getElementById('tab-wechat-button').focus();
+            });
+            panel.append(manage);
+        }
+    } catch {
+        if (isCurrent()) panel.textContent = '微信绑定查询失败，请刷新重试。';
+    }
+}

@@ -39,3 +39,33 @@ test('late responses cannot replace member details or edit a renewal', async () 
     assert.equal(fields['grant-days'].value, '28');
     assert.equal(fields['grant-type'].value, 'basic');
 });
+
+test('权限加载失败时开关保持禁用，保存成功不会弹出错误', async () => {
+    const fields = Object.fromEntries(['grades-member-required','member-page-enabled','grades-member-status',
+        'member-page-status','permissions-status'].map(id=>[id,{}]));
+    const controls = [fields['grades-member-required'], fields['member-page-enabled']];
+    const alerts = [];
+    const context = vm.createContext({
+        document: {
+            addEventListener() {},
+            getElementById:id=>fields[id],
+            querySelectorAll:()=>controls
+        },
+        window:{},
+        fetch:async()=>({ ok:false,json:async()=>({success:false}) })
+    });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/js/admin.js'), 'utf8'), context);
+    vm.runInContext("adminView='permissions'",context);
+    context.showAdminToast=message=>alerts.push(message);
+    await context.loadConfig();
+    assert.ok(controls.every(input=>input.disabled));
+    assert.match(fields['permissions-status'].textContent,/加载失败/);
+    context.fetch=async()=>({ok:true,json:async()=>({success:true,config:{grades_require_member:false}})});
+    await context.loadConfig();
+    assert.ok(controls.every(input=>!input.disabled));
+    assert.equal(controls[0].checked,false);
+    controls[0].checked=true;
+    await context.handleUpdateGradesMemberRequired();
+    assert.deepEqual(alerts,[]);
+    assert.match(fields['grades-member-status'].textContent,/需要基础会员/);
+});

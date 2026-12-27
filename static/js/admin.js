@@ -136,9 +136,27 @@ document.addEventListener('DOMContentLoaded', function() {
         next.focus();
         next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
-    const nav = document.querySelector('.admin-nav-toggle');
-    const selected = document.querySelector('.tab-btn.active');
-    if (nav && selected) nav.firstElementChild.textContent = selected.textContent.trim();
+    const main = document.getElementById('workspace-main');
+    main.addEventListener('click', event => {
+        const button = event.target.closest('button');
+        if (!button) return;
+        if (button.dataset.tab) switchTab(button.dataset.tab);
+        if (button.dataset.adminView) switchTab(button.dataset.adminView);
+        if (button.dataset.openView) switchTab(button.dataset.openView, button);
+        if (button.matches('[data-refresh-view]')) refreshAdminView();
+        if (button.matches('.admin-return')) {
+            const trigger = overviewTrigger;
+            switchTab('users');
+            trigger?.focus();
+        }
+    });
+    document.getElementById('feedback-filter').addEventListener('change', renderFeedbackList);
+    document.getElementById('withdrawal-filter').addEventListener('change', renderWithdrawals);
+    const narrow = window.matchMedia('(max-width: 900px)');
+    const setOrientation = () => document.getElementById('admin-nav').setAttribute(
+        'aria-orientation', narrow.matches ? 'horizontal' : 'vertical');
+    narrow.addEventListener?.('change', setOrientation);
+    setOrientation();
     initializeUrpRoutingForm();
     restoreAdminLogin();
 });
@@ -276,6 +294,8 @@ function closeAdminSession(reason) {
     ++adminAuthGeneration;
     clearTimeout(adminExpiryTimer);
     stopUrpConfigTimers();
+    AdminOverview.stop();
+    AdminForecast.stop();
     adminSession = null;
     saveAdminKey(null);
     document.getElementById('admin-panel').style.display = 'none';
@@ -286,74 +306,77 @@ function closeAdminSession(reason) {
 }
 
 // ==================== 标签页切换 ====================
-function toggleAdminNavigation(button, open = button.getAttribute('aria-expanded') !== 'true') {
-    button.setAttribute('aria-expanded', String(open));
-    button.lastElementChild.textContent = open ? '收起栏目' : '切换栏目';
-    document.getElementById('admin-nav').classList.toggle('expanded', open);
-}
+let adminView = 'users';
+let overviewTrigger = null;
 
-function switchTab(tabName) {
-    const toggle = document.querySelector('.admin-nav-toggle');
-    if (toggle) {
-        const current = document.querySelector(`.tab-btn[data-tab="${tabName}"]`);
-        if (current) document.getElementById('admin-nav-current').textContent = current.textContent.trim();
-        if (toggle.offsetWidth && !document.activeElement?.matches('.tab-btn:focus-visible')) {
-            toggleAdminNavigation(toggle, false);
-        }
-    }
-    if (tabName !== 'users') {
-        stopUserGrowthRefresh();
-        if (typeof AdminForecast !== 'undefined') AdminForecast.stop();
-    }
-    if (tabName !== 'config') {
+// 主栏目与二级视图共用切换入口。只有正在显示的视图才挂载监听、发起请求。
+function switchTab(name, trigger = null) {
+    const destination = document.getElementById('tab-' + name);
+    const page = destination?.closest('.tab-content');
+    if (!page) return;
+    const tab = page.id.slice(4);
+    const view = page === destination ? page.querySelector('.admin-view') : destination;
+    const next = view?.id.slice(4) || tab;
+
+    if (next !== 'users') AdminOverview.stop();
+    if (next !== 'forecast') AdminForecast.stop();
+    if (next !== 'config') {
         stopUrpConfigTimers();
         const drawer = document.getElementById('urp-lines-drawer');
-        if (drawer?.classList.contains('active')) {
-            adminCloseModal(drawer, false, { force: true });
+        if (drawer?.classList.contains('active')) adminCloseModal(drawer, false, { force: true });
+    }
+    if (next !== 'chat') AdminChat.unmount();
+    if (trigger || page === destination) overviewTrigger = trigger;
+    adminView = next;
+    adminUi.syncTabAriaState(document.querySelectorAll('.tab-btn'), document.querySelectorAll('.tab-content'), tab);
+    document.querySelectorAll('.admin-view').forEach(item => {
+        item.hidden = item !== view;
+        item.classList.toggle('active', item === view);
+    });
+    if (view) {
+        page.querySelectorAll('[data-admin-view]').forEach(button => {
+            button.setAttribute('aria-pressed', String(button.dataset.adminView === next));
+        });
+        page.querySelectorAll('[data-tools]').forEach(item => { item.hidden = item.dataset.tools !== next; });
+        page.querySelector('[data-refresh-view]').hidden = next === 'config' || next === 'chat';
+        page.querySelector('.admin-return').hidden = !overviewTrigger;
+    }
+    if (next === 'feedback' || next === 'withdrawals') {
+        document.getElementById(next === 'feedback' ? 'feedback-filter' : 'withdrawal-filter').value =
+            trigger ? 'pending' : 'all';
+    }
+    if (next === 'payments' && trigger) AdminOverview.selectPeriod('today');
+    refreshAdminView();
+    if (trigger) {
+        if (next === 'chat') {
+            page.classList.add('reports-first');
+            document.getElementById('admin-chat-reports-title').focus();
+        } else {
+            page.querySelector('.admin-return').focus();
         }
-    }
-    if (tabName !== 'chat' && typeof AdminChat !== 'undefined') AdminChat.unmount();
-    const tabBtns = document.querySelectorAll('.tab-btn');
-    const tabContents = document.querySelectorAll('.tab-content');
-    if (adminUi && typeof adminUi.syncTabAriaState === 'function') {
-        adminUi.syncTabAriaState(tabBtns, tabContents, tabName);
     } else {
-        tabBtns.forEach(btn => {
-            const isSelected = btn.dataset.tab === tabName;
-            btn.classList.toggle('active', isSelected);
-            btn.setAttribute('aria-selected', String(isSelected));
-        });
-        tabContents.forEach(content => {
-            const isSelected = content.id === `tab-${tabName}`;
-            content.classList.toggle('active', isSelected);
-        });
+        document.getElementById('tab-content').classList.remove('reports-first');
     }
+}
 
-    // 加载对应数据
-    if (tabName === 'users') {
-        loadUsers();
-    } else if (tabName === 'wechat') {
-        loadWechatBindings();
-    } else if (tabName === 'ad-stats') {
-        loadAdvertisement();
-        loadAdStats();
-    } else if (tabName === 'announcements') {
-        loadAnnouncements();
-    } else if (tabName === 'chat' && typeof AdminChat !== 'undefined') {
-        AdminChat.mount();
-    } else if (tabName === 'service-status') {
-        loadAdminServiceStatus();
-    } else if (tabName === 'feedback') {
-        loadAdminFeedbacks();
-    } else if (tabName === 'activity') {
-        loadTodayActivity();
-    } else if (tabName === 'config') {
-        loadSystemConfig();
-    } else if (tabName === 'members') {
-        refreshMemberPanel();
-        loadConfig();
-    } else if (tabName === 'withdrawals') {
-        refreshWithdrawals();
+function refreshAdminView() {
+    switch (adminView) {
+        case 'users': return loadUsers();
+        case 'members': return refreshMemberPanel();
+        case 'wechat': return loadWechatBindings();
+        case 'expiry': return AdminOverview.refresh('expiry');
+        case 'grades': return AdminOverview.refresh('grades');
+        case 'permissions': case 'semester': case 'advanced': return loadConfig();
+        case 'feedback': return loadAdminFeedbacks();
+        case 'chat': return AdminChat.mount();
+        case 'announcements': return loadAnnouncements();
+        case 'ad-stats': loadAdvertisement(); return loadAdStats();
+        case 'payments': return AdminOverview.refresh('payments');
+        case 'withdrawals': return loadAdminWithdrawals();
+        case 'commission': return loadCommissionStats();
+        case 'forecast': return AdminForecast.refresh();
+        case 'config': return loadSystemConfig();
+        case 'service-status': return loadAdminServiceStatus();
     }
 }
 
@@ -447,9 +470,8 @@ async function saveAdminServiceStatus(event) {
     }
 }
 
-// ==================== 用户统计仪表盘 ====================
+// ==================== 绑定归档 ====================
 
-let userStatsData = null;
 let bindingArchivePreview = null;
 let bindingArchiveBatch = null;
 
@@ -539,46 +561,6 @@ async function executeBindingArchive() {
     }
 }
 
-let userChartMode = 'new';
-
-let usersPending = null;
-let userGrowthTimer = null;
-let userStatsClockOffset = null;
-
-function isUserGrowthVisible() {
-    return adminSession && document.visibilityState !== 'hidden'
-        && document.getElementById('tab-users').classList.contains('active');
-}
-
-function stopUserGrowthRefresh() {
-    if (userGrowthTimer !== null) clearTimeout(userGrowthTimer);
-    userGrowthTimer = null;
-}
-
-function scheduleUserGrowthRefresh() {
-    stopUserGrowthRefresh();
-    if (userStatsClockOffset === null || !isUserGrowthVisible()) return;
-    // 用服务端快照校准浏览器时钟，只在北京时间下一个零点读取一次。
-    const beijingTime = Date.now() + userStatsClockOffset + 8 * 3600000;
-    const untilMidnight = 86400000 - beijingTime % 86400000;
-    userGrowthTimer = setTimeout(() => {
-        userGrowthTimer = null;
-        if (isUserGrowthVisible()) return loadUsers();
-    }, untilMidnight);
-}
-
-document.addEventListener('visibilitychange', () => {
-    if (!isUserGrowthVisible()) return stopUserGrowthRefresh();
-    if (userStatsClockOffset === null || !userStatsData) return;
-    const beijingTime = Date.now() + userStatsClockOffset + 8 * 3600000;
-    const today = new Date(beijingTime).toISOString().slice(0, 10);
-    if (today !== userStatsData.date) {
-        loadUsers();
-    } else {
-        scheduleUserGrowthRefresh();
-    }
-});
-
 document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
         stopUrpConfigTimers();
@@ -591,55 +573,6 @@ document.addEventListener('visibilitychange', () => {
         syncUrpCooldownButton();
     }
 });
-
-function loadUsers() {
-    if (typeof AdminForecast !== 'undefined') AdminForecast.refresh();
-    if (usersPending) return usersPending;
-    stopUserGrowthRefresh();
-    const container = document.getElementById('users-list');
-    const status = document.getElementById('users-stats-status');
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
-    container.innerHTML = '<div class="loading">加载中</div>';
-    status.textContent = '正在刷新用户统计...';
-    usersPending = (async () => {
-        try {
-            const response = await adminFetch('/api/admin/users', {
-                cache: 'no-store', signal: controller.signal
-            });
-            const raw = await response.text();
-            let data;
-            try {
-                data = JSON.parse(raw);
-            } catch (_) {
-                const snippet = raw.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
-                throw new Error(`接口返回的不是 JSON，HTTP ${response.status}：${snippet || raw.slice(0, 300)}`);
-            }
-            if (!response.ok || !data.success) throw new Error(data.message || '加载失败');
-            userStatsData = data;
-            renderUserDashboard();
-            if (!data.generated_at) {
-                status.textContent = '已刷新用户统计。';
-                return;
-            }
-            userStatsClockOffset = Date.parse(data.generated_at) - Date.now();
-            const time = new Intl.DateTimeFormat('zh-CN', {
-                timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-                hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
-            }).format(new Date(data.generated_at));
-            status.textContent = `统计截至：${time}（北京时间）`;
-            scheduleUserGrowthRefresh();
-        } catch (error) {
-            const message = error.name === 'AbortError' ? '请求超时，请刷新重试' : error.message || '加载失败';
-            container.innerHTML = `<p style="text-align:center;color:var(--error);">${escapeHtml(message)}</p>`;
-            status.textContent = '刷新失败，请点击刷新重试。';
-        } finally {
-            clearTimeout(timeout);
-            usersPending = null;
-        }
-    })();
-    return usersPending;
-}
 
 async function loadAdStats() {
     const container = document.getElementById('ad-stats');
@@ -666,205 +599,38 @@ function renderAdStats(stats) {
     const clicks = Number(stats.total_clicks) || 0;
     const copies = Number(stats.total_copies) || 0;
     const dismissals = Number(stats.total_dismissals) || 0;
-    const clickRate = Number(stats.click_through_rate) || 0;
-    const detailRate = Number(stats.detail_conversion_rate) || 0;
-    const overallRate = Number(stats.overall_conversion_rate) || 0;
+    const perHundred = (n, base) => base ? (n * 100 / base).toFixed(1) + ' 次' : '无法计算';
     const copyUsernames = Array.isArray(stats.copy_usernames) ? stats.copy_usernames : [];
     const daily = Array.isArray(stats.daily) ? stats.daily : [];
+    const recentDismissals = daily.reduce((sum, item) => sum + (Number(item.dismissals) || 0), 0);
     const rows = daily.slice().reverse().map(item => {
         const date = escapeHtml(String(item.date || '-'));
         const dayImpressions = Number(item.impressions) || 0;
         const dayClicks = Number(item.clicks) || 0;
         const dayCopies = Number(item.copies) || 0;
-        return `<div class="ad-stats-row"><span class="ad-stats-row-date">${date}</span><span class="ad-stats-row-metrics"><span>展示 ${dayImpressions}</span><span>点击 ${dayClicks}</span><strong>复制 ${dayCopies}</strong></span></div>`;
+        return `<div class="ad-stats-row"><span class="ad-stats-row-date">${date}</span><span class="ad-stats-row-metrics"><span>展示 ${dayImpressions}</span><span>点击 ${dayClicks}</span><strong>复制 ${dayCopies}</strong><span>关闭 ${Number(item.dismissals) || 0}</span></span></div>`;
     }).join('');
 
     const copyUsers = copyUsernames.map(username => (
         `<span class="ad-copy-user">${escapeHtml(String(username))}</span>`
     )).join('');
 
-    container.innerHTML = `<div class="ud-cards ad-stats-cards">
-        <div class="ud-card"><div class="ud-card-value">${impressions}</div><div class="ud-card-label">广告展示</div></div>
-        <div class="ud-card ud-card-blue"><div class="ud-card-value">${clicks}</div><div class="ud-card-label">详情点击 · 横幅点击率 ${clickRate}%</div></div>
-        <div class="ud-card ud-card-green"><div class="ud-card-value">${copies}</div><div class="ud-card-label">微信复制 · 详情转化率 ${detailRate}%</div></div>
-        <div class="ud-card"><div class="ud-card-value">${overallRate}%</div><div class="ud-card-label">完整转化率</div></div>
-    </div>
-    <div class="ud-section ad-stats-section">
-        <div class="ud-section-header"><span class="ud-section-title">最近 14 天</span><span class="ad-stats-hint">关闭 ${dismissals} 次 · 漏斗次数按天汇总</span></div>
-        <div class="ad-stats-daily">${rows || '<div class="empty-state"><div class="empty-state-text">暂无广告记录</div></div>'}</div>
-    </div>
-    <div class="ud-section ad-stats-section">
-        <div class="ud-section-header"><span class="ud-section-title">曾复制的学号</span><span class="ad-stats-hint">共 ${copyUsernames.length} 人 · 每个学号只显示一次</span></div>
-        <div class="ad-copy-users">${copyUsers || '<div class="empty-state"><div class="empty-state-text">暂时还没有学号记录</div></div>'}</div>
-    </div>`;
-}
-
-function renderUserDashboard() {
-    const { total, daily } = userStatsData;
-    const container = document.getElementById('users-list');
-
-    if (total === 0) {
-        container.innerHTML = '<div class="empty-state"><div class="empty-state-text">暂无用户，无法计算会员率</div></div>';
-        return;
-    }
-
-    // 以本次服务端快照的北京时间日期为准，不使用浏览器时钟划分统计日。
-    const today = userStatsData.date || new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
-    }).format(new Date());
-    const anchor = Date.parse(`${today}T00:00:00Z`);
-    const dayBefore = days => new Date(anchor - days * 86400000).toISOString().slice(0, 10);
-    const todayNew = (daily.find(d => d.date === today) || {}).count || 0;
-    const cutWeek = dayBefore(6);
-    const cutMonth = dayBefore(29);
-    const weekNew = daily.filter(d => d.date >= cutWeek && d.date <= today).reduce((s, d) => s + d.count, 0);
-    const monthNew = daily.filter(d => d.date >= cutMonth && d.date <= today).reduce((s, d) => s + d.count, 0);
-
-    // ── 概况卡片 ──
-    let html = `<div class="ud-cards">
-        <div class="ud-card">
-            <div class="ud-card-value">${total}</div>
-            <div class="ud-card-label">总用户</div>
+    container.innerHTML = `<section class="ud-section ad-stats-section">
+        <div class="report-heading"><h3>广告累计表现</h3><span class="report-note">按事件计次，同一人可重复操作</span></div>
+        <div class="paid-metrics">
+            <div>展示<strong>${impressions} 次</strong></div>
+            <div>详情点击<strong>${clicks} 次</strong></div>
+            <div>复制联系信息<strong>${copies} 次</strong></div>
+            <div>关闭<strong>${dismissals} 次</strong></div>
         </div>
-        <div class="ud-card ud-card-green">
-            <div class="ud-card-value">+${todayNew}</div>
-            <div class="ud-card-label">今日新增</div>
-        </div>
-        <div class="ud-card ud-card-blue">
-            <div class="ud-card-value">+${weekNew}</div>
-            <div class="ud-card-label">近 7 日</div>
-        </div>
-        <div class="ud-card ud-card-orange">
-            <div class="ud-card-value">+${monthNew}</div>
-            <div class="ud-card-label">近 30 日</div>
-        </div>
-    </div>`;
-
-    if (userStatsData.membership_growth) {
-        const growth = userStatsData.membership_growth;
-        const delta = typeof growth.delta === 'number' ? growth.delta : (growth.current - growth.previous);
-        const deltaText = `${delta > 0 ? '+' : ''}${delta} 人`;
-        const rate = growth.rate === null ? '—' : `${growth.rate > 0 ? '+' : ''}${growth.rate.toFixed(1)}%`;
-        const baselineLabel = growth.baseline_date ? escapeHtml(growth.baseline_date) : '7 天前';
-        const desc = growth.rate === null
-            ? `7 天前（${baselineLabel} 日终）有效会员为 0，无法计算增长率。当前共 ${growth.current} 位有效会员，近 7 日净增 ${deltaText}。`
-            : `按当前有效会员总数对比 7 天前（${baselineLabel} 日终）有效会员总数计算（含新开通、续费重开、到期失效及后台调整）。`;
-        html += `<section class="ud-section member-growth" aria-labelledby="member-growth-title">
-            <div class="ud-section-header"><span class="ud-section-title" id="member-growth-title">近 7 日会员增长</span></div>
-            <div class="member-growth-values"><strong>${rate}</strong><span>近 7 日增长 <b>${deltaText}</b></span><span>当前会员 <b>${growth.current} 人</b></span><span>7 天前 <b>${growth.previous} 人</b></span></div>
-            <p class="config-desc">${desc}</p>
-        </section>`;
-    }
-
-    // ── 增长趋势 ──
-    const N = 14;
-    const chartData = [];
-    const firstDay = dayBefore(N - 1);
-    const counts = new Map(daily.map(d => [d.date, d.count]));
-    let cumulative = daily.filter(d => d.date < firstDay).reduce((sum, d) => sum + d.count, 0);
-    for (let i = N - 1; i >= 0; i--) {
-        const date = dayBefore(i);
-        const count = counts.get(date) || 0;
-        cumulative += count;
-        chartData.push({ date, count, total: cumulative });
-    }
-
-    const isNew   = userChartMode === 'new';
-    const vals    = chartData.map(d => isNew ? d.count : d.total);
-    const maxVal  = Math.max(...vals, 1);
-    const minVal  = isNew ? 0 : Math.min(...vals);
-    const range   = maxVal - minVal || 1;
-
-    html += `<div class="ud-section">
-        <div class="ud-section-header">
-            <span class="ud-section-title">增长趋势</span>
-            <div class="ud-toggle" role="group" aria-label="增长趋势视图">
-                <button type="button" data-chart-mode="new" aria-pressed="${isNew}" class="${isNew ? 'active':''}" onclick="switchChartMode('new')">每日新增</button>
-                <button type="button" data-chart-mode="total" aria-pressed="${!isNew}" class="${!isNew ? 'active':''}" onclick="switchChartMode('total')">累计总量</button>
-            </div>
-        </div>`;
-
-    if (isNew) {
-        html += `<div class="ud-bar-chart">`;
-        chartData.forEach(d => {
-            const h = (d.count / maxVal * 100).toFixed(1);
-            const label = d.date.substring(5).replace('-', '/');
-            html += `<div class="ud-col">
-                <div class="ud-col-label">${d.count > 0 ? '+'+d.count : ''}</div>
-                <div class="ud-col-track"><div class="ud-col-bar" style="height:${h}%"></div></div>
-                <div class="ud-col-date">${label}</div>
-            </div>`;
-        });
-        html += `</div>`;
-    } else {
-        // SVG 折线图 — 固定 viewBox 宽高，等比缩放
-        const svgW = 560, svgH = 168;
-        const pad  = { t: 32, b: 28, l: 16, r: 16 };
-        const plotW = svgW - pad.l - pad.r;
-        const plotH = svgH - pad.t - pad.b;
-
-        const pts = chartData.map((d, i) => {
-            const x = pad.l + (i / (N - 1)) * plotW;
-            const y = pad.t + plotH - ((d.total - minVal) / range) * plotH;
-            return { x: +x.toFixed(2), y: +y.toFixed(2), val: d.total, date: d.date.substring(5).replace('-', '/') };
-        });
-        const line = pts.map(p => `${p.x},${p.y}`).join(' ');
-        const area = `${pts[0].x},${svgH - pad.b} ${line} ${pts[pts.length-1].x},${svgH - pad.b}`;
-
-        html += `<svg class="ud-line-svg" viewBox="0 0 ${svgW} ${svgH}">
-            <defs>
-                <linearGradient id="lg" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="var(--ui-accent)" stop-opacity="0.18"/>
-                    <stop offset="100%" stop-color="var(--ui-accent)" stop-opacity="0"/>
-                </linearGradient>
-            </defs>
-            <polygon points="${area}" fill="url(#lg)"/>
-            <polyline points="${line}" fill="none" stroke="var(--ui-accent)" stroke-width="2" stroke-linejoin="round"/>
-            ${pts.map(p => `<circle cx="${p.x}" cy="${p.y}" r="3.5" fill="var(--ui-accent)"><title>${p.date}：${p.val}</title></circle>`).join('')}
-            ${pts.map((p, i) => i % 2 === 0 ? `<text x="${p.x}" y="${svgH - 6}" text-anchor="middle" fill="var(--ui-subtle)" font-size="12">${p.date}</text>` : '').join('')}
-            ${pts.map((p, i) => `<text x="${p.x}" y="${p.y - (i % 2 === 0 ? 8 : 20)}" text-anchor="middle" fill="var(--ui-muted)" font-size="12">${p.val}</text>`).join('')}
-        </svg>`;
-    }
-    html += `</div>`;
-
-    // 饼图只负责人数构成，右侧文字同时提供准确人数和会员率。
-    const grades = userStatsData.membership_rates?.grades;
-    if (Array.isArray(grades) && grades.length) {
-        const colors = ['#2055a2', '#4b77b5', '#7698c5', '#9db5d3', '#c1cfe1', '#536982', '#8a9ba9', '#a4adbb'];
-        const gradeTotal = grades.reduce((sum, grade) => sum + grade.users, 0);
-        let offset = 0;
-        const segments = grades.map((grade, index) => {
-            const start = offset;
-            offset += gradeTotal ? grade.users / gradeTotal * 100 : 0;
-            return `${colors[index % colors.length]} ${start}% ${offset}%`;
-        });
-        const rows = grades.map((grade, index) => {
-            const label = grade.grade ? `${grade.grade} 级` : '未识别';
-            const rate = grade.users ? `${(grade.members / grade.users * 100).toFixed(1)}%` : '—';
-            return `<div class="grade-stat-row">
-                <span class="grade-stat-name"><span class="grade-stat-swatch" style="background:${colors[index % colors.length]}" aria-hidden="true"></span>${escapeHtml(label)}</span>
-                <span>${grade.users} 人</span><span>会员 ${grade.members} / ${grade.users} 人</span><strong>${rate}</strong>
-            </div>`;
-        }).join('');
-        html += `<section class="ud-section grade-stats" aria-labelledby="grade-stats-title">
-            <div class="ud-section-header"><span class="ud-section-title" id="grade-stats-title">年级人数分布与会员率</span></div>
-            <p class="config-desc">饼图显示各年级人数占比；会员率为有效会员数 ÷ 该年级用户数。年级依据学号推断。</p>
-            <div class="grade-stats-content">
-                <div class="grade-pie" role="img" aria-label="年级人数分布，具体人数见下方列表" style="background:conic-gradient(${segments.join(',')})"><div><strong>${gradeTotal}</strong><span>总用户</span></div></div>
-                <div class="grade-stats-list">${rows}</div>
-            </div>
-        </section>`;
-    } else {
-        html += '<div class="ud-section grade-stats"><p class="config-desc">年级统计暂不可用，请刷新重试。</p></div>';
-    }
-
-    container.innerHTML = html;
-}
-
-function switchChartMode(mode) {
-    userChartMode = mode;
-    renderUserDashboard();
-    document.querySelector?.(`.ud-toggle button[data-chart-mode="${mode}"]`)?.focus?.({ preventScroll: true });
+        <p class="report-note">每百次展示的点击次数 ${perHundred(clicks, impressions)}，复制次数 ${perHundred(copies, impressions)}。每百次点击的复制次数 ${perHundred(copies, clicks)}。</p>
+        <details class="trend-list"><summary>最近 14 天 · 关闭 ${recentDismissals} 次</summary>
+            <div class="ad-stats-daily">${rows || '暂无广告记录'}</div>
+        </details>
+        <details class="trend-list"><summary>曾复制的学号 · 累计去重 ${copyUsernames.length} 人</summary>
+            <div class="ad-copy-users">${copyUsers || '暂无学号记录'}</div>
+        </details>
+    </section>`;
 }
 
 // ==================== 系统配置管理 ====================
@@ -873,31 +639,43 @@ function loadSystemConfig({ userInitiated = false } = {}) {
     loadUrpRouting({ userInitiated });
 }
 
+let configRequest = 0;
 async function loadConfig() {
-    const status = document.getElementById('system-config-status');
+    const version = ++configRequest;
+    const permissions = adminView === 'permissions';
+    const controls = document.querySelectorAll('#tab-permissions input');
+    if (permissions) {
+        controls.forEach(control => { control.disabled = true; });
+        document.getElementById('grades-member-status').textContent = '';
+        document.getElementById('member-page-status').textContent = '';
+    }
+    const status = document.getElementById(adminView === 'permissions' ? 'permissions-status' : 'system-config-status');
     if (status) status.textContent = '';
     try {
         const response = await adminFetch('/api/admin/config');
 
         const data = await response.json();
 
-        if (data.success) {
-            displayConfig(data.config);
-        } else {
-            if (status) status.textContent = '数据库、学期及功能设置加载失败，请刷新。';
-        }
-    } catch (error) {
-        console.error('加载配置失败:', error);
-        if (status) status.textContent = '数据库、学期及功能设置加载失败，请刷新。';
+        if (version !== configRequest) return;
+        if (!response.ok || !data.success || !data.config) throw new Error();
+        displayConfig(data.config, permissions);
+        if (permissions) controls.forEach(control => { control.disabled = false; });
+    } catch {
+        if (version === configRequest && status) status.textContent = '设置加载失败，请刷新重试。';
     }
 }
 
-function displayConfig(config) {
+function displayConfig(config, permissions = false) {
+    if (permissions) return displayMemberPermissions(config);
     // 填充学期起始日期
     const semesterInput = document.getElementById('semester-start');
     if (semesterInput && config.semester_start) {
         semesterInput.value = config.semester_start;
     }
+    fillDatabaseConfig(config.database || {});
+}
+
+function displayMemberPermissions(config) {
     const gradesMemberRequired = document.getElementById('grades-member-required');
     const gradesMemberStatus = document.getElementById('grades-member-status');
     if (gradesMemberRequired) {
@@ -916,10 +694,7 @@ function displayConfig(config) {
             memberPageStatus.textContent = enabled ? '当前：显示' : '当前：隐藏';
         }
     }
-    fillDatabaseConfig(config.database || {});
 }
-
-
 
 function fillDatabaseConfig(database) {
     const type = database.type || 'sqlite';
@@ -1088,9 +863,9 @@ async function handleUpdateGradesMemberRequired() {
             status.textContent = '保存失败';
         }
         console.error('保存查成绩权限失败:', error);
+        showAdminToast('网络错误，请重试', 'error');
     } finally {
         checkbox.disabled = false;
-        showAdminToast('网络错误，请重试', 'error');
     }
 }
 
@@ -3052,35 +2827,34 @@ async function deleteAnnouncement(id) {
 // ==================== 反馈管理 ====================
 let currentReplyFeedbackId = null;
 
+let feedbackItems = null;
+let feedbackRequest = 0;
 async function loadAdminFeedbacks() {
-    const listDiv = document.getElementById('feedback-list');
-    listDiv.innerHTML = '<div class="loading">加载中...</div>';
-
+    const request = ++feedbackRequest;
+    const list = document.getElementById('feedback-list');
+    feedbackItems = null;
+    list.innerHTML = '<div class="loading">加载中...</div>';
     try {
         const response = await adminFetch('/api/admin/feedback');
-
         const data = await response.json();
-
-        if (data.success) {
-            if (data.feedbacks && data.feedbacks.length > 0) {
-                displayAdminFeedbacks(data.feedbacks);
-            } else {
-                listDiv.innerHTML = `
-                    <div class="empty-state">
-                        <div class="empty-state-icon">
-                            <svg class="ui-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="/static/icons/lucide.svg#message-square"/></svg>
-                        </div>
-                        <div class="empty-state-text">暂无反馈</div>
-                    </div>
-                `;
-            }
-        } else {
-            listDiv.innerHTML = '<p style="text-align:center;color:var(--error);">加载失败</p>';
-        }
-    } catch (error) {
-        console.error('加载反馈失败:', error);
-        listDiv.innerHTML = '<p style="text-align:center;color:var(--error);">加载失败</p>';
+        if (request !== feedbackRequest) return;
+        if (!response.ok || !data.success || !Array.isArray(data.feedbacks)) throw new Error();
+        const lastTime = item => item.replies?.at(-1)?.create_time || item.create_time || '';
+        feedbackItems = data.feedbacks.sort((a,b) => lastTime(b).localeCompare(lastTime(a)));
+        renderFeedbackList();
+    } catch {
+        if (request === feedbackRequest) list.textContent = '加载失败，请刷新重试。';
     }
+}
+
+function renderFeedbackList() {
+    if (!feedbackItems) return;
+    const pending = document.getElementById('feedback-filter').value === 'pending';
+    const items = pending ? feedbackItems.filter(item => item.needs_reply === true) : feedbackItems;
+    if (items.length) return displayAdminFeedbacks(items);
+    const empty = pending && feedbackItems.some(item => item.needs_reply == null)
+        ? '部分反馈状态未知，请查看全部反馈。' : pending ? '暂无待跟进反馈' : '暂无反馈';
+    document.getElementById('feedback-list').textContent = empty;
 }
 
 function displayAdminFeedbacks(feedbacks) {
@@ -3101,6 +2875,7 @@ function displayAdminFeedbacks(feedbacks) {
         const content = element('div', 'announcement-content');
         content.append(element('strong', '', '1楼', 'color:var(--accent);font-size:12px;'),
             element('div', '', fb.content ?? '', 'margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere;'));
+        if (fb.needs_reply === true) header.prepend(element('span', 'feedback-pending', '待跟进'));
         card.append(header, content);
         (fb.replies || []).forEach((reply, index) => {
             const isAdmin = reply.username === '管理员';
@@ -3220,57 +2995,18 @@ function escapeHtmlAttr(text) {
     return text.replace(/'/g, "\\'").replace(/"/g, '\\"');
 }
 
-// ==================== 今日活跃 ====================
-
-let activityPending = null;
-
-function loadTodayActivity() {
-    if (activityPending) return activityPending;
-    const count = document.getElementById('today-active-count');
-    const sources = ['web', 'miniprogram', 'app', 'unknown'];
-    const status = document.getElementById('today-activity-status');
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
-    count.textContent = '-';
-    sources.forEach(source => { document.getElementById(`today-active-${source}`).textContent = '-'; });
-    status.textContent = '加载中...';
-    activityPending = (async () => {
-        try {
-            const response = await adminFetch('/api/admin/activity/today', {
-                cache: 'no-store', signal: controller.signal
-            });
-            const result = await response.json();
-            if (!response.ok || !result.success) throw new Error(result.message || '读取失败');
-            count.textContent = result.data.active_users;
-            sources.forEach(source => { document.getElementById(`today-active-${source}`).textContent = result.data.sources[source]; });
-            status.textContent = `统计日期：${result.data.date}（北京时间）`;
-        } catch (error) {
-            status.textContent = '今日活跃统计加载失败，请点击刷新重试。';
-        } finally {
-            clearTimeout(timeout);
-            activityPending = null;
-        }
-    })();
-    return activityPending;
-}
-
 // ==================== 会员管理 ====================
 let memberExpiry = null;
-let expiryController = null;
 let memberQueryId = 0;
 let memberDetail = null;
 let pendingGrant = null;
-
-function showMemberView(button) {
-    document.querySelectorAll('.member-views button').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
-    document.querySelectorAll('.member-pane').forEach(panel => { panel.hidden = panel.dataset.pane !== button.dataset.view; });
-    if (button.dataset.view === 'report') loadMemberExpiry();
-}
 
 function hideMemberActions() {
     memberDetail = null;
     const form = document.querySelector?.('.member-grant-form');
     if (form) form.hidden = true;
+    const bindings = document.getElementById('account-wechat');
+    if (bindings) bindings.hidden = true;
     const history = document.getElementById('member-history');
     if (history) {
         history.hidden = true;
@@ -3287,38 +3023,8 @@ function resetMemberQuery() {
 }
 
 function refreshMemberPanel(username = '') {
-    if ((username || !document.querySelector('[data-pane="lookup"]').hidden)
-        && (!username || document.getElementById('grant-username').value.trim() === username)) {
-        loadAdminMembers(username);
-    }
-    if (!document.querySelector('[data-pane="report"]').hidden) loadMemberExpiry();
-}
-
-async function loadMemberExpiry() {
-    const report = document.getElementById('expiry-report');
-    expiryController?.abort();
-    const controller = new AbortController();
-    expiryController = controller;
-    const timeout = setTimeout(() => controller.abort(), 10000);
-    memberExpiry = null;
-    report.textContent = '正在统计会员到期时间…';
-    try {
-        const response = await adminFetch('/api/admin/members/expiry', {
-            cache: 'no-store', signal: controller.signal
-        });
-        const result = await response.json();
-        if (controller !== expiryController) return;
-        if (!response.ok || !result.success) throw new Error();
-        memberExpiry = result.data;
-        renderMemberExpiry();
-    } catch {
-        if (controller !== expiryController) return;
-        memberExpiry = null;
-        report.textContent = '到期分布加载失败，请点击刷新重试。';
-    } finally {
-        clearTimeout(timeout);
-        if (controller === expiryController) expiryController = null;
-    }
+    if (username && document.getElementById('grant-username').value.trim() !== username) return;
+    loadAdminMembers(username);
 }
 
 function renderMemberExpiry() {
@@ -3347,7 +3053,7 @@ function renderMemberExpiry() {
             `<div>${name}<strong>${value}</strong></div>`).join('')}</div>
         ${active ? `<div class="expiry-bars">${bars}</div>` : '<p>暂无有效会员</p>'}
         <div class="config-desc">占比按有效会员计算。30 天内含 7 天内到期人数。${note}。</div>
-        ${unbound ? `<div class="config-desc">有效会员中有 ${unbound} 人无历史绑定记录，不计入用户统计页的会员人数。</div>` : ''}
+        ${unbound ? `<div class="config-desc">有效会员中有 ${unbound} 人无历史绑定记录，未计入按绑定账号统计的净增及年级分布。</div>` : ''}
         <div class="config-desc">截至 ${time}（北京时间）· 按会员表每人统计一次，不含已撤销记录${invalid ? ` · 到期时间异常 ${invalid} 人，已排除` : ''}</div>`;
 }
 
@@ -3360,10 +3066,11 @@ async function loadAdminMembers(usernameArg = '') {
     const isCurrent = () => queryId === memberQueryId && input.value.trim() === username;
 
     if (!username) {
-        listDiv.textContent = '查询后可查看到期时间、办理续费或撤销会员。';
+        listDiv.textContent = '输入学号，查看会员、近期订单和微信绑定。';
         return;
     }
 
+    if (typeof loadAccountWechat === 'function') loadAccountWechat(username, isCurrent);
     listDiv.innerHTML = '<div class="loading">\u67e5\u8be2\u4e2d...</div>';
     try {
         const resp = await adminFetch(`/api/admin/members?username=${encodeURIComponent(username)}`);
@@ -3383,6 +3090,15 @@ async function loadAdminMembers(usernameArg = '') {
 function queryAdminMember() {
     document.getElementById('grant-member-msg').textContent = '';
     loadAdminMembers();
+}
+
+// 旧订单无时区的时间就是北京时间，显式时区需转换后再关联收支日期。
+function orderTime(value) {
+    if (!value) return '时间未知';
+    const iso = String(value);
+    return /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso)
+        ? formatBeijingTimestamp(iso) || '时间未知'
+        : iso.slice(0,19).replace('T',' ');
 }
 
 function renderAdminMemberDetail(data) {
@@ -3406,7 +3122,7 @@ function renderAdminMemberDetail(data) {
             : `<span class="member-status-expired">${status.invalid_expiry ? '到期时间异常' : '已过期'}</span>`;
         memberRows += `
             <div class="withdraw-history-item"><span>\u4f1a\u5458\u7c7b\u578b</span><strong>${typeMap[member.member_type] || escapeHtml(member.member_type)}</strong></div>
-            <div class="withdraw-history-item"><span>\u5230\u671f\u65f6\u95f4</span><strong>${status.expire_time ? status.expire_time.slice(0, 19).replace('T', ' ') + '（北京时间）' : '-'}</strong></div>
+            <div class="withdraw-history-item"><span>\u5230\u671f\u65f6\u95f4</span><strong>${status.expire_time ? escapeHtml(status.expire_time.slice(0, 19).replace('T', ' ')) + '（北京时间）' : '-'}</strong></div>
             <div class="withdraw-history-item"><span>\u5f00\u901a\u65f6\u95f4</span><strong>${member.create_time ? escapeHtml(member.create_time.slice(0, 19).replace('T', ' ')) : '-'}</strong></div>`;
     } else {
         memberRows += '<div class="withdraw-history-item"><span>\u4f1a\u5458\u72b6\u6001</span><strong>\u6682\u65e0\u4f1a\u5458\u8bb0\u5f55</strong></div>';
@@ -3416,9 +3132,11 @@ function renderAdminMemberDetail(data) {
     if (data.recent_orders && data.recent_orders.length) {
         ordersHtml = data.recent_orders.map(o => `
             <div class="withdraw-history-item">
-                <span>${typeMap[o.member_type] || escapeHtml(o.member_type || '-')} \u00a5${o.amount || '0'}</span>
+                <span>${typeMap[o.member_type] || escapeHtml(o.member_type || '-')} \u00a5${escapeHtml(o.amount || '0')}</span>
                 <strong>${escapeHtml(({ paid: '已支付', pending: '待支付', failed: '已失效' })[o.status] || o.status || '-')}</strong>
-                <span class="commission-muted">${o.create_time ? o.create_time.slice(0, 10) : ''}</span>
+                <span class="commission-muted">订单号 ${escapeHtml(o.order_no || '未知')}</span>
+                <span class="commission-muted">下单 ${escapeHtml(orderTime(o.create_time))}</span>
+                ${o.status === 'paid' ? `<span class="commission-muted">支付 ${escapeHtml(orderTime(o.pay_time))}</span>` : ''}
             </div>`).join('');
     }
 
@@ -3549,8 +3267,8 @@ let cachedAdminWithdrawals = new Map();
 const pendingWithdrawalReviews = new Set();
 
 function refreshWithdrawals() {
-    loadAdminWithdrawals();
-    loadCommissionStats();
+    if (adminView === 'withdrawals') loadAdminWithdrawals();
+    if (adminView === 'commission') loadCommissionStats();
 }
 
 async function reconcileCommission(button) {
@@ -3569,56 +3287,71 @@ async function reconcileCommission(button) {
     }
 }
 
+let withdrawalRequest = 0;
+let withdrawalItems = null;
+
 async function loadAdminWithdrawals() {
+    const request = ++withdrawalRequest;
+    withdrawalItems = null;
     const listDiv = document.getElementById('withdrawals-list');
     listDiv.innerHTML = '<div class="loading">加载中...</div>';
     try {
         const resp = await adminFetch('/api/admin/withdrawals');
         const data = await resp.json();
-        if (!data.success) { listDiv.innerHTML = `<p style="color:var(--error);">${escapeHtml(data.message || '加载失败')}</p>`; return; }
-        const items = data.data;
-        cachedAdminWithdrawals = new Map();
-        if (!items.length) { listDiv.innerHTML = '<div class="empty-state">暂无提现申请</div>'; return; }
-        const statusMap = { pending: '待审核', approved: '已通过', rejected: '已拒绝' };
-        const statusClass = { pending: 'status-pending', approved: 'status-approved', rejected: 'status-rejected' };
-        let html = '<div class="member-table-wrap"><table class="member-table"><thead><tr><th>申请人</th><th>收款信息</th><th>提现金额</th><th>佣金情况</th><th>状态</th><th>时间</th><th>操作</th></tr></thead><tbody>';
-        for (const w of items) {
-            cachedAdminWithdrawals.set(Number(w.id), w);
-            const amount = parseFloat(w.amount) || 0;
-            const earned = parseFloat(w.earned) || 0;
-            const withdrawn = parseFloat(w.withdrawn) || 0;
-            const availableAfter = parseFloat(w.available_after) || 0;
-            html += `<tr>
-                <td data-label="申请人"><div class="commission-user">${escapeHtml(w.username)}</div></td>
-                <td data-label="收款信息">
-                    <div class="withdraw-payee">${escapeHtml(w.real_name)}</div>
-                    <div class="commission-muted">${escapeHtml(w.alipay_account)}</div>
-                </td>
-                <td data-label="提现金额"><strong>¥${amount.toFixed(2)}</strong></td>
-                <td data-label="佣金情况">
-                    <div class="commission-mini-grid">
-                        <span>累计 ¥${earned.toFixed(2)}</span>
-                        <span>已占用 ¥${withdrawn.toFixed(2)}</span>
-                        <span>通过后剩 ¥${availableAfter.toFixed(2)}</span>
-                    </div>
-                </td>
-                <td data-label="状态"><span class="admin-status-pill ${statusClass[w.status] || ''}">${escapeHtml(statusMap[w.status] || w.status)}</span></td>
-                <td data-label="时间">
-                    <div>${escapeHtml(w.create_time ? w.create_time.slice(0, 16) : '')}</div>
-                    ${w.review_time ? `<div class="commission-muted">审核 ${escapeHtml(w.review_time.slice(0, 16))}</div>` : ''}
-                </td>
-                <td data-label="操作">${w.status === 'pending' ? `
-                    <button class="btn-sm btn-success" type="button" onclick="approveWithdrawal(${Number(w.id)})">通过</button>
-                    <button class="btn-sm btn-danger" type="button" onclick="rejectWithdrawal(${Number(w.id)})">拒绝</button>
-                ` : '-'}</td>
-            </tr>`;
-        }
-        html += '</tbody></table></div>';
-        listDiv.innerHTML = html;
+        if (request !== withdrawalRequest) return;
+        if (!data.success || !Array.isArray(data.data)) throw new Error(data.message || '加载失败');
+        withdrawalItems = data.data;
+        renderWithdrawals();
     } catch (e) {
-        listDiv.innerHTML = `<p style="color:var(--error);">${escapeHtml(e.message || '加载失败')}</p>`;
+        if (request === withdrawalRequest) listDiv.innerHTML = `<p style="color:var(--error);">${escapeHtml(e.message || '加载失败')}</p>`;
     }
 }
+
+function renderWithdrawals() {
+    if (!withdrawalItems) return;
+    const listDiv = document.getElementById('withdrawals-list');
+    const status = document.getElementById('withdrawal-filter')?.value || 'all';
+    const items = status === 'all' ? withdrawalItems : withdrawalItems.filter(item => item.status === status);
+    cachedAdminWithdrawals = new Map();
+    if (!items.length) { listDiv.innerHTML = '<div class="empty-state">暂无符合条件的提现申请</div>'; return; }
+    const statusMap = { pending: '待审核', approved: '已通过', rejected: '已拒绝' };
+    const statusClass = { pending: 'status-pending', approved: 'status-approved', rejected: 'status-rejected' };
+    let html = '<div class="member-table-wrap"><table class="member-table"><thead><tr><th>申请人</th><th>收款信息</th><th>提现金额</th><th>佣金情况</th><th>状态</th><th>时间</th><th>操作</th></tr></thead><tbody>';
+    for (const w of items) {
+        cachedAdminWithdrawals.set(Number(w.id), w);
+        const amount = parseFloat(w.amount) || 0;
+        const earned = parseFloat(w.earned) || 0;
+        const withdrawn = parseFloat(w.withdrawn) || 0;
+        const availableAfter = parseFloat(w.available_after) || 0;
+        html += `<tr>
+            <td data-label="申请人"><div class="commission-user">${escapeHtml(w.username)}</div></td>
+            <td data-label="收款信息">
+                <div class="withdraw-payee">${escapeHtml(w.real_name)}</div>
+                <div class="commission-muted">${escapeHtml(w.alipay_account)}</div>
+            </td>
+            <td data-label="提现金额"><strong>¥${amount.toFixed(2)}</strong></td>
+            <td data-label="佣金情况">
+                <div class="commission-mini-grid">
+                    <span>累计 ¥${earned.toFixed(2)}</span>
+                    <span>已占用 ¥${withdrawn.toFixed(2)}</span>
+                    <span>当前可提现 ¥${availableAfter.toFixed(2)}</span>
+                </div>
+            </td>
+            <td data-label="状态"><span class="admin-status-pill ${statusClass[w.status] || ''}">${escapeHtml(statusMap[w.status] || w.status)}</span></td>
+            <td data-label="时间">
+                <div>${escapeHtml(w.create_time ? w.create_time.slice(0, 16) : '')}</div>
+                ${w.review_time ? `<div class="commission-muted">审核 ${escapeHtml(w.review_time.slice(0, 16))}</div>` : ''}
+            </td>
+            <td data-label="操作">${w.status === 'pending' ? `
+                <button class="btn-sm btn-success" type="button" onclick="approveWithdrawal(${Number(w.id)})">通过</button>
+                <button class="btn-sm btn-danger" type="button" onclick="rejectWithdrawal(${Number(w.id)})">拒绝</button>
+            ` : '-'}</td>
+        </tr>`;
+    }
+    html += '</tbody></table></div>';
+    listDiv.innerHTML = html;
+}
+
 function formatWithdrawalSummary(id) {
     const item = cachedAdminWithdrawals.get(Number(id));
     if (!item) return '';

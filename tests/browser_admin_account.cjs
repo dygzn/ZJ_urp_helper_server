@@ -12,9 +12,13 @@ const device = 'offline-browser-device';
 const key = 'offline-admin-key';
 
 async function openTab(page, name) {
-    const toggle = page.locator('.admin-nav-toggle');
-    if (await toggle.isVisible()) await toggle.click();
-    await page.locator(`#tab-${name}-button`).click();
+    const group = name === 'wechat' ? 'accounts' : 'content';
+    const tab = page.locator(`#tab-${name}-button`);
+    if (!await tab.isVisible()) {
+        await page.locator(`#tab-${group}-button`).click();
+        if (await tab.getAttribute('aria-pressed') === 'true') return;
+    }
+    await tab.click();
 }
 
 async function checkLogin(browser, width, colorScheme, keepDevice) {
@@ -67,7 +71,7 @@ async function checkLogin(browser, width, colorScheme, keepDevice) {
         page.setDefaultTimeout(5000);
         page.on('pageerror', error => errors.push(error.message));
         await page.goto(origin + '/admin');
-        await page.locator('#users-stats-status').filter({ hasText: '已刷新用户统计。' }).waitFor();
+        await page.locator('#all-user-count').filter({ hasText: '累计绑定 0' }).waitFor();
         assert.equal(await page.locator('#admin-key').isVisible(), false);
         assert.equal(await page.evaluate(() => sessionStorage.getItem('admin_key')), null);
         assert.equal(requests[0].pathname, '/api/admin/auth');
@@ -102,7 +106,7 @@ async function checkLogin(browser, width, colorScheme, keepDevice) {
         assert.ok(requests.every(r => r.pathname === '/api/admin/auth'));
         requests.length = 0;
         await page.locator('#admin-login-form button[type="submit"]').click();
-        await page.locator('#users-stats-status').filter({ hasText: '已刷新用户统计。' }).waitFor();
+        await page.locator('#all-user-count').filter({ hasText: '累计绑定 0' }).waitFor();
         assert.equal(requests[0].pathname, '/api/admin/auth');
         assert.ok(requests.some(r => r.pathname === '/api/admin/users'));
         for (const req of requests) {

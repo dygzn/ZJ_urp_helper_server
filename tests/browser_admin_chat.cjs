@@ -96,8 +96,8 @@ const list = (items, next_cursor = null) => ({ items, next_cursor, has_more: nex
             page.on('pageerror', error => errors.push(error.message));
             await page.goto('http://urp.test/');
             await page.locator('#admin-panel').waitFor();
-            if (await page.locator('.admin-nav-toggle').isVisible()) await page.locator('.admin-nav-toggle').click();
-            await page.getByRole('tab', { name: '聊天室管理', exact: true }).click({ timeout: 3000 });
+            await page.locator('#tab-content-button').click();
+            await page.locator('#tab-chat-button').click({ timeout: 3000 });
             const tab = page.locator('#tab-chat');
             const messages = tab.getByRole('region', { name: '消息审查' });
             const reports = tab.getByRole('region', { name: '待处理举报' });

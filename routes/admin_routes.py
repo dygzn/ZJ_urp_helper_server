@@ -2,10 +2,10 @@
 管理员功能路由
 """
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import sqlite3
 import time
-from flask import Blueprint, request, jsonify, render_template
+from flask import Blueprint, current_app, request, jsonify, render_template
 from database import get_db, get_database_config, test_database_config, migrate_sqlite_to_current_database
 from auth import require_admin
 from services.config_service import (
@@ -23,6 +23,8 @@ from services.ad_service import get_ad_click_stats
 from services.activity_service import BEIJING_TIME, get_today_activity
 from services.binding_archive_service import preview_archive, execute_archive, historical_users, _table_names
 from services.revenue_forecast import revenue_forecast
+from services.admin_overview import admin_overview
+from services.weekly_activity import weekly_activity
 from constants import MEMBER_DURATION_DAYS
 
 admin_bp = Blueprint('admin_bp', __name__)
@@ -318,6 +320,22 @@ def _membership_growth(rows, memberships, now, events=None, paid_orders=None, or
         'rate': delta * 100 / previous if previous else None,
         'baseline_date': baseline_date.isoformat(),
     }
+
+
+@admin_bp.route('/api/admin/overview', methods=['GET'])
+@require_admin
+def admin_overview_snapshot():
+    try:
+        with get_db() as conn:
+            # SQLite 默认不会为多条 SELECT 自动开启事务。一次概览中的订单、返佣和奖励
+            # 必须来自同一个只读快照，避免支付回调在两次查询之间完成而只计入佣金。
+            if isinstance(conn, sqlite3.Connection) and not conn.in_transaction:
+                conn.execute('BEGIN')
+            data = admin_overview(conn, datetime.now(BEIJING_TIME))
+    except Exception as error:
+        current_app.logger.warning('概览统计暂不可用（%s）', type(error).__name__)
+        return jsonify(success=False, message='概览统计暂不可用，请稍后刷新'), 503, {'Cache-Control': 'no-store'}
+    return jsonify(success=True, data=data), 200, {'Cache-Control': 'no-store'}
 
 
 @admin_bp.route('/api/admin/revenue_forecast', methods=['GET'])
@@ -1036,10 +1054,19 @@ def admin_auth():
 @require_admin
 def today_activity():
     try:
-        response = jsonify({'success': True, 'data': get_today_activity()})
+        data = get_today_activity()
     except OSError:
         response = jsonify(success=False, message='今日活跃统计暂不可用，请稍后刷新或检查服务权限')
         response.status_code = 503
+    else:
+        if request.args.get('history') == '1':
+            try:
+                history = weekly_activity.admin_snapshot(date.fromisoformat(data['date']).toordinal())
+                data = {**data, 'weekly': history['weekly'], 'daily': history['daily']}
+            except Exception as error:
+                # 周统计独立存储，不影响当日共享计数。
+                current_app.logger.warning('历史活跃统计暂不可用（%s）', type(error).__name__)
+        response = jsonify(success=True, data=data)
     response.headers['Cache-Control'] = 'no-store'
     return response
 

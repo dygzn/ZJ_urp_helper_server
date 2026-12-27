@@ -12,6 +12,10 @@ const AdminForecast = (() => {
     let timer = null;
     let pending = null;
 
+    function isForecastVisible() {
+        return adminSession && adminView === 'forecast' && document.visibilityState !== 'hidden';
+    }
+
     function stop() {
         clearTimeout(timer);
         pending?.abort();
@@ -36,7 +40,7 @@ const AdminForecast = (() => {
             `从 ${data.growth_start} 起预计新增 ${data.growth_plan} 人，已新增 ${data.growth_added} 人。以 ${data.vacation} 放假为界，放假前预计新增 ${data.before_break} 人，假期预计新增 ${data.during_break} 人。剩余新增按两个阶段的剩余时间折算，且不超过计划剩余人数。`;
         document.getElementById('forecast-price').textContent = data.price_orders
             ? `近 ${data.price_days} 天（含今天）共 ${data.price_orders} 笔成功订单，均价 ${price.toFixed(2)} 元。每人预计再付 1 次。`
-            : `近 ${data.price_days} 天暂无有效订单，暂用历史均价 ${price.toFixed(2)} 元。每人预计再付 1 次。`;
+            : `近 ${data.price_days} 天暂无有效订单，暂用默认假设单价 ${price.toFixed(2)} 元。每人预计再付 1 次。`;
         document.getElementById('forecast-assumption').textContent = data.assumption;
         document.getElementById('forecast-amount').textContent = remaining.toLocaleString('zh-CN', {
             style: 'currency', currency: 'CNY', maximumFractionDigits: 0, minimumFractionDigits: 0,
@@ -48,7 +52,7 @@ const AdminForecast = (() => {
     }
 
     async function refresh() {
-        if (!isUserGrowthVisible() || pending) return;
+        if (!isForecastVisible() || pending) return;
         clearTimeout(timer);
         const controller = new AbortController();
         pending = controller;
@@ -59,13 +63,13 @@ const AdminForecast = (() => {
             const response = await adminFetch('/api/admin/revenue_forecast', { signal: controller.signal });
             if (!response.ok) throw new Error();
             const { success, data } = await response.json();
-            if (pending !== controller || !isUserGrowthVisible()) return;
+            if (pending !== controller || !isForecastVisible()) return;
             if (!success) throw new Error();
             if (data.status === 'ended' || data.status === 'upcoming') {
                 delay = null;
                 result.hidden = true;
                 status.textContent = data.status === 'ended'
-                    ? `${data.end_date} 预测期已结束，剩余收入为 0 元` : '预测期尚未开始';
+                    ? `${data.end_date} 预测期已结束，剩余订单流水预测为 0 元` : '预测期尚未开始';
             } else if (data.status === 'empty') {
                 result.hidden = true;
                 status.textContent = '暂无符合条件的用户';
@@ -82,11 +86,11 @@ const AdminForecast = (() => {
             clearTimeout(timeout);
             if (pending === controller) {
                 pending = null;
-                if (delay && isUserGrowthVisible()) timer = setTimeout(refresh, delay);
+                if (delay && isForecastVisible()) timer = setTimeout(refresh, delay);
             }
         }
     }
 
-    document.addEventListener('visibilitychange', () => isUserGrowthVisible() ? refresh() : stop());
+    document.addEventListener('visibilitychange', () => isForecastVisible() ? refresh() : stop());
     return { refresh, stop };
 })();

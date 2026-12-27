@@ -44,6 +44,9 @@ async function check(browser, width, colorScheme) {
     });
     await page.addInitScript(() => sessionStorage.setItem('admin_key', 'offline'));
     await page.goto('https://urp.test/admin');
+    await page.locator('#tab-finance-button').click();
+    assert.equal(calls, 0);
+    await page.locator('#tab-forecast-button').click();
     const panel = page.locator('.revenue-forecast');
     await panel.getByText(/2,063/).waitFor();
     await panel.locator('summary').press('Enter');
@@ -58,13 +61,13 @@ async function check(browser, width, colorScheme) {
     await panel.getByText(/2,043/).waitFor();
     assert.equal(users, 1);
     assert.ok(await panel.locator('details').evaluate(el => el.open));
-    await page.evaluate(() => switchTab('activity'));
+    await page.locator('#tab-payments-button').click();
     await page.clock.fastForward(90000);
     assert.equal(calls, 2);
-    await page.evaluate(() => switchTab('users'));
+    await page.locator('#tab-forecast-button').click();
     await panel.getByText(/预测暂不可用/).waitFor();
     assert.equal(await panel.locator('strong').isVisible(), false);
-    await page.locator('#tab-users .icon-btn').click();
+    await page.locator('#tab-finance [data-refresh-view]').click();
     await panel.getByText(/暂无符合条件的用户/).waitFor();
     await page.clock.fastForward(61000);
     await panel.getByText(/预测期已结束/).waitFor();

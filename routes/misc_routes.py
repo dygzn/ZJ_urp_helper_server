@@ -316,6 +316,7 @@ def user_reply_feedback(feedback_id, user):
 @misc_bp.route('/api/admin/feedback', methods=['GET'])
 @require_admin
 def admin_get_feedback():
+    from services.admin_overview import feedback_needs_reply
     with get_db() as conn:
         rows = conn.execute('''
             SELECT id, device_id, username, content, visibility, create_time
@@ -323,7 +324,7 @@ def admin_get_feedback():
         ''').fetchall()
 
         reply_map = {}
-        for reply in conn.execute('SELECT * FROM feedback_replies ORDER BY create_time ASC').fetchall():
+        for reply in conn.execute('SELECT * FROM feedback_replies ORDER BY create_time ASC, id ASC').fetchall():
             reply_map.setdefault(reply['feedback_id'], []).append(reply)
 
         feedbacks = []
@@ -337,6 +338,7 @@ def admin_get_feedback():
                 'replies': []
             }
             replies = reply_map.get(row['id'], [])
+            feedback['needs_reply'] = feedback_needs_reply(row, replies)
             for r in replies:
                 feedback['replies'].append({
                     'id': r['id'],

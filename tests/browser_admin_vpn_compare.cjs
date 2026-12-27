@@ -75,8 +75,7 @@ async function openConfigTab(page) {
     await page.locator('#admin-key').fill('vpn-compare-key');
     await page.locator('#admin-login-form button[type="submit"]').click();
     await page.locator('#admin-panel').waitFor();
-    if (await page.locator('.admin-nav-toggle').isVisible()) await page.locator('.admin-nav-toggle').click();
-    await page.getByRole('tab', { name: '系统配置' }).click();
+    await page.getByRole('tab', { name: '系统设置' }).click();
 }
 
 // 1. 150 秒边界自动过期 + 刷新失败保留旧快照 + 抽屉未保存草稿保护
