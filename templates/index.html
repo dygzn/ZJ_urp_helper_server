@@ -11,6 +11,12 @@
 {% macro admin_icon() -%}
 <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M14 17H5" /><path d="M19 7h-9" /><circle cx="17" cy="17" r="3" /><circle cx="7" cy="7" r="3" /></svg>
 {%- endmacro %}
+{% macro refresh_icon() -%}
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+  <path d="M21 3v5h-5" />
+  <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+  <path d="M8 16H3v5" /></svg>
+{%- endmacro %}
 {% macro classroom_icon() -%}
 <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16M15 12h.01"/></svg>
 {%- endmacro %}
@@ -75,6 +81,13 @@
     <link rel="stylesheet" href="{{ static_versioned('css/appearance.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/liquid-glass.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/natural-themes.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/schedule-views.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/schedule-grid.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/schedule-exams.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/home-agenda.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/home-shortcuts.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/grade-workspace.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/grade-trend.css') }}">
 </head>
 <body class="urp-app" data-auth-view="checking">
     <div class="login-pending" role="status">正在检查登录状态…<noscript>请启用 JavaScript 后刷新页面。</noscript></div>
@@ -276,21 +289,17 @@
                 </defs></svg>
                 {{ wechat_tip() }}
                 <div class="home-heading urgent-header">
-                    <h2 id="home-page-heading">课务概览</h2>
+                    <h2 id="home-page-heading">今日日程</h2>
                     <time id="home-today-date"></time>
-                    <button class="refresh-btn" type="button" onclick="refreshUrgentEvent()" aria-label="刷新提醒"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
-  <path d="M21 3v5h-5" />
-  <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-  <path d="M8 16H3v5" /></svg><span>刷新提醒</span></button></div>
+                    <button class="refresh-btn" type="button" onclick="refreshUrgentEvent()" aria-label="刷新提醒">{{ refresh_icon() }}<span>刷新提醒</span></button></div>
                 <p id="home-refresh-status" class="calendar-cache-notice" role="status" hidden></p>
                 <div class="home-columns">
                     <div class="home-overview-stage">
                         <section class="urgent-card" aria-labelledby="home-page-heading">
                             <div id="urgent-content" class="urgent-content"><div class="loading">正在读取课程和考试安排…</div></div>
                         </section>
-                        <div class="home-followup" id="home-followup" hidden></div>
                         <section class="home-exams" id="home-exams" aria-labelledby="home-exams-title" hidden>
-                            <div class="home-exams-heading"><h2 id="home-exams-title">两周内考试</h2><button class="home-agenda-link" type="button" onclick="openHomeShortcut('exams')">全部考试 <span aria-hidden="true">→</span></button></div>
+                            <div class="home-exams-heading"><h2 id="home-exams-title">近期考试</h2><button class="home-agenda-link" type="button" onclick="openHomeShortcut('exams')">全部考试 <span aria-hidden="true">→</span></button></div>
                             <ol class="home-agenda-list" id="home-exams-list"></ol>
                         </section>
                         <div class="home-source" id="home-source" hidden></div>
@@ -298,7 +307,7 @@
                     <div class="home-tools">
                         <section class="home-tool-group home-pro-group" aria-labelledby="home-pro-title">
                             <div class="home-group-head">
-                                <h2 id="home-pro-title">实用教务工具</h2>
+                                <h2 id="home-pro-title">常用工具</h2>
                                 {% if member_page_enabled | default(true) %}
                                 <button class="home-group-link" type="button" onclick="openHomeShortcut('member')">会员权益 <span aria-hidden="true">→</span></button>
                                 {% endif %}
@@ -396,18 +405,52 @@
 
             <div id="page-schedule" class="page">
                 <div class="page-access-gate" data-page-access-gate hidden></div>
-                <div class="schedule-container">
-                    <div class="week-quickbar">
-                        <span></span>
-                        <button type="button" onclick="returnToCurrentScheduleWeek()">回到本周</button>
-                        <button id="schedule-quick-action" type="button" aria-haspopup="dialog" aria-controls="schedule-action-menu" onclick="window.ScheduleActionsMenu?.toggle()">课表操作</button>
+                <div class="schedule-container schedule-workbench" data-view="week">
+                    <div class="schedule-view-bar">
+                        <div class="schedule-tabs" role="group" aria-label="日程视图">
+                            <button type="button" data-schedule-view="week" aria-controls="schedule-content" aria-pressed="true">周课表</button>
+                            <button type="button" data-schedule-view="day" aria-controls="schedule-day-view" aria-pressed="false">按天看</button>
+                            <button type="button" data-schedule-view="exams" aria-controls="schedule-exam-view" aria-pressed="false">考试安排</button>
+                        </div>
+                        <button id="update-schedule-btn" data-schedule-action="update" class="schedule-sync" type="button" onclick="updateScheduleData(event)">{{ refresh_icon() }}<span>更新课表</span></button>
+                        <button id="schedule-update-exams" data-schedule-action="update-exams" class="schedule-sync" type="button" onclick="updateExamsData()" hidden>{{ refresh_icon() }}<span>更新考试</span></button>
                     </div>
+                    <div class="schedule-period" role="group" aria-label="切换周次">
+                        <button id="schedule-prev-week" type="button" class="week-step" aria-label="上一周" onclick="changeWeek(-1, true)">上周</button>
+                        <div class="schedule-jump">
+                            <div class="schedule-picker">
+                                <button id="schedule-week-picker" type="button" aria-haspopup="dialog" aria-controls="schedule-weeks" hidden>
+                                    <span id="schedule-week-caption">选择周次</span>
+                                    <span id="schedule-date-range">学期日期待确认</span>
+                                </button>
+                                <select id="week-select" aria-label="选择周次" onchange="jumpToWeek(Number(this.value))"></select>
+                            </div>
+                            <button id="schedule-this-week" type="button" onclick="returnToCurrentScheduleWeek()" hidden>回本周</button>
+                        </div>
+                        <button id="schedule-next-week" type="button" class="week-step" aria-label="下一周" onclick="changeWeek(1, true)">下周</button>
+                    </div>
+                    <dialog class="schedule-weeks" id="schedule-weeks" aria-labelledby="schedule-weeks-title">
+                        <div class="weeks-heading">
+                            <h2 id="schedule-weeks-title">选择周次</h2>
+                            <button type="button" data-weeks-close>关闭</button>
+                        </div>
+                        <p class="weeks-current"></p>
+                        <div class="weeks-grid"></div>
+                    </dialog>
                     <div id="schedule-message" class="schedule-message" style="display:none;"></div>
                     <div id="schedule-content" class="schedule-content schedule-swipe-viewport" aria-label="日程表周次切换区域" tabindex="-1">
                         <div id="schedule-swipe-track" class="schedule-swipe-track">
                             <section class="schedule-week-panel" data-schedule-panel="previous" aria-hidden="true"></section>
                             <section class="schedule-week-panel is-current" data-schedule-panel="current" aria-hidden="false">
-                                <div class="schedule-header"><div class="schedule-header-time"></div><div class="schedule-header-day" data-schedule-day="1"><span class="schedule-day-name">周一</span><span class="schedule-day-date" data-schedule-date="1"></span></div><div class="schedule-header-day" data-schedule-day="2"><span class="schedule-day-name">周二</span><span class="schedule-day-date" data-schedule-date="2"></span></div><div class="schedule-header-day" data-schedule-day="3"><span class="schedule-day-name">周三</span><span class="schedule-day-date" data-schedule-date="3"></span></div><div class="schedule-header-day" data-schedule-day="4"><span class="schedule-day-name">周四</span><span class="schedule-day-date" data-schedule-date="4"></span></div><div class="schedule-header-day" data-schedule-day="5"><span class="schedule-day-name">周五</span><span class="schedule-day-date" data-schedule-date="5"></span></div><div class="schedule-header-day schedule-header-weekend" data-schedule-day="6"><span class="schedule-day-name">周六</span><span class="schedule-day-date" data-schedule-date="6"></span></div><div class="schedule-header-day schedule-header-weekend" data-schedule-day="7"><span class="schedule-day-name">周日</span><span class="schedule-day-date" data-schedule-date="7"></span></div></div>
+                                <div class="schedule-header">
+                                    <div class="schedule-header-time">节次</div>
+                                    {% for day in '一二三四五六日' %}
+                                    <button type="button" class="schedule-header-day{% if loop.index >= 6 %} schedule-header-weekend{% endif %}" data-schedule-day="{{ loop.index }}">
+                                        <span class="schedule-day-name">周{{ day }}</span>
+                                        <span class="schedule-day-date" data-schedule-date="{{ loop.index }}"></span>
+                                    </button>
+                                    {% endfor %}
+                                </div>
                                 <div class="schedule-grid">
                                     <div class="schedule-timeline">
                                         <div class="timeline-item"><div class="timeline-section">1</div><div class="timeline-time-start">08:20</div><div class="timeline-time-end">09:05</div></div>
@@ -428,93 +471,76 @@
                             <section class="schedule-week-panel" data-schedule-panel="next" aria-hidden="true"></section>
                         </div>
                     </div>
-                    <div class="schedule-toolbar">
-                    <div class="schedule-week-toolbar">
-                        <div class="schedule-week-caption"><span>按周查看</span><span id="schedule-desktop-range" class="desktop-only">学期日期待确认</span><span id="schedule-mobile-range" class="schedule-mobile-only">学期日期待确认</span></div>
-                        <div class="schedule-week-controls">
-                            <button class="btn-secondary" type="button" onclick="changeWeek(-1, true)">上一周</button>
-                            <label class="week-select-wrap" for="week-select"><span>周次</span><select id="week-select" aria-label="选择周次" onchange="jumpToWeek(parseInt(this.value,10))"></select></label>
-                            <button class="btn-secondary" type="button" onclick="changeWeek(1, true)">下一周</button>
-                            <button id="schedule-this-week" class="desktop-only btn-secondary" type="button" onclick="returnToCurrentScheduleWeek()">回到本周</button>
-                            <p class="schedule-gesture-help">上滑显示更多按钮，下滑收起</p>
-                    <div id="schedule-actions-pull" class="schedule-actions-pull" aria-hidden="true">
-                        <span class="schedule-actions-pull-label">继续上滑，展开日程表操作</span>
-                        <span class="schedule-actions-pull-track"><span class="schedule-actions-pull-fill"></span></span>
-                    </div>
-                        </div>
-                        <div id="schedule-mobile-actions" class="schedule-mobile-only">
-                            <button id="schedule-mobile-more" class="btn-secondary" type="button" aria-label="日程表更多操作" aria-controls="schedule-actions" aria-expanded="false" onclick="toggleScheduleActions()">更多</button>
-                        </div>
-                    </div>
-                    <div id="schedule-mobile-gesture" class="schedule-mobile-only"></div>
-                    <div id="schedule-actions-reveal" class="schedule-actions-reveal">
-                    <div id="schedule-actions" class="schedule-actions" inert aria-hidden="true">
-                        <div class="schedule-actions-heading">
-                            <span>日程表操作</span>
-                            <button class="schedule-actions-close" type="button" onclick="hideScheduleActions()">收起</button>
-                        </div>
-                        <div class="schedule-data-actions" role="group" aria-label="日程表操作">
-                            <details id="schedule-more" class="desktop-only desktop-menu"><summary>更多</summary><div class="desktop-menu-items"></div></details>
-                            <button id="update-schedule-btn" data-schedule-action="update" class="btn-secondary" type="button" onclick="updateScheduleData(event)">更新课表</button>
-                            <button id="schedule-update-exams" data-schedule-action="update-exams" class="btn-secondary" type="button" onclick="updateExamsData()">更新考试</button>
-                            <button id="schedule-exams-btn" data-schedule-action="exams" class="btn-secondary" type="button" onclick="openScheduleExams()">考试安排</button>
-                            <button class="btn-secondary" data-schedule-action="export" type="button" onclick="openCalendarExport('all')">导出课表/考试</button>
-                            <button class="btn-secondary" data-schedule-action="history" type="button" onclick="showHistoricalSchedule()">历年课表</button>
-                        </div>
-                    </div>
-                    </div>
+                    <section id="schedule-day-view" class="schedule-agenda" aria-label="按天查看安排" hidden>
+                        <div class="agenda-days" role="group" aria-label="选择日期"></div>
+                        <div class="agenda-list" aria-live="polite"></div>
+                    </section>
+                    <section id="schedule-exam-view" class="schedule-exam-panel" aria-label="考试安排" hidden></section>
+                    <div class="schedule-links">
+                        <span id="schedule-hint">点课程看详情</span>
+                        <button data-schedule-action="export" type="button" onclick="openCalendarExport('all')" aria-label="导出日历（课表和考试）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-calendar"/></svg>导出日历</button>
+                        <button data-schedule-action="history" type="button" onclick="showHistoricalSchedule()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-clock"/></svg>历年课表</button>
                     </div>
                 </div>
             </div>
 
             <div id="page-grades" class="page">
                 <div class="page-access-gate" data-page-access-gate hidden></div>
-                <div class="grades-container grades-dashboard">
+                <div class="grades-container grades-dashboard grade-workspace">
                     <div class="grades-dashboard-main">
                         <header class="grades-dashboard-header">
                             <h2 id="grades-page-title">成绩查询</h2>
                             <div class="grades-dashboard-actions">
                                 <button id="grade-alerts-trigger" type="button" class="btn-secondary grade-alerts-trigger" data-grade-alerts-root data-state="loading" data-indicator="neutral" aria-haspopup="dialog" aria-expanded="false" aria-controls="grade-alerts-modal">
+                                    <svg class="gw-bell" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><use href="{{ static_versioned('icons/lucide.svg') }}#bell"/></svg>
                                     <span id="grade-alerts-trigger-dot" class="grade-alerts-trigger-dot" aria-hidden="true" hidden></span>
                                     <span id="grade-alerts-trigger-label" class="grade-alerts-trigger-label">出分提醒</span>
                                     <span id="grade-alerts-trigger-status" class="grade-alerts-trigger-status" hidden></span>
                                 </button>
-                                <button type="button" class="btn-secondary grade-exam-quick" data-grade-query="exam" onclick="gradesShowExamPicker()">按考试场次查询</button>
                             </div>
                         </header>
                         {% if not (grades_require_member | default(true)) %}
                         <p id="grades-holiday-notice" class="grades-holiday-notice" role="note" hidden>当前查成绩仍可免费使用。放假查分高峰期为保障会员体验，查成绩将临时仅限会员开放，开学后恢复免费。</p>
                         {% endif %}
-                        <div class="grades-query-toolbar" role="group" aria-label="成绩查询方式">
-                            <button id="grades-one-click" data-grade-query="summary" class="btn-secondary" type="button" aria-pressed="true" onclick="gradesLoadLatestSummary()">成绩概览</button>
-                            <button id="grades-term-quick" data-grade-query="semester" class="btn-secondary" type="button" aria-pressed="false" onclick="gradesShowSemesterPicker()">按学期</button>
-                            <button id="grades-gpa-quick" data-grade-query="gpa" class="btn-secondary" type="button" aria-pressed="false" onclick="gradesLoadGpa()">学分绩点</button>
-                            <details id="grades-query-options" class="grades-more-queries">
-                                <summary id="grades-query-summary" aria-controls="grades-query-menu">更多 <span aria-hidden="true">⌄</span></summary>
-                                <div id="grades-query-menu" class="grades-query-menu" role="group" aria-label="其他成绩查询">
-                                    <button data-grade-query="exam" type="button" onclick="gradesShowExamPicker()"><strong>考试成绩</strong><span>按校区和场次查期末、补考及待发布成绩</span></button>
-                                    <button data-grade-query="failed" type="button" onclick="gradesLoadFailed()"><strong>不及格成绩</strong><span>区分仍未通过和后来已通过的课程</span></button>
-                                    <button data-grade-query="semester" type="button" onclick="gradesShowSemesterPicker()"><strong>按学期查询</strong><span>查看指定学期已及格的课程和学分</span></button>
-                                    <button data-grade-query="gpa" type="button" onclick="gradesLoadGpa()"><strong>学分绩点</strong><span>查看总体绩点和历年学期明细</span></button>
-                                    <button data-grade-query="current" type="button" onclick="gradesShowCurrentSemester()"><strong>教务本学期成绩</strong><span>学校单独开放的入口，未开放时仍可查看概览</span></button>
-                                </div>
-                            </details>
+                        <nav class="gw-nav" aria-label="成绩视图">
+                            <button id="grades-one-click" data-grade-query="summary" type="button" aria-pressed="true">学期成绩</button>
+                            <button id="grades-exam-tab" data-grade-query="exam" type="button" aria-pressed="false">考试场次</button>
+                            <button id="grades-gpa-quick" data-grade-query="gpa" type="button" aria-pressed="false">学分绩点</button>
+                        </nav>
+                        <div class="gw-tools" id="grades-tools">
+                            <button id="grades-term-quick" type="button" class="gw-term" aria-haspopup="dialog">
+                                <span id="grades-kpi-semester">选择学期</span>
+                            </button>
+                            <h3 id="grades-gpa-scope" hidden>总体绩点 · 全部学期</h3>
+                            <button class="gw-reload" id="grades-reload" type="button">{{ refresh_icon() }}<span>重新查询</span></button>
                         </div>
-                        <section id="grades-overview" aria-labelledby="grades-kpi-semester" hidden>
-                            <h3 id="grades-kpi-semester">最新成绩学期</h3>
-                            <div class="grades-kpi-strip">
-                                <div class="grades-kpi"><span>学期 GPA</span><strong id="grades-kpi-gpa">-</strong><small id="grades-gpa-note">本学期</small></div>
-                                <div class="grades-kpi"><span>已获学分</span><strong id="grades-kpi-credits">-</strong><small>该学期及格课</small></div>
-                                <div class="grades-kpi grades-kpi-risk"><span>尚未通过</span><strong id="grades-kpi-failed">-</strong><small>全部学期</small></div>
+                        <section id="grades-overview" aria-label="所选学期统计" hidden>
+                            <div class="gw-summary">
+                                <button type="button" class="gw-sumitem" id="grades-gpa-details">
+                                    <span class="gw-arrow">学期 GPA</span>
+                                    <strong id="grades-kpi-gpa">-</strong>
+                                    <small id="grades-gpa-note" hidden></small>
+                                </button>
+                                <div class="gw-sumitem"><span>已获学分</span><strong id="grades-kpi-credits">-</strong></div>
+                                <div class="gw-sumitem"><span>已通过</span><strong><span id="grades-kpi-count">-</span><small>门</small></strong></div>
                             </div>
                         </section>
-                        <div id="grades-result" class="grades-result grades-table-panel">
-                            <div class="grades-result-header grades-table-header">
-                                <button id="grades-result-back" class="in-page-back grades-result-back" type="button" onclick="gradesBackToMenu()" hidden>← 返回成绩概览</button>
-                                <h3 id="grades-result-title">成绩概览</h3>
+                        <button id="grades-risk" type="button" class="gw-line gw-risk" hidden data-grade-query="failed" aria-haspopup="dialog" aria-controls="grade-record-modal">
+                            <span>未通过记录<small>全部学期</small></span>
+                            <span class="gw-arrow" id="grades-failed-label"><span id="grades-kpi-failed">-</span></span>
+                        </button>
+                        <div id="grades-result" class="grades-result gw-result">
+                            <div id="grades-result-header" class="grades-result-header" hidden>
+                                <button id="grades-result-back" class="in-page-back grades-result-back" type="button" onclick="gradesBackToMenu()" hidden>← 返回学期成绩</button>
+                                <h3 id="grades-result-title">学期成绩</h3>
                                 <p id="grades-result-description" class="page-section-desc"></p>
                             </div>
-                            <div id="grades-content" class="grades-content"></div>
+                            <div id="grades-content" class="grades-content gw-content" aria-live="polite"></div>
+                        </div>
+                        <div class="gw-links" id="grades-links">
+                            <button id="grades-makeup-button" type="button" class="gw-line" data-grade-query="makeup" aria-haspopup="dialog" aria-controls="grade-record-modal"><span>补考成绩</span><span class="gw-arrow" id="grades-makeup-status">查询中</span></button>
+                            <button type="button" class="gw-line" data-grade-query="current"><span>教务本学期成绩</span><span class="gw-arrow">备用查询</span></button>
+                            <button type="button" class="gw-line" id="grades-alert-link" aria-haspopup="dialog" aria-controls="grade-alerts-modal" hidden><span>出分邮箱提醒</span><span class="gw-arrow" id="grades-alert-link-status">查看设置</span></button>
                         </div>
                     </div>
                 </div>
@@ -1072,6 +1098,16 @@
         </div>
     </div>
 
+    <div id="grade-record-modal" class="modal grade-record-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="grade-record-title">
+        <div class="modal-content">
+            <div class="gw-record-head">
+                <h2 id="grade-record-title">成绩记录</h2>
+                <button class="btn-secondary" type="button" onclick="gradesCloseRecords()">关闭</button>
+            </div>
+            <div id="grade-record-body" class="grades-content gw-record-body"></div>
+        </div>
+    </div>
+
     <div id="semester-picker-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="semester-picker-title"><div class="modal-content"><button class="modal-close" type="button" onclick="closeSemesterPicker()" aria-label="关闭">关闭</button><h2 id="semester-picker-title">选择学期查看及格成绩</h2><div id="semester-picker-list" class="semester-picker-list"></div></div></div>
 
     <div id="exam-picker-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="exam-picker-title"><div class="modal-content"><button class="modal-close" type="button" onclick="closeExamPicker()" aria-label="关闭">关闭</button><h2 id="exam-picker-title">选择学期</h2><div id="exam-picker-body" class="exam-picker-body"></div></div></div>
@@ -1171,7 +1207,7 @@
         </div>
     </div>
 
-    <div id="course-detail-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="course-detail-name"><div class="course-detail-backdrop" aria-hidden="true"></div><div class="modal-content"><button class="modal-close" type="button" onclick="closeCourseDetail()" aria-label="关闭">关闭</button><h2 id="course-detail-name">课程详情</h2><div id="course-detail-body" class="course-detail-body" role="region" aria-label="课程详细信息" tabindex="0"></div><div class="course-detail-footer"><button id="course-detail-close-bottom" type="button" onclick="closeCourseDetail()" aria-label="关闭课程详情">关闭</button></div></div></div>
+    <div id="course-detail-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="course-detail-name"><div class="course-detail-backdrop" aria-hidden="true"></div><div class="modal-content"><button class="modal-close" type="button" onclick="closeCourseDetail()" aria-label="关闭">关闭</button><h2 id="course-detail-name">课程详情</h2><div id="course-detail-body" class="course-detail-body" role="region" aria-label="课程详细信息" tabindex="0"></div><div class="course-detail-footer"><button id="course-detail-day" class="btn-primary" type="button" hidden>查看当天安排</button><button id="course-detail-close-bottom" type="button" onclick="closeCourseDetail()" aria-label="关闭课程详情">关闭</button></div></div></div>
 
     <div id="calendar-export-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="calendar-export-title">
         <div class="modal-content calendar-export-modal-content">

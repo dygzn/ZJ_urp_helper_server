@@ -77,13 +77,10 @@ export function createDesktopWorkspaceLayout(scope = resources) {
     const host = document.getElementById('desktop-navigation');
     const navMore = document.getElementById('desktop-nav-more');
     const memberSlot = document.getElementById('desktop-member-slot');
-    const actions = document.querySelector('.schedule-data-actions');
-    const more = document.getElementById('schedule-more');
-    if (!nav || !host || !navMore || !actions || !more) return () => {};
+    if (!nav || !host || !navMore) return () => {};
     const navNodes = Array.from(nav.children);
     const links = Array.from(nav.querySelectorAll('.nav-item'));
-    const buttons = Array.from(actions.querySelectorAll(':scope > button'));
-    const menus = [navMore, more];
+    const menus = [navMore];
     menus.forEach(menu => {
         scope.listen(menu, 'click', event => {
             if (event.target.closest('button, a')) menu.querySelector('summary').focus();
@@ -116,11 +113,9 @@ export function createDesktopWorkspaceLayout(scope = resources) {
                     memberSlot.append(link);
                 }
             });
-            buttons.forEach(button => more.querySelector('.desktop-menu-items').append(button));
         } else {
             navNodes.forEach(node => nav.append(node));
             sidebar.insertBefore(nav, sidebar.querySelector('.sidebar-footer'));
-            buttons.forEach(button => actions.insertBefore(button, more));
         }
     };
 }
@@ -175,9 +170,9 @@ export function initializeNavigation() {
         item.addEventListener('click', function(event) {
             event.preventDefault();
             const pageName = this.getAttribute('data-page');
-            if (isMobileWorkspace() && pageName === 'schedule' && state.currentPage === 'schedule'
-                && typeof window !== 'undefined' && window.ScheduleActionsMenu?.isEnabled?.()) {
-                window.ScheduleActionsMenu.toggle();
+            if (pageName === 'schedule' && state.currentPage === 'schedule') {
+                closeSidebar({ restoreFocus: false });
+                focusCurrentPage('schedule');
                 return;
             }
             switchPage(pageName, { returnToMore: this.id === 'more-chat-entry' });

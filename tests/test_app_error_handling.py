@@ -165,7 +165,12 @@ class AppErrorHandlingTests(unittest.TestCase):
         soup = BeautifulSoup(response.data, 'html.parser')
         self.assertFalse(soup.select('[data-page="shortcut-api"], #page-shortcut-api'))
         actions = [button['onclick'] for button in soup.select('.home-feature-grid button')]
-        self.assertEqual(actions, [f"openHomeShortcut('{name}')" for name in ['course-selection', 'lab', 'grades', 'evaluation']])
+        self.assertEqual(actions, [
+            "openHomeShortcut('grades')", "openHomeShortcut('course-selection')",
+            "openHomeShortcut('lab')", "openHomeShortcut('evaluation')",
+            "openHomeShortcut('classrooms')", "openHomeShortcut('classrooms', { findStudy: true })",
+        ])
+        self.assertEqual(soup.select_one('#home-page-heading').get_text(strip=True), '今日日程')
         self.assertIsNotNone(soup.select_one('#home-exams button[onclick="openHomeShortcut(\'exams\')"]'))
         self.assertIsNotNone(soup.select_one('.sidebar-nav a[data-page="schedule"]'))
 

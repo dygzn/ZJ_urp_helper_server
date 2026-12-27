@@ -1,0 +1,188 @@
+@layer components.workspace {
+    .grade-trend {
+        container: gpa / inline-size;
+        min-width: 0;
+        color: var(--ui-ink);
+        font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
+    }
+    .grade-trend :is(h3, dl, dt, dd) { margin: 0; }
+    .grade-trend-total,
+    .grade-trend-detail {
+        padding: 14px var(--gw-inset);
+        border: 1px solid var(--ui-line);
+        border-radius: var(--ui-radius);
+        background: var(--ui-surface);
+    }
+    .grade-trend-total {
+        background: var(--gw-tint);
+        border-color: var(--gw-tint-line);
+    }
+    .grade-trend-total > div,
+    .grade-trend-heading {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 4px 12px;
+    }
+    .grade-trend-total > div {
+        font-size: 14px;
+        color: var(--ui-muted);
+    }
+    .grade-trend-total > div + div { margin-top: 7px; }
+    .grade-trend-total > div:first-child {
+        color: var(--ui-ink);
+        font-size: 16px;
+        font-weight: 620;
+        padding-bottom: 10px;
+        margin-bottom: 11px;
+        border-bottom: 1px solid var(--gw-tint-line);
+    }
+    .grade-trend-total .gpa-value {
+        min-width: 0;
+        text-align: right;
+        color: var(--ui-ink);
+        font-size: 16px;
+        font-weight: 630;
+        line-height: 1.3;
+    }
+    .grade-trend-total > div:first-child .gpa-value {
+        font-size: 27px;
+        letter-spacing: -.02em;
+        color: var(--ui-accent);
+    }
+    .grade-trend-heading {
+        flex-wrap: wrap;
+        margin: 21px 0 7px;
+    }
+    .grade-trend-heading h3 { font-size: 16px; font-weight: 650; line-height: 1.45; }
+    .grade-trend-heading small { color: var(--ui-muted); font-size: 13px; }
+
+    .grade-trend-plot {
+        display: grid;
+        grid-template-columns: repeat(var(--term-narrow), minmax(0, 1fr));
+        row-gap: 10px;
+    }
+    .grade-trend-column {
+        position: relative;
+        --trend-guide: repeating-linear-gradient(to right, var(--ui-line) 0 3px, transparent 3px 7px);
+        background: var(--trend-guide) 0 32px, var(--trend-guide) 0 65px, var(--trend-guide) 0 98px;
+        background-repeat: no-repeat;
+        background-size: 100% 1px;
+    }
+    .grade-trend-column svg {
+        position: absolute;
+        inset: 0 auto auto 50%;
+        width: 100%;
+        height: 112px;
+        pointer-events: none;
+        stroke: var(--ui-accent);
+        stroke-width: 2;
+        display: none;
+    }
+    .grade-trend-column .join-narrow { display: block; }
+    .grade-trend-term, .grade-trend-courses {
+        appearance: none;
+        padding: 0;
+        border: 0;
+        border-radius: var(--ui-radius-sm);
+        background: transparent;
+        font: 550 14px/1.4 var(--ui-font);
+        font-variant-numeric: tabular-nums;
+        color: var(--ui-accent);
+    }
+    .grade-trend-term {
+        position: relative;
+        z-index: 1;
+        width: 100%;
+        text-align: center;
+        padding-top: 112px;
+        padding-bottom: 5px;
+        color: var(--ui-muted);
+        font-size: 12px;
+    }
+    .grade-trend-term b,
+    .grade-trend-term i {
+        position: absolute;
+        inset: var(--term-position) auto auto 50%;
+    }
+    .grade-trend-term b {
+        font-size: 13px;
+        transform: translate(-50%, -28px);
+        font-weight: 620;
+        width: max-content;
+        max-width: 100%;
+    }
+    .grade-trend-term i {
+        width: 10px;
+        height: 10px;
+        transform: translate(-50%, -50%);
+        border: 2px solid var(--ui-accent);
+        border-radius: 50%;
+        background: var(--ui-surface);
+    }
+    .grade-trend-term[aria-pressed="true"] { color: var(--ui-accent); font-weight: 720; }
+    .grade-trend-term[aria-pressed="true"] b { font-weight: inherit; }
+    .grade-trend-term[aria-pressed="true"] i {
+        width: 13px;
+        height: 13px;
+        background: var(--ui-accent);
+        box-shadow: 0 0 0 4px var(--gw-tint-line);
+    }
+    .grade-trend-choices {
+        display: grid;
+        gap: 6px;
+        margin-top: 14px;
+    }
+    .grade-trend-choices .grade-trend-term {
+        display: flex;
+        min-height: 44px;
+        padding: 9px var(--gw-inset);
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 14px;
+        text-align: left;
+        border: 1px solid var(--ui-line);
+    }
+    .grade-trend-choices span { text-align: right; }
+    .grade-trend-choices [aria-pressed="true"] {
+        background: var(--gw-tint);
+        border-color: var(--gw-tint-line);
+    }
+    .grade-trend-detail { margin-top: 12px; padding-bottom: 6px; }
+    .grade-trend-detail .grade-trend-heading { margin: 0 0 11px; }
+    .grade-trend-detail .grade-trend-heading h3 { font-size: 15px; }
+    .grade-trend-detail dl {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px 8px;
+    }
+    .grade-trend-detail dt { font-size: 12px; color: var(--ui-muted); }
+    .grade-trend-detail dd { margin-top: 3px; font-size: 18px; font-weight: 620; }
+    .grade-trend-wide {
+        grid-column: 1 / -1;
+        order: 1;
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+    }
+    .grade-trend-wide dt { max-width: 55%; flex: none; }
+    .grade-trend-wide dd { margin: 0; text-align: right; font-size: 15px; }
+    .grade-trend-courses { min-height: 44px; margin-top: 4px; }
+    @media (hover: hover) {
+        .grade-trend-term:hover { color: var(--ui-accent); }
+        .grade-trend-term:hover i { box-shadow: 0 0 0 4px var(--gw-tint-line); }
+        .grade-trend-courses:hover { color: var(--ui-accent-hover); }
+    }
+    @container gpa (min-width: 520px) {
+        .grade-trend-plot { grid-template-columns: repeat(var(--term-wide), minmax(0, 1fr)); }
+        .grade-trend-column .join-narrow { display: none; }
+        .grade-trend-column .join-wide { display: block; }
+        .grade-trend-term { font-size: 14px; }
+        .grade-trend-term b { font-size: 15px; }
+        .grade-trend-detail dl { grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
+        .grade-trend-detail dt { font-size: 14px; }
+    }
+}

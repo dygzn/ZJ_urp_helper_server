@@ -1080,122 +1080,9 @@ width: 100%;
 }
 
 @media (max-width: 1099px) {
-    :where(body.urp-app):has(.has-schedule-action-menu.active) .ui-toast-region {
+    :where(body.urp-app):has(:where(#page-schedule).active) .ui-toast-region {
         bottom: calc(84px + env(safe-area-inset-bottom));
     }
-}
-
-:where(body.urp-app) .schedule-action-menu {
-position: fixed;
-    width: min(320px, calc(100vw - 24px));
-    max-height: calc(100dvh - 24px);
-    margin: 0;
-    padding: 10px;
-    overflow-y: auto;
-    border: 1px solid var(--ui-line);
-    border-radius: var(--ui-radius);
-    background: var(--ui-surface);
-    color: var(--ui-ink);
-    font-family: var(--ui-font);
-    box-shadow: 0 18px 54px rgb(24 38 56 / 18%);
-}
-
-:where(body.urp-app) .schedule-action-menu::backdrop {
-background: rgb(24 38 56 / 24%);
-}
-
-:where(body.urp-app) .schedule-action-menu-heading {
-display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 0 2px 8px 10px;
-}
-
-:where(body.urp-app) .schedule-action-menu-title-group {
-min-width: 0;
-}
-
-:where(body.urp-app) .schedule-action-menu-heading h2 {
-margin: 0;
-    font-size: 15px;
-    font-weight: 700;
-    line-height: 1.4;
-}
-
-:where(body.urp-app) .schedule-action-menu-meta {
-margin: 2px 0 0;
-    color: var(--ui-muted);
-    font-size: 12px;
-    line-height: 1.4;
-    font-variant-numeric: tabular-nums;
-}
-
-:where(body.urp-app) .schedule-action-menu-close {
-min-width: 52px;
-    min-height: 44px;
-    padding: 8px;
-    border: 0;
-    border-radius: var(--ui-radius-sm);
-    background: transparent;
-    color: var(--ui-muted);
-    font: 600 13px/1.4 var(--ui-font);
-    cursor: pointer;
-}
-
-:where(body.urp-app) .schedule-action-menu-list {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-}
-
-:where(body.urp-app) .schedule-action-menu-item:last-child:nth-child(odd) {
-    grid-column: 1 / -1;
-}
-
-:where(body.urp-app) .schedule-action-menu-item {
-display: block;
-    width: 100%;
-    min-height: 48px;
-    padding: 12px 14px;
-    border: 1px solid var(--ui-line);
-    border-radius: var(--ui-radius-sm);
-    background: var(--ui-surface-soft);
-    color: var(--ui-ink);
-    font: 550 14px/1.4 var(--ui-font);
-    text-align: center;
-    cursor: pointer;
-}
-
-:where(body.urp-app) .schedule-action-menu-item:hover:not(:disabled),
-:where(body.urp-app) .schedule-action-menu-close:hover {
-border-color: var(--ui-control-hover-line);
-    background: var(--ui-accent-soft);
-}
-
-:where(body.urp-app) .schedule-action-menu-item:disabled {
-color: var(--ui-muted);
-    opacity: .55;
-    cursor: wait;
-}
-
-:where(body.urp-app) .schedule-action-menu :is(button):focus-visible {
-outline: 3px solid var(--ui-accent);
-    outline-offset: 2px;
-}
-
-@media (max-width: 768px) {
-:where(body.urp-app) .schedule-action-menu {
-inset: auto 12px max(12px, env(safe-area-inset-bottom));
-    width: auto;
-    max-height: min(72dvh, 420px);
-    border-radius: 18px;
-}
-
-:where(body.urp-app) .schedule-action-menu-item {
-    min-height: 52px;
-    padding-inline: 8px;
-}
 }
 
 :where(body.urp-app) :is(.in-page-back, .schedule-actions-close) {
@@ -3557,16 +3444,6 @@ display: none;
 display: none;
 }
 
-:where(body.urp-app) [id="mobile-nav-schedule"].active > span::after {
-content: " ▴";
-    font-size: 9px;
-    opacity: .85;
-}
-
-:where(body.urp-app) [id="mobile-nav-schedule"].active[aria-expanded="true"] > span::after {
-content: " ▾";
-}
-
 :where(body.urp-app) :where(#page-schedule) .schedule-header {
 margin-bottom: 8px;
 }
@@ -4466,10 +4343,6 @@ display: none;
 display: none;
 }
 
-:where(body.schedule-action-menu-open) {
-overflow: hidden;
-}
-
 :where(html[data-ui-template="glass"]) body:is(.urp-app, .urp-admin, .campaign-body) {
 isolation: isolate;
     background: var(--ui-canvas);
@@ -4841,73 +4714,6 @@ border-radius: var(--glass-control-radius);
     background: var(--glass-fill);
     border-color: var(--glass-edge);
     box-shadow: var(--glass-control-shadow);
-}
-
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-schedule).has-glass-action-menu :is(.schedule-gesture-help, .schedule-actions-pull, [id="schedule-mobile-gesture"], [id="schedule-actions-reveal"]) {
-display: none;
-}
-
-:where(html[data-ui-template="glass"]) :where(body.urp-app) .schedule-action-menu {
-margin: 0;
-    position: fixed;
-    width: min(300px, calc(100vw - 24px));
-    max-height: calc(100dvh - 24px);
-    padding: 8px;
-    overflow-y: auto;
-    border: 1px solid var(--glass-edge);
-    border-radius: 22px;
-    background: var(--glass-light), var(--glass-dialog-fill);
-    color: var(--ui-ink);
-    font-family: var(--ui-font);
-    box-shadow: var(--glass-shadow), 0 18px 50px rgb(56 62 55 / 22%);
-    -webkit-backdrop-filter: blur(24px) saturate(110%);
-    backdrop-filter: blur(24px) saturate(110%);
-}
-
-:where(html[data-ui-template="glass"]) :where(body.urp-app) .schedule-action-menu::backdrop {
-background: rgb(35 40 35 / 10%);
-}
-
-:where(html[data-ui-template="glass"]) :where(body.urp-app) .schedule-action-menu-item {
-border-color: transparent;
-    background: transparent;
-}
-
-:where(html[data-ui-template="glass"]) :where(body.urp-app) .schedule-action-menu-item:hover:not(:disabled),
-:where(html[data-ui-template="glass"]) :where(body.urp-app) .schedule-action-menu-close:hover {
-background: var(--glass-muted-fill);
-}
-
-:where(html[data-ui-template="glass"]) :where(body.urp-app) .schedule-action-menu :is(button):focus-visible {
-outline-offset: -3px;
-}
-
-@media (min-width: 769px) and (max-width: 1099px) {
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-schedule).has-glass-action-menu .schedule-week-controls {
-flex: 1 1 440px;
-}
-
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-schedule).has-glass-action-menu [id="schedule-mobile-range"] {
-display: block;
-    font-size: 12px;
-    line-height: 1.5;
-}
-}
-
-@media (max-width: 768px) {
-:where(html[data-ui-template="glass"]) :where(body.urp-app) .schedule-action-menu {
-inset: auto 12px max(12px, env(safe-area-inset-bottom));
-    width: auto;
-    max-height: min(72dvh, 420px);
-}
-}
-
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-:where(html[data-ui-template="glass"]) :where(body.urp-app) .schedule-action-menu {
-background: var(--ui-solid-surface);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-}
 }
 
 :where(html[data-ui-template="glass"]) :where(body.urp-app) .modal-content,

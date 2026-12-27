@@ -60,7 +60,8 @@ test('home highlights the next class and its teaching day', () => {
     assert.match(content.innerHTML, /明天 08:20-10:00/);
     assert.match(content.innerHTML, /高等数学/);
     assert.match(content.innerHTML, /A201/);
-    assert.doesNotMatch(content.innerHTML, /程序设计/);
+    assert.match(content.innerHTML, /明天.*高等数学.*程序设计/s);
+    assert.equal(content.innerHTML.match(/高等数学/g).length, 1);
 });
 
 test('home displays the membership expiry separately and clears it when there is no active expiry', () => {
@@ -285,9 +286,9 @@ test('failed automatic refresh after class ends cannot leave a live course on sc
 
 test('an empty agenda has one schedule action and labels stale data', () => {
     const { context, content } = homeContext();
-    const source = {}, followup = {};
+    const source = {};
     const lookup = context.document.getElementById;
-    context.document.getElementById = id => ({ 'home-source': source, 'home-followup': followup }[id] || lookup(id));
+    context.document.getElementById = id => id === 'home-source' ? source : lookup(id);
     for (const stale of [false, true]) {
         context.displayUrgentEvent({ schedule_cache_stale: stale });
         const html = content.innerHTML + source.innerHTML;
@@ -303,16 +304,14 @@ test('course progress uses real duration and exam urgency follows Beijing days',
         upcoming_exams: ['2026-09-30', '2026-10-01', '2026-10-02'].map(date => ({ title: '高数', time: date + ' 14:00-16:00' })),
     });
     assert.match(content.innerHTML, /max="100" value="65"/);
-    assert.equal(examList.innerHTML.match(/exam-today/g).length, 1);
+    assert.equal(content.innerHTML.match(/exam-today/g).length, 1);
+    assert.doesNotMatch(examList.innerHTML, /exam-today/);
     assert.equal(examList.innerHTML.match(/exam-tomorrow/g).length, 1);
     assert.match(examList.innerHTML, /10月1日 周四/);
 });
 
 test('home shows a study transfer with one countdown and no duplicate followup', () => {
     const {context, content} = homeContext();
-    const followup = {}, source = {};
-    const lookup = context.document.getElementById;
-    context.document.getElementById = id => ({'home-followup':followup, 'home-source':source}[id] || lookup(id));
     const current = {type:'study', title:'自习', location:'教A 201', time:'08:20-15:50', remaining:5,
         start_at:'2026-09-30T08:20:00+08:00', end_at:'2026-09-30T15:50:00+08:00'};
     const next = {type:'study', title:'自习', location:'教A <202>', time:'2026-09-30 15:50', time_range:'15:50-17:45',
@@ -325,8 +324,8 @@ test('home shows a study transfer with one countdown and no duplicate followup',
     assert.match(content.innerHTML, /教A &lt;202&gt;/);
     assert.match(content.innerHTML, /今天 15:50-17:45/);
     assert.doesNotMatch(content.innerHTML, /后上课|后下课|next-remaining/);
-    assert.match(followup.innerHTML, /教A 203/);
-    assert.doesNotMatch(followup.innerHTML, /教A &lt;202&gt;/);
+    assert.match(content.innerHTML, /教A &lt;202&gt;.*教A 203/s);
+    assert.equal(content.innerHTML.match(/教A &lt;202&gt;/g).length, 1);
     context.displayUrgentEvent({next});
     assert.match(content.innerHTML, /下一段自习/);
     assert.match(content.innerHTML, /后自习/);
@@ -345,4 +344,59 @@ test('returning to the home page picks up same-day study edits from another devi
     await new Promise(resolve => setImmediate(resolve));
     assert.match(content.innerHTML,/下一段自习/);
     assert.match(content.innerHTML,/教学楼203/);
+});
+
+test('home orders the full teaching day without truncating it or merging different venues', () => {
+    const { context, content, examList } = homeContext();
+    const today = '2026-09-30';
+    const course = { type:'class', title:'算法', location:'A301', time:'08:00-09:40', date:today };
+    const lesson = { ...course, location:'B402' };
+    const exam = { type:'exam', title:'法语', time:today+' 14:05-15:00', location:'C207', seat:'04' };
+    const data = {
+        next:{...course, time:today+' 08:00', time_range:course.time, countdown:42},
+        upcoming_date:today,
+        upcoming:[{ ...course, title:'晚课', time:'19:00-20:30' }, course, lesson,
+            {...course, title:'力学', time:'10:15-11:55'}, {...course, title:'体育', time:'16:05-17:45'}],
+        upcoming_exams:[exam, exam, {...exam, seat:'05'}],
+    };
+    context.displayUrgentEvent(data);
+    assert.equal((content.innerHTML.match(/class="home-plan-row/g) || []).length, 7);
+    assert.match(content.innerHTML, /A301.*B402.*力学.*法语考试.*04 号座位.*05 号座位.*体育.*晚课/s);
+    assert.doesNotMatch(examList.innerHTML, /法语/);
+});
+
+test('next teaching day preview includes its exams without duplicating the two-week list', () => {
+    const { context, content, examList } = homeContext();
+    const next = { type:'class', title:'语文', time:'2026-10-01 08:00-09:40' };
+    context.displayUrgentEvent({
+        next, upcoming_date:'2026-10-01',
+        upcoming:[next, {title:'英语', time:'14:00-16:00'}],
+        upcoming_exams:[{title:'数学', time:'2026-10-01 10:15-12:00'}, {title:'物理', time:'2026-10-02 10:15-12:00'}],
+    });
+    assert.match(content.innerHTML, /今天暂无后续安排.*明天.*语文.*数学考试.*英语/s);
+    assert.doesNotMatch(examList.innerHTML,/数学/);
+    assert.match(examList.innerHTML,/物理/);
+});
+
+test('a live exam and overlapping classes use the earliest end for the next refresh', async () => {
+    const { context, content } = homeContext();
+    context.fetch = async () => ({json:async () => ({success:true,event:{current:null,next:null}})});
+    const current = {title:'已下课', type:'class', time:'08:00-09:40', remaining:0};
+    const exam = {title:'期中考试', time:'2026-09-30 09:00-10:30', remaining:50, seat:0};
+    context.displayUrgentEvent({current, upcoming:[{...current,status:'current'}], current_exams:[exam]});
+    assert.match(content.innerHTML.replace(/<[^>]*>/g, ''),/正在考试.*50 分钟后考试结束.*期中考试.*0 号座位/s);
+    assert.doesNotMatch(content.innerHTML,/考试考试/);
+    assert.equal(content.innerHTML.match(/已下课/g).length, 1);
+    vm.runInContext('syncHomeClock()',context);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.doesNotMatch(content.innerHTML,/已下课/);
+    assert.match(content.innerHTML,/暂无后续安排/);
+});
+
+test('completed rows are collapsed, escaped and never carry a stale countdown', () => {
+    const { context, content } = homeContext();
+    const ended = {type:'class', title:'<已完成>', date:'2026-09-30', time:'10:15-12:00'};
+    context.displayUrgentEvent({completed:[ended, ended, {...ended,date:'2026-09-29',title:'昨天'}]});
+    assert.match(content.innerHTML, /今天的安排已结束.*<details class="home-plan-history">.*已结束的安排（1）.*&lt;已完成&gt;/s);
+    assert.doesNotMatch(content.innerHTML,/昨天|<已完成>|remaining|暂无后续安排/);
 });

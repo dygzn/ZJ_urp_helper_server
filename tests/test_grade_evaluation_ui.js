@@ -282,8 +282,11 @@ test('exam picker keeps all semesters and searches sessions directly across term
     body.querySelector = () => back;
     context.examPickSemester('1993', '1993 学年秋季');
     assert.equal(focused, back);
-    assert.match(body.innerHTML, /data-exam-id="first"/);
-    assert.doesNotMatch(body.innerHTML, /second|third/);
+    assert.match(options.innerHTML, /data-exam-id="first"/);
+    assert.doesNotMatch(options.innerHTML, /second|third/);
+    search.value = '2025 补考';
+    update();
+    assert.match(options.innerHTML, /data-exam-id="second"/);
     context.document.querySelector = () => back;
     context.document.querySelectorAll = () => [button('2025'), oldest];
     context.examBackToSemesters();
@@ -449,7 +452,9 @@ test('retrying summary does not falsely display makeup loading when makeup alrea
     resolveSummaryRetry();
     await retryPromise;
     assert.match(nodes.get('grades-content').innerHTML, /线代.*82/);
-    assert.match(nodes.get('grades-content').innerHTML, /英语.*78/);
+    assert.match(nodes.get('grades-content').innerHTML, /补考成绩.*历史数据/);
+    context.openGradeRecords('makeup');
+    assert.match(nodes.get('grade-record-body').innerHTML, /英语.*78/);
 });
 
 test('grades holiday notice stays hidden until non-member free state is confirmed and hides for members or locked config', async () => {

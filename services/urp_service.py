@@ -717,11 +717,41 @@ def _parse_semester_start(value):
     return parsed if parsed.weekday() == 0 else None
 
 
+def _home_event(kind, title, location, week, day, start, end, now):
+    """用同一组左闭右开时间边界计算首页状态。已结束的安排只保留到当天午夜。"""
+    if start > now:
+        status = 'upcoming'
+    elif end is None:
+        # 仅知道开考时间时，不推测考试时长。
+        return None
+    elif now < end:
+        status = 'current'
+    elif end.date() == now.date():
+        status = 'completed'
+    else:
+        return None
+    return {
+        'type': kind,
+        'title': title,
+        'location': location,
+        'time': f'{start:%H:%M}-{end:%H:%M}' if end else f'{start:%H:%M}',
+        'date': start.strftime('%Y-%m-%d'),
+        'day': day,
+        'week': week,
+        'status': status,
+        'countdown': max(0, math.ceil((start - now).total_seconds() / 60)),
+        'remaining': max(0, math.ceil((end - now).total_seconds() / 60)) if end else None,
+        'start_at': start.isoformat(),
+        'end_at': end.isoformat() if end else None,
+    }
+
+
 def _build_upcoming_classes(schedule, semester_start, now, period_times, current_week=1, study_entries=()):
     """在展示层合并课程与已匹配的自习，保留精确的换室时刻。"""
     if not isinstance(schedule, dict):
         return {
             'courses': [],
+            'completed': [],
             'label': '今日安排',
             'date': None,
             'current': None,
@@ -742,26 +772,19 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
         return ''.join(str(course.get(key, '') or '') for key in ('校区', '教学楼', '教室')).strip()
 
     entries = []
+    completed = []
 
     def add_event(kind, title, location, week, day, start, end):
-        # 两段自习无缝衔接时，切换时刻只显示新教室。
-        if end <= now:
+        if end <= start:
             return
-        entries.append({
-            'type': kind,
-            'title': title,
-            'location': location,
-            'time': f'{start:%H:%M}-{end:%H:%M}',
-            'date': start.strftime('%Y-%m-%d'),
-            'day': day,
-            'week': week,
-            'status': 'current' if start <= now else 'upcoming',
-            'countdown': max(0, math.ceil((start - now).total_seconds() / 60)),
-            'remaining': math.ceil((end - now).total_seconds() / 60),
-            'start_at': start.isoformat(),
-            'end_at': end.isoformat(),
-            '_start_dt': start,
-        })
+        item = _home_event(kind, title, location, week, day, start, end, now)
+        if not item:
+            return
+        if item['status'] == 'completed':
+            completed.append(item)
+        else:
+            item['_start_dt'] = start
+            entries.append(item)
 
     for segment in study_entries:
         week, day = segment['week'], segment['day']
@@ -780,29 +803,24 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
         for course in schedule.get(week_key) or []:
             if not isinstance(course, dict):
                 continue
-            try:
-                day = int(course.get('星期'))
-                period = int(course.get('节次'))
-                duration = max(1, int(course.get('节数', 1)))
-            except (TypeError, ValueError):
-                continue
-            if (period not in period_times and not course.get('start_at')) or day < 1 or day > 7:
-                continue
-
-            dedup_key = course.get('event_id') or (week, day, period, course.get('课程名'), course.get('教师'))
-            if dedup_key in seen:
-                continue
-            seen.add(dedup_key)
-
             if course.get('start_at') and course.get('end_at'):
                 try:
                     course_start, course_end = parse_time(course['start_at']), parse_time(course['end_at'])
                 except ValueError:
                     continue
+                day = course_start.isoweekday()
                 if now.tzinfo is None:
                     course_start = course_start.replace(tzinfo=None)
                     course_end = course_end.replace(tzinfo=None)
             else:
+                try:
+                    day = int(course.get('星期'))
+                    period = int(course.get('节次'))
+                    duration = max(1, int(course.get('节数', 1)))
+                except (TypeError, ValueError):
+                    continue
+                if period not in period_times or not 1 <= day <= 7:
+                    continue
                 end_period = min(period + duration - 1, max(period_times))
                 course_date = semester_start + timedelta(days=(week-1)*7+day-1)
                 start_h, start_m = period_times[period][0]
@@ -810,10 +828,17 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
                 course_start = course_date.replace(hour=start_h, minute=start_m, second=0, microsecond=0)
                 course_end = course_date.replace(hour=end_h, minute=end_m, second=0, microsecond=0)
 
+            location = location_of(course)
+            dedup_key = course.get('event_id') or (
+                course_start, course_end, course.get('课程名'), course.get('教师'), location)
+            if dedup_key in seen or course_end <= course_start:
+                continue
+            seen.add(dedup_key)
+
             if course_start > now and last_relevant_week is None:
                 # 生效课表按开始日期分周，找到下一堂课之后只需处理完当前周和该课所在周。
                 last_relevant_week = max(current_week, week)
-            add_event('class', str(course.get('课程名') or '课程'), location_of(course),
+            add_event('class', str(course.get('课程名') or '课程'), location,
                       week, day, course_start, course_end)
 
     entries.sort(key=lambda item: item['_start_dt'])
@@ -848,6 +873,7 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
 
     return {
         'courses': courses,
+        'completed': completed,
         'label': label,
         'date': target_date.isoformat() if target_date else None,
         'current': public(current),
@@ -883,8 +909,52 @@ def campus_period_times(gaochun):
     return period_times
 
 
+_HOME_EXAM_TIME = re.compile(
+    r'([01]?\d|2[0-3])[:：]([0-5]\d)(?:\s*[-—–~～至]\s*([01]?\d|2[0-3])[:：]([0-5]\d))?'
+)
+
+
+def _home_exam_events(exams, semester_start, now, current_week):
+    """读取按周缓存或旧版列表。仅返回今天和未来两周内有明确开始时间的场次。"""
+    groups = exams.items() if isinstance(exams, dict) else [(None, exams)]
+    horizon = now + timedelta(days=14)
+    for group, records in groups:
+        if not isinstance(records, list):
+            continue
+        for exam in records:
+            if not isinstance(exam, dict):
+                continue
+            try:
+                week = int(group if group is not None else exam.get('week') or exam.get('考试周次'))
+                day = int(exam.get('考试星期') or exam.get('day'))
+                if week < max(1, current_week) or not 1 <= day <= 7:
+                    continue
+                date = semester_start + timedelta(days=(week - 1) * 7 + day - 1)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            clock = str(exam.get('考试时间') or exam.get('time') or '').strip()
+            match = _HOME_EXAM_TIME.fullmatch(clock)
+            if not match:
+                continue
+            start = date.replace(hour=int(match[1]), minute=int(match[2]))
+            end = date.replace(hour=int(match[3]), minute=int(match[4])) if match[3] else None
+            if start > horizon or (end and end <= start):
+                continue
+            location = exam.get('位置') or exam.get('location') or ''.join(
+                str(exam.get(zh) or exam.get(en) or '')
+                for zh, en in [('校区', 'campus'), ('教学楼', 'building'), ('教室', 'room')])
+            event = _home_event('exam', exam.get('课程') or exam.get('course') or '考试',
+                                location, week, day, start, end, now)
+            if event:
+                seat = exam.get('座位号', exam.get('seat'))
+                event['seat'] = str(seat) if seat is not None else ''
+                event['time_range'] = event['time']
+                event['time'] = f"{event['date']} {clock}"
+                yield start, event
+
+
 def get_urgent_event(username):
-    """获取正在进行的课程、当天剩余课程和下一个最紧急的事件"""
+    """按北京时间汇总今日安排、下一项提醒及两周内的考试。"""
     exams_file = user_data_file(username, 'exams.json')
 
     config = get_config()
@@ -926,6 +996,7 @@ def get_urgent_event(username):
         study_entries=study_entries,
     ) if semester_start else {
         'courses': [],
+        'completed': [],
         'label': '今日安排',
         'date': None,
         'current': None,
@@ -936,6 +1007,8 @@ def get_urgent_event(username):
     next_class = upcoming_info['next']
     next_class_time = upcoming_info['next_time']
 
+    completed = upcoming_info['completed']
+    current_exams = []
     upcoming_exams = []
     next_exam = None
     next_exam_time = None
@@ -944,48 +1017,19 @@ def get_urgent_event(username):
         with open(exams_file, 'r', encoding='utf-8') as f:
             exams = json.load(f)
 
-        # 待定考试也会缓存为空周次；只对可确定日期的记录计算提醒，保留原缓存。
-        for week_str, week_exams in (exams.items() if isinstance(exams, dict) else ()):
-            try:
-                week = int(week_str)
-            except (TypeError, ValueError):
-                continue
-            if week < max(1, current_week) or not isinstance(week_exams, list):
-                continue
+        for exam_time, exam_event in _home_exam_events(exams, semester_start, now, current_week):
+            if exam_event['status'] == 'completed':
+                completed.append(exam_event)
+            elif exam_event['status'] == 'current':
+                current_exams.append(exam_event)
+            else:
+                upcoming_exams.append(exam_event)
+                if next_exam_time is None or exam_time < next_exam_time:
+                    next_exam_time = exam_time
+                    next_exam = exam_event
 
-            for exam in week_exams:
-                if not isinstance(exam, dict):
-                    continue
-                time_range = exam.get('考试时间')
-                if not isinstance(time_range, str):
-                    continue
-                try:
-                    day = int(exam.get('考试星期'))
-                    if not 1 <= day <= 7:
-                        continue
-                    start_str = time_range.split('-')[0]
-                    hour, minute = map(int, start_str.split(':'))
-                    days_offset = (week - 1) * 7 + (day - 1)
-                    exam_date = semester_start + timedelta(days=days_offset)
-                    exam_time = exam_date.replace(hour=hour, minute=minute, second=0, microsecond=0)
-                except (TypeError, ValueError, OverflowError):
-                    continue
-
-                if now < exam_time <= now + timedelta(days=14):
-                    exam_event = {
-                        'type': 'exam',
-                        'title': exam.get('课程') or '考试',
-                        'location': exam.get('位置') or '',
-                        'time': exam_date.strftime('%Y-%m-%d') + ' ' + time_range,
-                        'countdown': int((exam_time - now).total_seconds() / 60),
-                        'seat': exam.get('座位号') or '',
-                    }
-                    upcoming_exams.append(exam_event)
-                    if next_exam_time is None or exam_time < next_exam_time:
-                        next_exam_time = exam_time
-                        next_exam = exam_event
-
-    upcoming_exams.sort(key=lambda exam: exam['countdown'])
+    for events in (completed, current_exams, upcoming_exams):
+        events.sort(key=lambda event: event['start_at'])
     next_event = None
     if next_class and next_exam:
         next_event = next_class if next_class_time < next_exam_time else next_exam
@@ -1005,6 +1049,8 @@ def get_urgent_event(username):
         'schedule_cached_at': None if schedule_cache_stale else cached_at('schedule.json'),
         'exams_cached_at': None if exams_cache_stale else cached_at('exams.json'),
         'current': current_class,
+        'current_exams': current_exams,
+        'completed': completed,
         'next': next_event,
         'study_unavailable': study_unavailable,
         'study_unchecked': bool(study_entries and not has_courses),

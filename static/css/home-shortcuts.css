@@ -1,0 +1,76 @@
+/* 首页六个入口共享一个表面。列数、说明文字和会员可见性沿用现有断点与账号状态。 */
+@layer components.workspace {
+    .home-pro-group .home-feature-grid {
+        gap: 2px;
+        padding: 6px;
+        border: 1px solid var(--ui-line);
+        border-radius: var(--ui-radius);
+        background: var(--ui-surface);
+    }
+    .home-pro-group .home-feature-card {
+        min-height: 82px;
+        padding: 12px;
+        border: 0;
+        border-radius: var(--ui-radius-sm);
+        background: transparent;
+        box-shadow: none;
+    }
+    .home-pro-group .home-feature-badge {
+        color: var(--ui-muted);
+        font-weight: 500;
+    }
+    .home-pro-group .home-group-link {
+        padding-inline: 8px 0;
+        border: 0;
+        background: transparent;
+    }
+    .home-pro-group :is(.home-feature-card, .home-group-link):focus-visible {
+        outline: 2px solid var(--ui-accent);
+        outline-offset: -2px;
+    }
+    @media (min-width: 769px) {
+        /* 徽标跟随同一入口的名称，避免紧邻下一列图标。 */
+        .home-pro-group .home-feature-card { grid-template-columns: auto auto minmax(0, 1fr); }
+        .home-pro-group .home-feature-badge { justify-self: start; }
+    }
+    @media (max-width: 768px) {
+        .home-pro-group .home-feature-grid { padding: 4px 0; }
+        .home-pro-group .home-feature-card {
+            min-height: 68px;
+            gap: 5px;
+            padding: 9px 2px;
+        }
+        .home-pro-group .home-feature-card strong { font-weight: 500; }
+    }
+}
+
+@layer components.appearance {
+    /* 将可选材质留给整组，避免六个入口分别叠加阴影和模糊。 */
+    .home-pro-group .home-feature-grid { box-shadow: var(--natural-panel-shadow, none); }
+    .home-pro-group .home-feature-card { box-shadow: none; }
+    :where(html[data-ui-template="glass"]) .home-pro-group .home-feature-grid {
+        background: var(--glass-light), var(--glass-fill);
+        border-color: var(--glass-edge);
+        box-shadow: var(--glass-shadow);
+        -webkit-backdrop-filter: var(--glass-blur);
+        backdrop-filter: var(--glass-blur);
+    }
+    :where(html[data-ui-template="glass"]) .home-pro-group :is(.home-feature-card, .home-shortcut-icon) {
+        background: transparent;
+        border: 0;
+        border-radius: var(--ui-radius-sm);
+        box-shadow: none;
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+    }
+    @media (hover: hover) {
+        .home-pro-group .home-feature-card:hover { background: var(--ui-surface-soft); }
+        .home-pro-group .home-group-link:hover:not(:disabled) {
+            color: var(--ui-accent-hover);
+            background: transparent;
+            text-decoration: underline;
+            text-underline-offset: 3px;
+        }
+    }
+    .home-pro-group .home-feature-card:active { background: var(--ui-accent-soft); }
+}

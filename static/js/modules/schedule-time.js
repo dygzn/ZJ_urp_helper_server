@@ -52,7 +52,7 @@ export function exactCoursesForWeek(source, week, semesterStart, periodTimes) {
                     }
                 });
                 result.push({
-                    raw: course,
+                    raw: course, start: segment.startMinute, end: segment.endMinute,
                     day: new Date(`${segment.date}T00:00:00Z`).getUTCDay() || 7,
                     section: rows[0] || null,
                     duration: rows.length ? rows.at(-1) - rows[0] + 1 : 0,

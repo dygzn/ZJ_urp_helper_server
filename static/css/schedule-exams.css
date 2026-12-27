@@ -1,0 +1,105 @@
+@layer components.workspace {
+.schedule-exam-panel {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding-inline: clamp(10px, 2vw, 24px);
+    color: var(--ui-ink);
+    font-variant-numeric: tabular-nums;
+}
+.schedule-exam-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-block: 10px;
+}
+.schedule-exam-heading h2 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 650;
+}
+.schedule-exam-heading .btn-secondary {
+    flex: none;
+    min-height: var(--ui-control-height);
+    padding-inline: 12px;
+    font-size: 13px;
+}
+.schedule-exam-status {
+    margin: 0;
+    padding: 18px 0;
+    overflow-wrap: anywhere;
+    color: var(--ui-muted);
+    font-size: 14px;
+    line-height: 1.6;
+}
+.schedule-exam-status.is-error { color: var(--ui-danger); }
+.schedule-exam-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.schedule-exam-list li { border-bottom: 1px solid var(--ui-line); }
+.schedule-exam-row {
+    --course-color: var(--ui-exam-ink);
+    width: 100%;
+    display: grid;
+    grid-template-columns: 94px minmax(0, 1fr) 12px;
+    gap: 16px;
+    align-items: start;
+    padding: 16px 4px;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--ui-muted);
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+.schedule-exam-row::after {
+    content: "";
+    align-self: center;
+    width: 8px;
+    height: 8px;
+    border: solid currentColor;
+    border-width: 1.5px 1.5px 0 0;
+    transform: rotate(45deg);
+}
+.schedule-exam-row:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
+.schedule-exam-row:active { background: var(--ui-surface-soft); }
+@media (hover: hover) {
+    .schedule-exam-row:hover { background: var(--ui-surface-soft); }
+}
+.schedule-exam-date, .schedule-exam-info {
+    display: grid;
+    gap: 3px;
+    min-width: 0;
+}
+.schedule-exam-date strong {
+    color: var(--ui-ink);
+    font-size: 15px;
+    font-weight: 600;
+}
+.schedule-exam-info {
+    border-inline-start: 3px solid var(--course-color);
+    padding-inline-start: 12px;
+}
+.schedule-exam-info strong {
+    font-size: 16px;
+    font-weight: 650;
+    color: var(--course-color);
+}
+.schedule-exam-row.is-past { --course-color: var(--ui-muted); }
+@media (max-width: 480px) {
+    .schedule-exam-row {
+        grid-template-columns: 78px minmax(0, 1fr) 10px;
+        gap: 8px;
+        padding-inline: 0;
+    }
+    .schedule-exam-info { padding-inline-start: 10px; }
+}
+}

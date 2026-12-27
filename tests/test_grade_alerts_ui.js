@@ -165,6 +165,10 @@ function createGradeAlertsHarness({ withMemberPage = true, csrfMeta = 'csrf-meta
         'grade-alerts-disable-cancel',
         'grades-content',
         'grades-overview',
+        'grades-links',
+        'grades-tools',
+        'grades-kpi-count',
+        'grades-makeup-status',
         'grades-result',
         'grades-result-title',
         'grades-result-description',
@@ -299,7 +303,8 @@ test('template removes main-area big box, uses compact trigger and accessible mo
     const headerMatch = html.match(/<header class="grades-dashboard-header">[\s\S]*?<\/header>/);
     assert.ok(headerMatch, 'grades-dashboard-header must exist');
     assert.match(headerMatch[0], /id="grade-alerts-trigger"/, 'compact trigger must live in grades header');
-    assert.match(headerMatch[0], /grade-exam-quick/, 'exam quick button must share header action bar');
+    assert.doesNotMatch(headerMatch[0], /grade-exam-quick/, 'header actions should not duplicate the exam tab');
+    assert.match(html, /<nav class="gw-nav"[^>]*>[^]*?data-grade-query="exam"[^>]*>考试场次<\/button>/);
 
     const modalMatch = html.match(/<div id="grade-alerts-modal"[\s\S]*?<\/div>\s*\n\s*<div id="exams-modal"/);
     assert.ok(modalMatch, 'grade-alerts-modal dialog must exist in templates/index.html');

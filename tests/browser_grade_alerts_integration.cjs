@@ -653,8 +653,9 @@ async function openGradesPage(browser, { baseUrl, deviceId, width, height, dark 
             assert.equal(alertMailsAfterDisable.length, 2, 'disabled subscription must not receive new emails');
 
             // Verify ordinary GPA query still works cleanly on real Flask
-            await page.locator('#grades-gpa-quick').click();
-            await page.locator('#grades-content .gpa-value', { hasText: '3.84' }).waitFor({ state: 'visible' });
+            await page.locator('.gw-nav [data-grade-query="gpa"]').click();
+            await page.locator('#grades-content .grade-trend-total .gpa-value', { hasText: '3.84' }).waitFor({ state: 'visible' });
+            assert.match(await page.locator('#grades-content').innerText(), /累计学分绩点\s*3\.84/);
 
             assert.deepEqual(pageErrors, []);
             await context.close();

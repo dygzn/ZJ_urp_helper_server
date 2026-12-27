@@ -4,13 +4,11 @@ const path = require('node:path');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 const root = path.resolve(__dirname, '..');
-const rawHtml = fs.readFileSync(path.join(root, 'templates/index.html'), 'utf8')
-    .replace(/{{\s*static_versioned\('([^']+)'\)\s*}}/g, (_, file) => `/static/${file}`)
-    .replace(/{%[\s\S]*?%}/g, '')
-    .replace(/{{[\s\S]*?}}/g, '')
+const { renderedIndex } = require('./browser_schedule_actions.cjs');
+const rawHtml = renderedIndex
     .replace('<head>', '<head>\n    <meta name="csrf-token" content="mock-csrf-token-2026">');
 
-const output = path.join(root, 'artifacts/grade-alerts-preview');
+const output = process.env.GRADE_SCREENSHOTS || path.join(root, 'artifacts/grade-alerts-preview');
 const term = '2026-2027学年第一学期';
 
 const gradeFixtures = {
@@ -336,9 +334,10 @@ async function runFullFlow(browser, { width, height, tag, theme = 'workspace', d
         await page.locator('#grade-alerts-modal').waitFor({ state: 'hidden' });
 
         // 7. Verify ordinary grade query toolbar still works normally
-        await page.locator('#grades-gpa-quick').click();
-        await page.locator('#grades-content').getByText('总体绩点').waitFor({ state: 'visible' });
-        await page.locator('#grades-result-back').click();
+        await page.locator('.gw-nav [data-grade-query="gpa"]').click();
+        await page.locator('#grades-content .grade-trend-total .gpa-value', { hasText: '3.82' }).waitFor({ state: 'visible' });
+        assert.match(await page.locator('#grades-content').innerText(), /累计学分绩点\s*3\.82/);
+        await page.locator('.gw-nav [data-grade-query="summary"]').click();
         await page.locator('#grades-content').getByText('数据结构与算法').waitFor({ state: 'visible' });
 
         // 8. Verify error -> retry -> recovery + nonmember / unbound guidance

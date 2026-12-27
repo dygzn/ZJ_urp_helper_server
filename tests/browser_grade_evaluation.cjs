@@ -4,11 +4,8 @@ const path = require('node:path');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 const root = path.resolve(__dirname, '..');
-const html = fs.readFileSync(path.join(root, 'templates/index.html'), 'utf8')
-    .replace(/{{\s*static_versioned\('([^']+)'\)\s*}}/g, (_, file) => `/static/${file}`)
-    .replace(/{%[\s\S]*?%}/g, '')
-    .replace(/{{[\s\S]*?}}/g, '');
-const output = path.join(root, 'artifacts/grade-eval-preview');
+const { renderedIndex:html } = require('./browser_schedule_actions.cjs');
+const output = process.env.GRADE_SCREENSHOTS || path.join(root, 'artifacts/grade-eval-preview');
 
 const evalRequired = {
     success: false,
@@ -123,8 +120,7 @@ const unlockedFixtures = {
             });
 
             // Open semester picker modal while blocked, verify notice & jump to evaluation
-            await page.locator('#grades-query-summary').click();
-            await page.locator('#grades-query-menu [data-grade-query="semester"]').click();
+            await page.locator('#page-grades .gw-term').click();
             const pickerNotice = page.locator('#semester-picker-list .grade-eval-notice');
             await pickerNotice.waitFor({ state: 'visible' });
 

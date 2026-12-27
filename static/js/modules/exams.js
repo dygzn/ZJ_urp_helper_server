@@ -1,10 +1,153 @@
 import { pageResources } from './lifecycle.js';
-import { state } from './store.js';
+import { state, store } from './store.js';
 import { rememberBoundUsername } from './auth.js';
-import { loadSchedule } from './schedule.js';
-import { showUiToast } from './ui.js';
+import { loadSchedule, setDetailDayAction } from './schedule.js';
+import { closeUiModal, focusUiElement, openUiModal, showUiToast } from './ui.js';
 import { currentSemesterStartValue } from './calendar.js';
 const resources = pageResources('exams');
+const examPanel = pageResources('schedule-exam-list');
+let examView = null;
+
+// 课表接口已返回和 /api/exams 一致的考试字段。切换视图只读本地安排，
+// “刷新显示”重新读取缓存，“更新考试”才主动向教务系统发起请求。
+export function setScheduleExamVisible(visible) {
+    const view = document.getElementById('schedule-exam-view');
+    if (!view) return;
+    view.hidden = !visible;
+    if (!visible) {
+        examPanel.dispose();
+        return;
+    }
+    if (examView) return;
+    const scope = examPanel.activate();
+    examView = view;
+    view.innerHTML = `
+        <div class="schedule-exam-heading">
+            <h2>本学期考试安排</h2>
+            <button type="button" class="btn-secondary" data-exam-refresh>刷新显示</button>
+        </div>
+        <p class="schedule-exam-status" role="status" hidden></p>
+        <ol class="schedule-exam-list" aria-label="本学期考试列表"></ol>`;
+    const refresh = view.querySelector('[data-exam-refresh]');
+    setExamBusy(!!examUpdate);
+    scope.listen(refresh, 'click', () => loadExams(false, examPanel));
+    scope.listen(view, 'click', event => {
+        const button = event.target.closest('[data-exam-index]');
+        if (!button) return;
+        const exam = state.cachedScheduleExams[Number(button.dataset.examIndex)];
+        if (exam && !state.scheduleExamsStale) openExamDetail(exam, button);
+    });
+    scope.addCleanup(store.subscribe((_, key) => {
+        if (key === 'academicCacheGeneration') {
+            const modal = state.uiModalState.activeModal;
+            if (modal?.id === 'course-detail-modal' && state.uiModalState.returnFocus?.dataset?.examIndex != null) {
+                closeUiModal(modal, { restoreFocus: false, animate: false });
+            }
+            view.querySelector('.schedule-exam-list').replaceChildren();
+            examStatus('');
+        }
+        if (['cachedScheduleExams', 'scheduleExamsStale', 'semesterStart'].includes(key)) renderExamList();
+    }));
+    scope.addCleanup(() => {
+        view.hidden = true;
+        view.replaceChildren();
+        examView = null;
+    });
+    scope.addCleanup(pageResources('schedule').addCleanup(() => scope.dispose()));
+    if (state.cachedSchedule || state.scheduleExamsStale || examUpdate) {
+        renderExamList();
+        if (examUpdate) examStatus('正在更新考试安排…');
+        return;
+    }
+    return loadExams(false, examPanel);
+}
+
+function examStatus(text, failed = false) {
+    if (!examView) return;
+    const status = examView.querySelector('.schedule-exam-status');
+    status.hidden = !text;
+    status.textContent = text;
+    status.classList.toggle('is-error', failed);
+}
+
+// 更新和刷新期间保留旧列表供阅读，防止打开已更改的考场或座位。
+function setExamBusy(busy) {
+    if (!examView) return;
+    examView.querySelector('[data-exam-refresh]').disabled = busy;
+    examView.querySelector('.schedule-exam-list').inert = busy;
+}
+
+function examInfo(exam) {
+    const semester = currentSemesterStartValue();
+    const date = getCalendarDate(semester, exam.week, exam.day);
+    const dayName = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'][Number(exam.day)] || '星期待定';
+    const weekText = Number(exam.week) > 0 ? `第${exam.week}周 ${dayName}` : dayName;
+    const location = exam.location || [exam.campus, exam.building, exam.room].filter(Boolean).join('');
+    const days = date ? (Date.parse(date) - Date.parse(getCalendarChinaToday())) / 86400000 : null;
+    const countdown = days === null ? '' : days < 0 ? '已结束' : days === 0 ? '今天考试' : `${days}天后考试`;
+    const dateLabel = date ? `${date}（${weekText}）`
+        : `${semester ? '考试日期待定' : '学期起始日期待核对'}（${weekText}）`;
+    const rows = [
+        ['日期', dateLabel], ['时间', exam.time], ['考场', location], ['校区', exam.campus],
+        ['教学楼', exam.building], ['教室', exam.room], ['座位号', exam.seat],
+    ].filter(([, value]) => value !== null && value !== undefined && value !== '');
+    return { date, dayName, weekText, location, days, countdown, rows };
+}
+
+function renderExamList() {
+    if (!examView) return;
+    const list = examView.querySelector('.schedule-exam-list');
+    const returnIndex = state.uiModalState.returnFocus?.dataset?.examIndex;
+    const exams = state.scheduleExamsStale ? [] : state.cachedScheduleExams;
+    examStatus(state.scheduleExamsStale ? '已切换学期，请点击“更新考试”获取本学期安排。'
+        : exams.length ? '' : '暂无考试安排');
+    const items = exams.map((exam, index) => {
+        const info = examInfo(exam);
+        // 待定场次保留在即将考试与已结束之间，便于核实；过往考试最近的排在前面。
+        const order = !info.date ? 1 : info.days < 0 ? 2 : 0;
+        const time = parseCalendarExamTime(exam.time)?.start || '99:99';
+        return { exam, index, info, order, stamp: (info.date || '') + time };
+    });
+    items.sort((a, b) => a.order - b.order || (a.order === 2 ? -1 : 1) * a.stamp.localeCompare(b.stamp));
+    list.innerHTML = items.map(({ exam, index, info }) => {
+        const { date, weekText, dayName, days, countdown, location } = info;
+        const label = date ? `${Number(date.slice(5, 7))}月${Number(date.slice(8))}日` : '日期待定';
+        const seat = String(exam.seat ?? '').trim();
+        return `<li>
+            <button type="button" class="schedule-exam-row${days < 0 ? ' is-past' : ''}" data-exam-index="${index}" aria-haspopup="dialog">
+                <span class="schedule-exam-date">
+                    <strong>${label}</strong>${escapeHtml(date ? dayName : weekText)}
+                    ${countdown ? `<span>${escapeHtml(countdown)}</span>` : ''}
+                </span>
+                <span class="schedule-exam-info">
+                    <strong>${escapeHtml(exam.course || '未命名课程')}</strong>
+                    <span>${escapeHtml(exam.time || '时间待定')}</span>
+                    <span>${escapeHtml(location || '考场待定')}${seat ? ` · ${escapeHtml(seat)} 号座位` : ''}</span>
+                </span>
+            </button>
+        </li>`;
+    }).join('');
+    // 刷新返回时，用户可能已点开旧列表中的详情。保留关闭后的焦点目标。
+    if (returnIndex != null) {
+        state.uiModalState.returnFocus = list.querySelector(`[data-exam-index="${Number(returnIndex)}"]`)
+            || examView.querySelector('[data-exam-refresh]');
+    }
+}
+
+function openExamDetail(exam, button) {
+    const { rows, date } = examInfo(exam);
+    const modal = document.getElementById('course-detail-modal');
+    document.getElementById('course-detail-name').textContent = exam.course || '考试详情';
+    if (exam.exam_name) rows.push(['考试名', exam.exam_name]);
+    document.getElementById('course-detail-body').innerHTML = rows.map(([label, value]) =>
+        `<div class="course-detail-row"><span class="course-detail-label">${label}</span><span>${escapeHtml(value)}</span></div>`
+    ).join('');
+    if (date) setDetailDayAction(Number(exam.week), Number(exam.day));
+    else setDetailDayAction();
+    focusUiElement(button);
+    openUiModal(modal);
+    window.courseDetailTransition?.open(modal, button);
+}
 
 export function mountExams() {
     const scope = resources.activate();
@@ -18,8 +161,7 @@ export function mountExams() {
 
 export function unmountExams() { resources.dispose(); }
 
-// A menu update belongs to the schedule, even when the exam dialog has never
-// opened (or has already been closed). Both entry points share the same POST.
+// 切换周、日、考试视图不能中断整个日程页持有的更新。
 let examUpdate = null;
 
 export function updateExamsData() {
@@ -30,11 +172,13 @@ export function updateExamsData() {
     const generation = state.academicCacheGeneration;
     const buttons = ['schedule-update-exams', 'update-exams-btn']
         .map(id => document.getElementById(id)).filter(Boolean);
-    const labels = buttons.map(button => button.textContent);
-    buttons.forEach(button => {
+    const labels = buttons.map(button => button.querySelector?.('span') || button);
+    const original = labels.map(label => label.textContent);
+    buttons.forEach((button, index) => {
         button.disabled = true;
-        button.textContent = '更新考试中…';
+        labels[index].textContent = button.id === 'schedule-update-exams' ? '更新中…' : '更新考试中…';
     });
+    setExamBusy(true);
 
     if (state.uiModalState.activeModal?.id !== 'exams-modal') showUiToast('正在更新考试安排…', 'info');
     examUpdate = (async () => {
@@ -54,6 +198,7 @@ export function updateExamsData() {
     })().catch(error => {
         if (error.name === 'AbortError' || generation !== state.academicCacheGeneration) return;
         const message = error.message || '更新考试安排失败，请重试。';
+        examStatus(message, true);
         if (state.uiModalState.activeModal?.id === 'exams-modal') {
             if (state.cachedExams?.length) displayExams(state.cachedExams);
             else document.getElementById('exams-content').textContent = message;
@@ -62,19 +207,26 @@ export function updateExamsData() {
     }).finally(() => {
         buttons.forEach((button, index) => {
             button.disabled = false;
-            button.textContent = labels[index];
+            labels[index].textContent = original[index];
         });
+        setExamBusy(false);
         examUpdate = null;
     });
     return examUpdate;
 }
 
 export async function loadExams(autoFetched = false, owner = resources) {
+    if (!autoFetched && examUpdate) return examUpdate;
     const operation = owner.capture();
     const request = owner.api.beginRequest('exam-list');
     let generation = state.academicCacheGeneration;
     const contentDiv = document.getElementById('exams-content');
-    if (!autoFetched) contentDiv.innerHTML = '<div class="loading">加载中</div>';
+    const inline = owner === examPanel;
+    if (inline) {
+        setExamBusy(true);
+        examStatus('正在读取考试安排…');
+    }
+    else if (!autoFetched) contentDiv.innerHTML = '<div class="loading">加载中</div>';
 
     try {
         const response = await operation.wait(owner.api.request('/api/exams', {
@@ -96,6 +248,7 @@ export async function loadExams(autoFetched = false, owner = resources) {
             state.cachedScheduleExams = [];
             state.scheduleExamsStale = true;
             contentDiv.innerHTML = '<p style="text-align:center;color:var(--warning);">后台已切换学期，请点击“更新考试安排”获取本学期考试后再查看或导出。</p>';
+            if (state.currentPage === 'schedule' && state.cachedSchedule) await loadSchedule(state.currentWeek);
             if (autoFetched) throw new Error('考试安排仍属于旧学期，请稍后重试。');
             return;
         }
@@ -104,7 +257,7 @@ export async function loadExams(autoFetched = false, owner = resources) {
             state.semesterStart = new Date(`${data.semester_start}T00:00:00`);
         }
         if (!Array.isArray(data.exams)) throw new Error('考试数据异常，请重试。');
-        if (!data.exams.length && !autoFetched && state.cachedExams?.length !== 0) {
+        if (!data.exams.length && !autoFetched && !inline && state.cachedExams?.length !== 0) {
             contentDiv.innerHTML = '<p style="text-align:center">正在从教务系统获取考试安排…</p>';
             return updateExamsData();
         }
@@ -113,11 +266,16 @@ export async function loadExams(autoFetched = false, owner = resources) {
         state.scheduleExamsStale = false;
         if (data.exams.length) displayExams(data.exams);
         else contentDiv.innerHTML = '<p style="text-align:center;color:var(--text-tertiary);">暂无考试安排</p>';
+        if (inline && state.cachedSchedule) await loadSchedule(state.currentWeek);
         return true;
     } catch (error) {
         if (error.name === 'AbortError' || !request.isCurrent() || generation !== state.academicCacheGeneration) return;
         if (autoFetched) throw error;
-        contentDiv.textContent = error.message || '读取考试安排失败，请重试。';
+        const message = error.message || '读取考试安排失败，请重试。';
+        if (inline) examStatus(message, true);
+        else contentDiv.textContent = message;
+    } finally {
+        if (inline && request.isCurrent() && !examUpdate) setExamBusy(false);
     }
 }
 
@@ -137,46 +295,19 @@ export function displayExams(exams) {
                 <div class="exam-group-content">
         `;
         examList.forEach(exam => {
-            const date = getCalendarDate(currentSemesterStartValue(), exam.week, exam.day);
-            const dayNames = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-            const dayName = dayNames[Number(exam.day)] || `星期${exam.day || '待定'}`;
-            const weekText = exam.week ? `第${exam.week}周 ${dayName}` : dayName;
-            const location = exam.location || [exam.campus, exam.building, exam.room].filter(Boolean).join('');
-            const row = (label, value) => value
-                ? `<div class="exam-info-item"><strong>${label}：</strong><span>${escapeHtml(value)}</span></div>`
-                : '';
-            let urgencyClass = 'exam-normal';
-            let countdownHtml = '';
-            if (date) {
-                const today = getCalendarChinaToday();
-                const diffDays = (Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000;
-                if (diffDays <= 3 && diffDays >= 0) {
-                    urgencyClass = 'exam-urgent';
-                    countdownHtml = `<div class="exam-countdown" style="color:var(--error);">${diffDays === 0 ? '今天考试' : `${diffDays}天后考试`}</div>`;
-                } else if (diffDays <= 7 && diffDays > 3) {
-                    urgencyClass = 'exam-soon';
-                    countdownHtml = `<div class="exam-countdown" style="color:var(--warning);">${diffDays}天后考试</div>`;
-                } else if (diffDays > 7) {
-                    countdownHtml = `<div class="exam-countdown" style="color:var(--accent);">${diffDays}天后考试</div>`;
-                } else if (diffDays < 0) {
-                    urgencyClass = 'exam-ended';
-                    countdownHtml = '<div class="exam-countdown" style="color:var(--ui-subtle, var(--text-tertiary));">已结束</div>';
-                }
-            }
-
+            const { days, countdown, rows } = examInfo(exam);
+            const urgencyClass = days === null || days > 7 ? 'exam-normal'
+                : days < 0 ? 'exam-ended' : days <= 3 ? 'exam-urgent' : 'exam-soon';
+            const tone = { 'exam-normal': 'accent', 'exam-ended': 'muted', 'exam-urgent': 'danger', 'exam-soon': 'warning' }[urgencyClass];
             html += `
                 <div class="exam-card ${urgencyClass}">
                     <div class="exam-course">${escapeHtml(exam.course || '未命名课程')}</div>
                     <div class="exam-info">
-                        ${row('日期', date ? `${date}（${weekText}）` : `学期起始日期待核对（${weekText}）`)}
-                        ${row('时间', exam.time)}
-                        ${row('考场', location)}
-                        ${row('校区', exam.campus)}
-                        ${row('教学楼', exam.building)}
-                        ${row('教室', exam.room)}
-                        ${row('座位号', exam.seat)}
+                        ${rows.map(([label, value]) =>
+                            `<div class="exam-info-item"><strong>${label}：</strong><span>${escapeHtml(value)}</span></div>`
+                        ).join('')}
                     </div>
-                    ${countdownHtml}
+                    ${countdown ? `<div class="exam-countdown" style="color:var(--ui-${tone});">${countdown}</div>` : ''}
                 </div>
             `;
         });

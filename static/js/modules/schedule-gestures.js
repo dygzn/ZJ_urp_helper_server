@@ -1,7 +1,7 @@
 import { pageResources } from './lifecycle.js';
 import { state } from './store.js';
-import { changeWeek, loadSchedule, updateScheduleDates } from './schedule.js';
-import { closeSidebar, isDesktopWorkspace, syncDesktopWorkspaceLayout } from './navigation.js';
+import { changeWeek, loadSchedule } from './schedule.js';
+import { isDesktopWorkspace } from './navigation.js';
 const resources = pageResources('schedule');
 
 export const SCHEDULE_MIN_WEEK = 1;
@@ -145,6 +145,21 @@ export function resetScheduleSwipeGesture() {
     scheduleSwipeGesture.moved = false;
 }
 
+export function cancelScheduleTransition() {
+    resetQueuedScheduleSwipe();
+    const transition = state.scheduleSwipeTransition;
+    if (!transition) return;
+    const swipe = getScheduleSwipeElements();
+    swipe?.track.removeEventListener('transitionend', transition.onTransitionEnd);
+    swipe?.track.classList.remove('is-animating', 'is-changing');
+    swipe?.viewport.classList.remove('is-settling');
+    swipe?.panels.forEach(panel => panel.classList.remove('is-swipe-target'));
+    if (state.scheduleSwipeTransitionTimer !== null) resources.clearTimeout(state.scheduleSwipeTransitionTimer);
+    state.scheduleSwipeTransition = null;
+    state.scheduleSwipeTransitionTimer = null;
+    setScheduleSwipeTransform(0);
+}
+
 export function finishScheduleSwipeTransition() {
     const transition = state.scheduleSwipeTransition;
     const swipe = getScheduleSwipeElements();
@@ -167,8 +182,6 @@ export function finishScheduleSwipeTransition() {
     }
 
     state.currentWeek = transition.week;
-    localStorage.setItem('current_week', state.currentWeek);
-    updateScheduleDates(state.currentWeek);
     swipe.panels.forEach(panel => panel.classList.remove('is-swipe-target'));
     setScheduleSwipeTransform(0);
 
@@ -655,67 +668,4 @@ export function handleScheduleActionKeyDown(event) {
     if (event.key !== 'PageDown' && event.key !== 'ArrowDown') return;
     if (event.cancelable) event.preventDefault();
     showScheduleActions();
-}
-
-export function createMobileScheduleLayout() {
-    const container = document.querySelector('#page-schedule .schedule-container');
-    const toolbar = container?.querySelector('.schedule-toolbar');
-    const week = container?.querySelector('.schedule-week-toolbar');
-    const controls = week?.querySelector('.schedule-week-controls');
-    const weekSelectWrap = controls?.querySelector('.week-select-wrap');
-    const prevWeekBtn = controls?.querySelector('button');
-    const viewport = document.getElementById('schedule-content');
-    const help = controls?.querySelector('.schedule-gesture-help');
-    const pull = document.getElementById('schedule-actions-pull');
-    const gesture = document.getElementById('schedule-mobile-gesture');
-    const actions = document.getElementById('schedule-mobile-actions');
-    if (!container || !toolbar || !week || !controls || !gesture || !actions) return () => {};
-    return mobile => {
-        if (mobile) {
-            container.prepend(week);
-            if (weekSelectWrap && viewport?.prepend) viewport.prepend(weekSelectWrap);
-            if (help) gesture.append(help);
-            if (pull) gesture.append(pull);
-        } else {
-            toolbar.prepend(week);
-            if (weekSelectWrap) {
-                if (prevWeekBtn?.after) prevWeekBtn.after(weekSelectWrap);
-                else controls.prepend?.(weekSelectWrap);
-            }
-            if (help) controls.append(help);
-            if (pull) controls.append(pull);
-        }
-    };
-}
-
-export function initScheduleActions() {
-    const page = document.getElementById('page-schedule');
-    const panel = document.getElementById('schedule-actions');
-    if (!page || !panel || page.dataset.scheduleActionsReady === 'true') return;
-    page.dataset.scheduleActionsReady = 'true';
-    const desktopQuery = window.matchMedia?.('(min-width: 1100px)');
-    const syncDesktopLayout = syncDesktopWorkspaceLayout;
-    const mobileQuery = window.matchMedia?.('(max-width: 768px)');
-    const syncMobileLayout = createMobileScheduleLayout();
-    const syncWorkspace = () => {
-        syncDesktopLayout(Boolean(desktopQuery?.matches));
-        syncMobileLayout(Boolean(mobileQuery?.matches));
-        scheduleActionReveal.touchId = null;
-        resetScheduleActionPull();
-        if (desktopQuery?.matches) {
-            closeSidebar({ restoreFocus: false });
-            showScheduleActions();
-        } else {
-            hideScheduleActions(false);
-        }
-    };
-    resources.listen(desktopQuery, 'change', syncWorkspace);
-    resources.listen(mobileQuery, 'change', syncWorkspace);
-    syncWorkspace();
-    resources.listen(page, 'touchstart', handleScheduleActionTouchStart, { passive: true });
-    resources.listen(page, 'touchmove', handleScheduleActionTouchMove, { passive: false });
-    resources.listen(page, 'touchend', handleScheduleActionTouchEnd);
-    resources.listen(page, 'touchcancel', handleScheduleActionTouchEnd);
-    resources.listen(page, 'wheel', handleScheduleActionWheel, { passive: false });
-    resources.listen(document, 'keydown', handleScheduleActionKeyDown);
 }

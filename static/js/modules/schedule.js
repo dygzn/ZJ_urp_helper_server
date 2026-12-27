@@ -1,15 +1,16 @@
 import { exactCoursesForWeek, courseClockLabel, slotDate, hasCourseTimeConflict } from './schedule-time.js';
 import { loadStudyWeek } from './study-plan.js';
 import { switchPage, focusCurrentPage } from './router.js';
-import { mountScheduleMenu } from './schedule-menu.js';
+import { mountScheduleViews } from './schedule-views.js';
 import { pageResources } from './lifecycle.js';
 import { currentSemesterStartValue } from './calendar.js';
 import { closeUiModal, openUiModal, showUiToast } from './ui.js';
-import { SCHEDULE_MAX_WEEK, SCHEDULE_MIN_WEEK, animateScheduleHeight, animateScheduleSwipeTo, ensureScheduleSwipePanels, getScheduleDataSource, getSchedulePanelElements, getScheduleSwipeElements, getScheduleSwipeWidth, getScheduleWeekPayload, hideScheduleActions, initScheduleActions, initScheduleSwipe, resetQueuedScheduleSwipe, resetScheduleSwipeGesture, scheduleSwipeGesture, setScheduleSwipeTransform } from './schedule-gestures.js';
+import { SCHEDULE_MAX_WEEK, SCHEDULE_MIN_WEEK, animateScheduleHeight, animateScheduleSwipeTo, cancelScheduleTransition, ensureScheduleSwipePanels, getScheduleDataSource, getSchedulePanelElements, getScheduleSwipeElements, getScheduleSwipeWidth, getScheduleWeekPayload, initScheduleSwipe, resetScheduleSwipeGesture, scheduleSwipeGesture, setScheduleSwipeTransform } from './schedule-gestures.js';
 import { state } from './store.js';
 import { getDeviceId, rememberBoundUsername } from './auth.js';
 const resources = pageResources('schedule');
 let studyRenderId = 0;
+let scheduleViews = null;
 
 export function returnToCurrentScheduleWeek() {
     const start = currentSemesterStartValue();
@@ -45,10 +46,18 @@ export const PERIOD_TIMES_FRESHMAN = [
 export function updateScheduleTimeline(isFreshman, root = document) {
     state.userIsFreshman = !!isFreshman;
     const times = isFreshman ? PERIOD_TIMES_FRESHMAN : PERIOD_TIMES_DEFAULT;
-    root.querySelectorAll('.timeline-item').forEach((item, i) => {
-        if (!times[i]) return;
+    root.querySelectorAll('.timeline-item').forEach((item, index) => {
+        const i = index % times.length;
         item.querySelector('.timeline-time-start').textContent = times[i].start;
         item.querySelector('.timeline-time-end').textContent = times[i].end;
+        if (i % 2) return;
+        let pair = item.querySelector('.timeline-pair');
+        if (!pair) {
+            pair = document.createElement('span');
+            pair.className = 'timeline-pair';
+            item.append(pair);
+        }
+        pair.innerHTML = `<b>${i+1}–${i+2}</b><span>${times[i].start}</span><span>${times[i+1].end}</span>`;
     });
 }
 
@@ -127,10 +136,11 @@ export async function updateScheduleData(event) {
     const generation = state.academicCacheGeneration;
     const btn = event?.currentTarget || event?.target || document.getElementById('update-schedule-btn');
     if (!btn || btn.disabled) return;
-    const originalText = btn.textContent;
+    const label = btn.querySelector?.('span') || btn;
+    const originalText = label.textContent;
 
     btn.disabled = true;
-    btn.textContent = '更新课表中…';
+    label.textContent = '更新中…';
     showUiToast('正在更新课表…', 'info');
 
     try {
@@ -152,13 +162,14 @@ export async function updateScheduleData(event) {
         showUiToast('更新课程表失败，学校可能暂未开放查询', 'error');
     } finally {
         btn.disabled = false;
-        btn.textContent = originalText;
+        label.textContent = originalText;
     }
 }
 
 export function resetScheduleDisplay() {
     studyRenderId++;
     state.currentScheduleMap.clear();
+    scheduleViews?.setStatus('error');
     state.scheduleHeightAnimation?.cancel();
     state.scheduleHeightAnimation = null;
     resetScheduleSwipeGesture();
@@ -225,8 +236,7 @@ export async function loadSchedule(week = null, autoFetched = false) {
     // 从缓存渲染指定周次
     function renderFromCache(allSchedule, w) {
         state.currentWeek = w;
-        localStorage.setItem('current_week', w);
-        updateScheduleDates(w);
+        try { localStorage.setItem('current_week', w); } catch {}
 
         const weekStr = String(w);
         const courses = allSchedule[weekStr];
@@ -243,7 +253,7 @@ export async function loadSchedule(week = null, autoFetched = false) {
             if (!currentSemesterStartValue()) {
                 showMessage('学期起始日期待核对，请管理员在后台设置后刷新显示。');
             } else if (state.scheduleExamsStale) {
-                showMessage('考试缓存属于旧学期，请点击“更新考试”后查看。');
+                showMessage('考试缓存属于旧学期，请在“考试安排”中点击“更新考试”。');
             }
         }
     }
@@ -255,6 +265,7 @@ export async function loadSchedule(week = null, autoFetched = false) {
     }
 
     // 没有缓存，请求全量数据（不传 week 参数）
+    scheduleViews?.setStatus('loading');
     try {
         const response = await operation.wait(resources.api.request('/api/schedule', { signal: request.signal }));
         const data = await operation.wait(response.json());
@@ -267,30 +278,28 @@ export async function loadSchedule(week = null, autoFetched = false) {
             document.getElementById('sidebar-username').textContent = state.temporarySessionExpiresAt
                 ? `${state.currentUsername} · 临时` : state.currentUsername;
         }
-        if (data.success) {
+        if (data.success && data.data) {
             const reference = data.data?.schedule_reference;
             state.scheduleReference = reference?.courses?.length ? reference : null;
+            // 教务的课表和考试各有自己的学期标记，不能互相覆盖。
+            state.scheduleExamsStale = !!data.data.exams_cache_stale;
+            state.cachedScheduleExams = !state.scheduleExamsStale && Array.isArray(data.data.exams) ? data.data.exams : [];
+            if (typeof data.data.is_freshman === 'boolean') state.userIsFreshman = data.data.is_freshman;
         }
         if (data.success && data.data?.cache_stale && !state.scheduleReference) {
             resetScheduleDisplay();
             state.cachedSchedule = null;
             if (data.data.semester_start) state.semesterStart = new Date(data.data.semester_start + 'T00:00:00');
-            state.cachedScheduleExams = [];
             state.currentWeek = useActualWeek ? calcActualWeek() ?? week : week;
             displaySchedule({});
-            showMessage('后台已切换学期，请点击“更新课程表”获取本学期课程后再查看或导出。', true);
+            showMessage('后台已切换学期，请点击“更新课表”获取本学期课程后再查看或导出。', true);
+            scheduleViews?.setStatus('error');
             return;
         }
 
         if (data.success && data.data) {
             const schedule = data.data.schedule || {};
             const hasData = Object.keys(schedule).length > 0;
-            state.scheduleExamsStale = !!data.data.exams_cache_stale;
-            state.cachedScheduleExams = !state.scheduleExamsStale && Array.isArray(data.data.exams) ? data.data.exams : [];
-
-            if (typeof data.data.is_freshman === 'boolean') {
-                state.userIsFreshman = data.data.is_freshman;
-            }
 
             if (data.data.semester_start) {
                 state.semesterStart = new Date(data.data.semester_start + 'T00:00:00');
@@ -307,10 +316,11 @@ export async function loadSchedule(week = null, autoFetched = false) {
             if (hasCachedSchedule || autoFetched) {
                 state.cachedSchedule = schedule;
                 renderFromCache(schedule, week);
-            } else if (!autoFetched) {
+            } else {
                 // 没有缓存数据，自动从教务系统获取
                 resetScheduleDisplay();
                 renderFromCache({}, week);
+                scheduleViews?.setStatus('loading');
                 showMessage('正在从教务系统获取课表...');
                 try {
                     const updateResp = await operation.wait(resources.api.request('/api/update_schedule', {
@@ -323,17 +333,16 @@ export async function loadSchedule(week = null, autoFetched = false) {
                         return loadSchedule(week, true);
                     } else {
                         state.cachedSchedule = null;
+                        scheduleViews?.setStatus('error');
                         showMessage(updateData.message || '获取课表失败', true);
                     }
                 } catch (e) {
                     if (e?.name === 'AbortError') return;
                     if (!request.isCurrent() || generation !== state.academicCacheGeneration) return;
                     state.cachedSchedule = null;
+                    scheduleViews?.setStatus('error');
                     showMessage(e.message || '获取课表失败，学校可能暂未开放查询', true);
                 }
-            } else {
-                resetScheduleDisplay();
-                showMessage(data.data.message || '暂无课程数据');
             }
         } else {
             resetScheduleDisplay();
@@ -365,13 +374,21 @@ async function renderStudyWeek(panel, week, times, daysCourses, registerCourse) 
     const current = () => scope.isActive() && renderId === studyRenderId
         && generation === state.academicCacheGeneration && Number(state.currentWeek) === week;
     let segments;
+    scheduleViews?.study('正在读取自习安排…');
     try {
         segments = await loadStudyWeek(week, semester, scope);
     } catch (error) {
-        if (current() && error.name !== 'AbortError') showUiToast('本周自习安排加载失败，请重新打开日程表。', 'error');
+        if (current() && error.name !== 'AbortError') {
+            scheduleViews?.study('自习安排加载失败，请重新打开日程表。');
+            showUiToast('本周自习安排加载失败，请重新打开日程表。', 'error');
+        }
         return;
     }
-    if (!current() || !Array.isArray(segments) || !segments.length) return;
+    if (!current()) return;
+    if (!Array.isArray(segments) || !segments.length) {
+        scheduleViews?.study('');
+        return;
+    }
 
     const { scheduleGrid, scheduleHeader } = getSchedulePanelElements(panel);
     const outside = panel.querySelector('.schedule-unplaced-exams');
@@ -407,6 +424,7 @@ async function renderStudyWeek(panel, week, times, daysCourses, registerCourse) 
             continue;
         }
         daysCourses[day].push(course);
+        if (course.section % 2 === 0 || course.duration % 2) scheduleGrid.classList.add('has-split-periods');
         if (day >= 6) setScheduleWeekendVisibility(true, scheduleGrid, scheduleHeader);
         if (rows.at(-1) >= 9) scheduleGrid.classList.add('has-evening');
         const column = panel.querySelector(`[data-schedule-column-day="${day}"]`);
@@ -417,6 +435,7 @@ async function renderStudyWeek(panel, week, times, daysCourses, registerCourse) 
             <span class="study-clock">${time}</span></button>`);
     }
     syncScheduleClock(panel);
+    scheduleViews?.study('');
 }
 
 export function renderScheduleWeek(schedule, panel, courseColorMap = buildScheduleCourseColorMap(schedule)) {
@@ -424,7 +443,13 @@ export function renderScheduleWeek(schedule, panel, courseColorMap = buildSchedu
     if (!scheduleDays || !scheduleGrid || !scheduleHeader) return;
     const daysCourses = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [] };
     let hasEvening = false;
-    const week = Number(panel.dataset.week) || state.currentWeek;
+    const week = Number(panel.dataset.week ?? state.currentWeek);
+    if (week < 1 || week > 25) {
+        scheduleDays.replaceChildren();
+        const outside = panel.querySelector('.schedule-unplaced-exams');
+        if (outside) { outside.replaceChildren(); outside.hidden = true; }
+        return;
+    }
     const times = state.userIsFreshman ? PERIOD_TIMES_FRESHMAN : PERIOD_TIMES_DEFAULT;
     const unplacedCourses = [];
     for (const raw of state.scheduleReference?.courses || []) {
@@ -449,6 +474,7 @@ export function renderScheduleWeek(schedule, panel, courseColorMap = buildSchedu
 
     for (const segment of exactCoursesForWeek(getScheduleDataSource(schedule), week, currentSemesterStartValue(), times)) {
         const course = buildScheduleCourseCardData(segment.raw, segment.day);
+        course.start = segment.start; course.end = segment.end;
         course.section = segment.section; course.duration = segment.duration;
         if (!segment.section) { unplacedCourses.push(course); continue; }
         if (segment.section + segment.duration - 1 >= 9) hasEvening = true;
@@ -457,20 +483,24 @@ export function renderScheduleWeek(schedule, panel, courseColorMap = buildSchedu
     // 每次注册使用新标识，避免重复课程、相邻周以及过期元素指向同一对象。
     const registerCourse = (course, day) => {
         const key = `${week}_${course.kind || 'course'}_${day}_${course.section ?? 'unplaced'}_${++state.scheduleCourseId}`;
-        state.currentScheduleMap.set(key, course);
+        state.currentScheduleMap.set(key, { ...course, week, dayNumber: day });
         return key;
     };
     const weekExams = state.cachedScheduleExams
         .filter(exam => Number(exam.week) === week)
         .map(exam => buildScheduleExamCardData(exam, times));
     weekExams.forEach(exam => {
-        if (!exam.section || !daysCourses[exam.dayNumber]) return;
+        if (!daysCourses[exam.dayNumber]) return;
+        // 课间、午休等未落在任何节次中的考试仍可从按天视图查看。
+        if (!exam.section) { registerCourse(exam, exam.dayNumber); return; }
         if (exam.section + exam.duration - 1 >= 9) hasEvening = true;
         daysCourses[exam.dayNumber].push(exam);
     });
     const hasWeekend = daysCourses[6].length > 0 || daysCourses[7].length > 0
         || unplacedCourses.some(course => ['星期六','星期日'].includes(course.day));
 
+    scheduleGrid.classList.toggle('has-split-periods', Object.values(daysCourses).some(courses =>
+        courses.some(course => course.section % 2 === 0 || course.duration % 2)));
     let html = '';
     for (let day = 1; day <= 7; day++) {
         html += `<div class="schedule-day-column${day >= 6 ? ' schedule-day-weekend' : ''}" data-schedule-column-day="${day}">`;
@@ -481,10 +511,12 @@ export function renderScheduleWeek(schedule, panel, courseColorMap = buildSchedu
             const cardName = isExam && !course.name.endsWith('考试') ? course.name + '考试' : course.name;
             const seatLabel = isExam && course.seat.trim() ? `座位号 ${course.seat.trim()}` : '';
             const color = courseColorMap.get(getScheduleCourseColorKey(course)) || '#2563eb';
+            course.color = color;
             const contents = `
                 <span class="course-card-name">${escapeHtml(cardName)}</span>
+                ${isExam ? `<span class="course-card-clock">${escapeHtml(course.time.split('-')[0])}</span>` : ''}
                 ${course.location ? `<span class="course-card-location">${escapeHtml(course.location)}</span>` : ''}
-                ${seatLabel ? `<span class="course-card-location">${escapeHtml(seatLabel)}</span>` : ''}`;
+                ${seatLabel ? `<span class="course-card-location">${escapeHtml(course.seat.trim())}号座</span>` : ''}`;
             if (course.kind === 'reference') {
                 html += `<article class="course-card is-reference" style="${position} --course-color: ${color};"
                     title="${escapeHtml([cardName, course.location].filter(Boolean).join(' · '))}">${contents}</article>`;
@@ -511,6 +543,7 @@ export function renderScheduleWeek(schedule, panel, courseColorMap = buildSchedu
     setScheduleWeekendVisibility(hasWeekend, scheduleGrid, scheduleHeader);
     updateScheduleTimeline(state.userIsFreshman, panel);
     if (panel.dataset.schedulePanel === 'current') {
+        scheduleViews?.setStatus('ready');
         void renderStudyWeek(panel, week, times, daysCourses, registerCourse);
     }
 }
@@ -541,6 +574,7 @@ export function displaySchedule(schedule) {
         panel.classList.toggle('is-swipe-adjacent', index !== 1);
         panel.classList.remove('is-swipe-target');
         panel.setAttribute('aria-hidden', index === 1 ? 'false' : 'true');
+        panel.inert = index !== 1;
         renderScheduleWeek(getScheduleWeekPayload(source, week), panel, courseColorMap);
     });
 
@@ -585,12 +619,26 @@ export function buildScheduleCourseColorMap(schedule = {}) {
     return colorMap;
 }
 
+export function setDetailDayAction(week, day) {
+    const button = document.getElementById('course-detail-day');
+    if (!button?.dataset) return;
+    const enabled = scheduleViews && scheduleViews.view !== 'day'
+        && Number.isInteger(week) && week >= SCHEDULE_MIN_WEEK && week <= SCHEDULE_MAX_WEEK
+        && Number.isInteger(day) && day >= 1 && day <= 7;
+    button.hidden = !enabled;
+    button.dataset.week = week;
+    button.dataset.day = day;
+    document.getElementById('course-detail-close-bottom').hidden = !!enabled;
+}
+
 export function showCourseDetail(el) {
     const course = state.currentScheduleMap.get(el?.dataset.courseId);
     if (!course) return;
+    el.focus?.({ preventScroll: true });
     const modal = document.getElementById('course-detail-modal');
     const week = Number.parseInt(el.closest('.schedule-week-panel')?.dataset.week, 10) || state.currentWeek;
     const date = getCalendarDate(currentSemesterStartValue(), week, el.dataset.day);
+    setDetailDayAction(week, Number(el.dataset.day));
     if (course.kind === 'study') {
         document.getElementById('course-detail-name').textContent = '自习安排';
         document.getElementById('course-detail-body').innerHTML = buildScheduleCourseDetailHtml({
@@ -660,7 +708,7 @@ export function changeWeek(delta, animate = false) {
     });
     const newWeek = state.currentWeek + delta;
 
-    if (animate) {
+    if (animate && scheduleViews?.view !== 'day' && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
         const swipe = ensureScheduleSwipePanels();
         if (!buttonSwipe.shouldChange || !swipe || state.scheduleSwipeTransition || scheduleSwipeGesture.pointerId !== null) return;
 
@@ -677,21 +725,9 @@ export function changeWeek(delta, animate = false) {
 export function syncWeekSelectLabels() {
     const select = document.getElementById('week-select');
     if (!select) return;
-    const isMobile = Boolean(typeof window !== 'undefined' && window.matchMedia?.('(max-width: 768px)')?.matches);
-    if (select.options.length === 0) {
-        for (let w = 1; w <= 25; w++) {
-            const opt = document.createElement('option');
-            opt.value = w;
-            opt.textContent = isMobile ? `${w}周` : `第 ${w} 周`;
-            select.appendChild(opt);
-        }
-    } else {
-        Array.from(select.options).forEach(opt => {
-            const w = Number(opt.value);
-            if (Number.isInteger(w) && w > 0) {
-                opt.textContent = isMobile ? `${w}周` : `第 ${w} 周`;
-            }
-        });
+    if (select.options.length) return;
+    for (let w = SCHEDULE_MIN_WEEK; w <= SCHEDULE_MAX_WEEK; w++) {
+        select.appendChild(new Option(`第 ${w} 周`, String(w)));
     }
 }
 
@@ -738,26 +774,7 @@ export function updateScheduleDates(week) {
     const activeStart = currentSemesterStartValue();
     const today = getCalendarChinaToday();
     const compact = window.matchMedia?.('(max-width: 768px)')?.matches;
-    const quickRange = document.querySelector('.week-quickbar span');
-    if (quickRange) {
-        const short = day => getCalendarDate(activeStart, week, day).slice(5).replace('-', '/');
-        quickRange.textContent = activeStart ? `${short(1)} – ${short(7)}` : '本周课表';
-    }
-    const range = document.getElementById('schedule-desktop-range');
-    if (range) {
-        range.textContent = activeStart
-            ? `${getCalendarDate(activeStart, week, 1)} 至 ${getCalendarDate(activeStart, week, 7)}`
-            : '学期日期待确认';
-    }
-    const mobileRange = document.getElementById('schedule-mobile-range');
-    if (mobileRange) {
-        const start = activeStart && getCalendarDate(activeStart, week, 1);
-        const end = activeStart && getCalendarDate(activeStart, week, 7);
-        mobileRange.textContent = start
-            ? `${start.replace(/-0?/g, '/')} – ${end.slice(0, 4) === start.slice(0, 4)
-                ? end.split('-').slice(1).map(Number).join('/') : end.replace(/-0?/g, '/')}`
-            : '学期日期待确认';
-    }
+    scheduleViews?.dates(week);
 
     const swipe = ensureScheduleSwipePanels();
     const panels = swipe?.panels || [document.querySelector('.schedule-week-panel')].filter(Boolean);
@@ -770,6 +787,10 @@ export function updateScheduleDates(week) {
             const dayEl = panel.querySelector(`[data-schedule-day="${day}"]`);
             const column = panel.querySelector(`[data-schedule-column-day="${day}"]`);
             if (!dateEl) continue;
+            const label = dayEl?.querySelector?.('.schedule-day-name');
+            const weekday = '周' + '一二三四五六日'[day - 1];
+            if (label) label.textContent = weekday;
+            dayEl?.setAttribute('aria-label', `查看${weekday}的安排`);
 
             if (!activeStart) {
                 dateEl.textContent = '';
@@ -781,7 +802,9 @@ export function updateScheduleDates(week) {
             const [, month, dayOfMonth] = date.split('-');
             const m = Number(month);
             const d = Number(dayOfMonth);
-            dateEl.textContent = compact ? `${m}/${d}` : `${m}月${d}日`;
+            dateEl.textContent = compact ? String(d) : `${m}月${d}日`;
+            if (label && date === today) label.textContent = '今天';
+            dayEl?.setAttribute('aria-label', `查看${m}月${d}日${weekday}的安排`);
             dateEl.setAttribute('aria-label', `${m}月${d}日`);
 
             // 高亮今天
@@ -795,13 +818,14 @@ export function updateScheduleDates(week) {
 }
 
 export function jumpToWeek(week) {
+    cancelScheduleTransition();
     loadSchedule(week);
 }
 
 export function mountSchedule(container, { scheduleWeek = null } = {}) {
     initScheduleSwipe();
-    initScheduleActions();
-    mountScheduleMenu();
+    syncWeekSelectLabels();
+    scheduleViews = mountScheduleViews();
     let clockDate = getCalendarChinaToday();
     const tick = () => {
         if (!state.currentWeek || document.hidden) return;
@@ -838,20 +862,13 @@ export function unmountSchedule() {
     if (scheduleSwipeGesture.pointerId != null) {
         try { swipe?.viewport.releasePointerCapture?.(scheduleSwipeGesture.pointerId); } catch {}
     }
-    if (state.scheduleSwipeTransition) {
-        swipe?.track.removeEventListener('transitionend', state.scheduleSwipeTransition.onTransitionEnd);
-    }
-    state.scheduleSwipeTransition = null;
-    state.scheduleSwipeTransitionTimer = null;
-    resetQueuedScheduleSwipe();
+    cancelScheduleTransition();
     resetScheduleSwipeGesture();
-    hideScheduleActions(false);
+    scheduleViews = null;
     if (swipe) {
         delete swipe.viewport.dataset.scheduleSwipeReady;
         swipe.track.classList.remove('is-animating', 'is-changing');
         swipe.track.style.transform = '';
         swipe.viewport.classList.remove('is-settling');
     }
-    const page = document.getElementById('page-schedule');
-    if (page) delete page.dataset.scheduleActionsReady;
 }

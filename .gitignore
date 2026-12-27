@@ -37,7 +37,11 @@ Thumbs.db
 !/tests/test_app_error_handling.py
 !/tests/test_course_selection_ui.js
 !/tests/test_home_events.js
+!/tests/browser_home_agenda.cjs
+!/tests/test_home_agenda.py
 !/tests/test_schedule_navigation.js
+!/tests/browser_schedule_views.cjs
+!/tests/test_schedule_exam_view.js
 !/tests/test_schedule_update_fallback.py
 !/tests/test_temporary_login.py
 !/tests/test_offline_login.py
@@ -92,6 +96,8 @@ Thumbs.db
 !/tests/test_grade_alerts.py
 !/tests/test_grade_alerts_hardening.py
 !/tests/test_grade_evaluation_ui.js
+!/tests/test_grade_trend.js
+!/tests/browser_grades_workspace.cjs
 !/tests/browser_grade_evaluation.cjs
 !/tests/test_grade_alerts_ui.js
 !/tests/browser_grade_alerts.cjs

@@ -475,6 +475,8 @@ export function renderGradeAlerts() {
 
     const currentState = gradeAlertsCurrentState();
     const meta = GRADE_ALERTS_STATE_META[currentState] || GRADE_ALERTS_STATE_META.unavailable;
+    const examAlertStatus = gradeAlertsGetEl('grades-alert-link-status');
+    if (examAlertStatus) examAlertStatus.textContent = meta.badge;
     const canDisable = gradeAlertsCanDisable();
 
     // Update lightweight header trigger button

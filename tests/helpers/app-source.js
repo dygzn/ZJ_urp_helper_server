@@ -7,7 +7,7 @@ const path = require('node:path');
 function readAppSource(only = null) {
     const directory = path.join(__dirname, '../../static/js/modules');
     const files = only ? ['store', 'lifecycle', ...only] : ['store', 'lifecycle', 'ad', 'ui', 'navigation', 'auth', 'router',
-        'schedule-time', 'schedule-gestures', 'schedule-menu', 'schedule', 'home', 'exams', 'calendar', 'grade-alerts', 'grades', 'evaluation',
+        'schedule-time', 'schedule-gestures', 'schedule-views', 'schedule', 'home-agenda', 'home', 'exams', 'calendar', 'grade-alerts', 'grade-trend', 'grades', 'evaluation',
         'announcements', 'feedback', 'member', 'service'];
     let source = `
 globalThis.AbortController ||= class {

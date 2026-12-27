@@ -1,0 +1,298 @@
+/* 时间轴和课程共用原来的 8 / 10 行网格，切周预览也按完整高度排版。 */
+@layer components.workspace {
+    .schedule-week-panel {
+        --schedule-time-width: clamp(40px, 12vw, 56px);
+        --schedule-row-gap: 0px;
+        --schedule-column-gap: 0px;
+        --week-line: var(--ui-line);
+        --week-today: var(--ui-accent-soft);
+        --week-inset: 3px;
+        font-variant-numeric: tabular-nums;
+    }
+    @supports (color: color-mix(in srgb, red, blue)) {
+        .schedule-week-panel {
+            --week-line: color-mix(in srgb, var(--ui-line) 76%, transparent);
+            --week-today: color-mix(in srgb, var(--ui-accent-soft) 58%, var(--ui-surface));
+        }
+    }
+    .schedule-week-panel .schedule-header {
+        min-height: 48px;
+        margin: 0;
+        gap: 0;
+        padding: 0;
+    }
+    .schedule-week-panel .schedule-header-time {
+        display: grid;
+        place-items: center;
+        color: var(--ui-muted);
+        font-size: var(--ui-text-xs);
+    }
+    .schedule-week-panel .schedule-header-day {
+        appearance: none;
+        min-width: 0;
+        min-height: 44px;
+        padding: 4px 0;
+        gap: 2px;
+        background: transparent;
+        border: none;
+        border-radius: var(--ui-radius-sm) var(--ui-radius-sm) 0 0;
+        font-family: inherit;
+        font-variant-numeric: inherit;
+        color: var(--ui-muted);
+        cursor: pointer;
+    }
+    .schedule-week-panel .schedule-day-name {
+        font-size: var(--ui-text-xs);
+        font-weight: 500;
+    }
+    .schedule-week-panel .schedule-day-date {
+        margin: 0;
+        min-width: 28px;
+        padding-inline: 4px;
+        font-size: 16px;
+        line-height: 24px;
+        font-weight: 600;
+        color: var(--ui-ink);
+    }
+    .schedule-week-panel .schedule-header-day.schedule-day-today {
+        box-shadow: none;
+        background: var(--week-today);
+        color: var(--ui-accent);
+    }
+    .schedule-week-panel .schedule-day-today .schedule-day-date {
+        padding-block: 0;
+        border-radius: min(var(--ui-radius-sm), 9px);
+        color: var(--ui-on-accent);
+        background: var(--ui-accent);
+    }
+    .schedule-week-panel .schedule-grid {
+        --week-step: 1;
+        background-color: var(--ui-surface);
+        border-block-end: 1px solid var(--week-line);
+    }
+    .schedule-week-panel .schedule-day-column {
+        min-width: 0;
+        grid-template-columns: minmax(0, 1fr);
+        border-inline-start: 1px solid var(--week-line);
+        background: repeating-linear-gradient(to bottom, var(--week-line) 0 1px,
+            transparent 1px calc(100% * var(--week-step) / var(--schedule-visible-rows)));
+    }
+    .schedule-week-panel .schedule-day-column.schedule-column-today {
+        background-color: var(--week-today);
+    }
+    .schedule-week-panel .timeline-item {
+        container: week-period / size;
+        padding: 0;
+        gap: 1px;
+        border-radius: 0;
+        border: none;
+        box-shadow: inset 0 1px var(--week-line);
+        background: transparent;
+        color: var(--ui-muted);
+    }
+    .schedule-week-panel :is(.timeline-section, .timeline-pair b) {
+        margin: 0 0 2px;
+        font-size: 13px;
+        font-weight: 600;
+        line-height: 1.2;
+        color: var(--ui-ink);
+    }
+    .schedule-week-panel :is(.timeline-time-start, .timeline-time-end, .timeline-pair span) {
+        display: block;
+        color: var(--ui-muted);
+        font-size: 11px;
+        line-height: 1.25;
+    }
+    .timeline-pair { display: none; }
+    /* 非整对起止时，恢复逐节时间和分隔线，避免课程与刻度错位。 */
+    .schedule-grid:not(.has-split-periods):has(.timeline-pair) { --week-step: 2; }
+    .schedule-grid:not(.has-split-periods) .timeline-item:has(.timeline-pair) {
+        grid-row: span 2;
+    }
+    .schedule-grid:not(.has-split-periods) .timeline-item:has(.timeline-pair) + .timeline-item,
+    .schedule-grid:not(.has-split-periods) .timeline-item:has(.timeline-pair) > :not(.timeline-pair) {
+        display: none;
+    }
+    .schedule-grid:not(.has-split-periods) .timeline-pair {
+        display: grid;
+        justify-items: center;
+        gap: 1px;
+    }
+    @container week-period (max-height: 47px) {
+        .schedule-week-panel :is(.timeline-time-end, .timeline-pair span:last-child) { display: none; }
+    }
+    @container week-period (max-height: 31px) {
+        .schedule-week-panel :is(.timeline-time-start, .timeline-pair span) { display: none; }
+    }
+
+    /* 按同格实际重叠数等分宽度。沿用课程身份色，详情过渡仍读取原色标的位置。 */
+    .schedule-week-panel .course-card {
+        --lane-width: calc(100% / var(--schedule-event-lanes, 1));
+        margin: var(--week-inset) 0 var(--week-inset)
+            calc(var(--lane-width) * var(--schedule-event-lane, 0) + var(--week-inset));
+        width: calc(var(--lane-width) - 2 * var(--week-inset));
+        container: schedule-event / size;
+        padding: 8px 4px;
+        border-radius: var(--ui-radius-sm);
+        box-shadow: none;
+        text-align: start;
+        /* 低矮窗口允许从课程上纵向滚动，左右仍交给切周手势。 */
+        touch-action: pan-y pinch-zoom;
+        justify-content: flex-start;
+    }
+    .schedule-week-panel .course-card > :first-child { margin-top: 0; }
+    .schedule-week-panel .course-card > :last-child { margin-bottom: 0; }
+    .schedule-week-panel :is(.course-card-name, .course-card-location, .course-card-clock) {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+        flex-shrink: 0;
+        line-height: 1.32;
+        font-size: var(--ui-text-xs);
+        color: var(--ui-ink);
+        -webkit-line-clamp: 2;
+    }
+    .schedule-week-panel .course-card-name {
+        margin: 0;
+        font-weight: 650;
+        font-size: var(--ui-text-base);
+        -webkit-line-clamp: 3;
+    }
+    .schedule-week-panel .course-card-location { margin-top: 4px; }
+    .schedule-week-panel .schedule-exam-card > span {
+        margin-block: 0;
+        font-variant-numeric: tabular-nums;
+    }
+    .schedule-week-panel .schedule-exam-card > :not(:first-child) { margin-top: 2px; }
+    .schedule-week-panel .course-card-clock { font-weight: 600; }
+    .schedule-week-panel .schedule-unplaced-exams { margin-top: 4px; }
+    .schedule-week-panel .schedule-unplaced-course {
+        cursor: pointer;
+        font-size: var(--ui-text-sm);
+        overflow-wrap: anywhere;
+    }
+    .schedule-week-panel :is(.course-card, .schedule-header-day):focus-visible {
+        outline: 2px solid var(--ui-accent);
+        outline-offset: -2px;
+    }
+    @media (hover: hover) {
+        .schedule-week-panel .schedule-header-day:hover { background: var(--ui-accent-soft); }
+        .schedule-week-panel button.course-card:hover {
+            transform: none;
+            box-shadow: none;
+            outline: 1px solid var(--ui-control-hover-line);
+            outline-offset: -1px;
+        }
+    }
+    @media (min-width: 769px) {
+        .schedule-week-panel { --week-inset: 4px; --schedule-time-width: 64px; }
+        .schedule-week-panel .course-card { padding: 8px; }
+        .schedule-week-panel :is(.schedule-day-name, .timeline-pair span) { font-size: 13px; }
+        .schedule-week-panel .timeline-pair b { font-size: 15px; }
+    }
+    @media (min-width: 769px) and (max-width: 1024px) {
+        .schedule-week-panel .schedule-grid:not(.no-weekend) { --week-inset: 2px; }
+        .schedule-grid:not(.no-weekend) .course-card { padding-inline: 3px; }
+    }
+    @media (max-width: 380px), (max-height: 680px) {
+        .schedule-week-panel { --week-inset: 2px; }
+        .schedule-week-panel .course-card { padding: 4px 2px; }
+        .schedule-week-panel .schedule-header { min-height: 44px; }
+    }
+    @media (max-width: 768px) {
+        .schedule-week-panel .schedule-grid:not(.no-weekend) { --week-inset: 2px; }
+        .schedule-grid:not(.no-weekend) .course-card { padding-inline: 2px; }
+    }
+    @media (max-width: 419px) {
+        .schedule-week-panel .course-card { padding-inline: 2px; }
+        .schedule-week-panel .schedule-grid:not(.no-weekend) { --week-inset: 1px; }
+        .schedule-grid:not(.no-weekend) .course-card { padding-inline: 1px; }
+    }
+    @container schedule-event (max-width: 90px) {
+        .schedule-week-panel .course-card-name { font-size: 13px; }
+        .schedule-week-panel :is(.course-card-clock, .course-card-location) { font-size: 11.5px; }
+        .schedule-week-panel .study-clock { display: none; }
+    }
+    @container schedule-event (max-width: 54px) or (max-height: 90px) {
+        .schedule-week-panel .course-card-name { font-size: 12px; }
+        .schedule-week-panel :is(.course-card-clock, .course-card-location) { font-size: 11px; line-height: 1.25; }
+        .schedule-week-panel .course-card-location { margin-top: 2px; }
+    }
+    @container schedule-event (min-width: 125px) and (min-height: 64px) {
+        .schedule-week-panel .course-card-name { font-size: 16px; }
+        .schedule-week-panel .course-card-location { font-size: var(--ui-text-sm); }
+    }
+    /* 低于正常双节高度时按实际卡片空间逐级压缩；完整字段在详情和单日列表中显示。 */
+    @container schedule-event (max-height: 81px) {
+        .schedule-week-panel .schedule-day-column .course-card .course-card-name { -webkit-line-clamp: 2; }
+        .schedule-week-panel .study-clock { display: none; }
+    }
+    @container schedule-event (max-height: 62px) {
+        .schedule-week-panel .schedule-day-column .course-card .course-card-location { -webkit-line-clamp: 1; }
+    }
+    @container schedule-event (max-height: 104px) {
+        .schedule-week-panel .schedule-exam-card .course-card-name { -webkit-line-clamp: 2; }
+        .schedule-week-panel .schedule-exam-card .course-card-location { -webkit-line-clamp: 1; }
+    }
+    @container schedule-event (min-height: 95px) and (max-width: 54px) {
+        .schedule-week-panel .schedule-exam-card .course-card-clock + .course-card-location { -webkit-line-clamp: 2; }
+    }
+    @container schedule-event (min-width: 125px) and (max-height: 96px) {
+        .schedule-week-panel .course-card .course-card-name { -webkit-line-clamp: 2; }
+        .schedule-week-panel .course-card .course-card-location { -webkit-line-clamp: 1; }
+        .schedule-week-panel .course-card.schedule-exam-card .course-card-name { -webkit-line-clamp: 1; }
+    }
+    @container schedule-event (max-height: 79px) {
+        .schedule-week-panel .schedule-exam-card .course-card-location + .course-card-location { display: none; }
+    }
+    @container schedule-event (max-height: 63px) or (max-width: 31px) {
+        .schedule-week-panel .schedule-exam-card .course-card-location { display: none; }
+    }
+    @container schedule-event (max-width: 31px) {
+        .schedule-week-panel .course-card-clock { display: none; }
+    }
+    @container schedule-event (max-height: 47px) {
+        .schedule-week-panel .schedule-day-column .course-card :is(.course-card-location, .course-card-clock) { display: none; }
+    }
+    @container schedule-event (max-height: 32px) {
+        .schedule-week-panel .schedule-day-column .course-card .course-card-name { -webkit-line-clamp: 1; }
+    }
+}
+
+@layer components.appearance {
+    :where(html[data-ui-template="glass"]) .schedule-week-panel .schedule-day-column {
+        border-color: var(--week-line);
+    }
+    :where(html[data-ui-template="glass"]) .schedule-week-panel .schedule-day-column.schedule-column-today,
+    :where(html[data-ui-template="glass"]) .schedule-week-panel .schedule-header-day.schedule-day-today {
+        background-color: var(--week-today);
+    }
+    :where(html[data-ui-template="glass"]) .schedule-week-panel .schedule-day-today .schedule-day-date {
+        color: var(--ui-on-accent);
+    }
+    @supports (color: color-mix(in srgb, red, blue)) {
+        :where(html[data-ui-template="glass"]) .schedule-week-panel {
+            --week-line: color-mix(in srgb, var(--ui-muted) 18%, transparent);
+        }
+        .schedule-week-panel .course-card::before { opacity: 0; }
+        .schedule-week-panel .course-card {
+            --week-color: color-mix(in srgb, var(--course-color, var(--ui-accent)), var(--ui-marker-mix) var(--ui-marker-mix-amount));
+            --week-title: color-mix(in srgb, var(--week-color) 62%, var(--ui-ink));
+            --week-fill: color-mix(in srgb, var(--week-color) 11%, var(--ui-surface));
+            background: var(--week-fill);
+            border-color: color-mix(in srgb, var(--week-color) 8%, transparent);
+        }
+        .schedule-week-panel .course-card-name { color: var(--week-title); }
+        .schedule-week-panel .schedule-exam-card {
+            --week-title: var(--ui-exam-ink);
+            --week-fill: var(--ui-exam-surface);
+            border-color: var(--ui-danger-line);
+        }
+        .schedule-week-panel .course-card-clock { color: var(--ui-exam-ink); }
+        :where(html[data-ui-template="glass"]) .schedule-week-panel .course-card {
+            --week-glaze: color-mix(in srgb, var(--week-color) 12%, transparent);
+            background: linear-gradient(var(--week-glaze), var(--week-glaze)), var(--glass-course-fill);
+        }
+    }
+}

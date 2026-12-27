@@ -1,3 +1,4 @@
+import { buildHomeAgenda } from './home-agenda.js';
 import { chinaDateTime } from './schedule-time.js';
 import { pageResources } from './lifecycle.js';
 import { state, store } from './store.js';
@@ -103,7 +104,7 @@ function examPriority(days) {
 function courseProgress(course) {
     const minutes = (Date.parse(course.end_at) - Date.parse(course.start_at)) / 60000;
     if (!(minutes > 0) || !Number.isFinite(course.remaining)) return '';
-    return `<progress id="home-course-progress" aria-label="${course.type === 'study' ? '自习进度' : '本节课进度'}" max="${minutes}" value="${Math.max(0, minutes - course.remaining)}"></progress>`;
+    return `<progress id="home-course-progress" aria-label="${course.type === 'study' ? '自习进度' : course.type === 'exam' ? '考试进度' : '本节课进度'}" max="${minutes}" value="${Math.max(0, minutes - course.remaining)}"></progress>`;
 }
 
 function updateHomeProgress(left) {
@@ -111,20 +112,16 @@ function updateHomeProgress(left) {
     if (bar) bar.value = Math.max(0, bar.max - left);
 }
 
-function renderHomeExams({ next, upcoming_exams } = {}) {
+function renderHomeExams(exams = []) {
     const section = document.getElementById('home-exams');
     const list = document.getElementById('home-exams-list');
     if (!section || !list) return;
 
-    // The nearest exam already has its own reminder above the list.
     const todayStr = getCalendarChinaToday();
-    const exams = Array.isArray(upcoming_exams) ? upcoming_exams.filter(exam => !(next?.type === 'exam'
-        && exam.time === next.time && exam.title === next.title && exam.location === next.location)) : [];
     section.hidden = exams.length === 0;
     list.innerHTML = exams.map(exam => {
-        const time = exam.time || '';
-        const date = time.slice(0, 10);
-        const clock = time.slice(11);
+        const date = exam.date;
+        const clock = [exam.start, exam.end].filter(Boolean).join('-') || '时间待定';
         const days = getBeijingDiffDays(date, todayStr);
         const dayBadge = formatRelativeDayBadge(days);
         const seatHtml = exam.seat ? `<span class="home-exam-seat">座位号 ${escapeHtml(exam.seat)}</span>` : '';
@@ -158,10 +155,8 @@ function clearHomeReminder() {
     state.countdownTimer = null;
     renderHomeDate();
     renderHomeExams();
-    for (const id of ['home-followup', 'home-source']) {
-        const block = document.getElementById(id);
-        if (block) { block.hidden = true; block.textContent = ''; }
-    }
+    const source = document.getElementById('home-source');
+    if (source) { source.hidden = true; source.textContent = ''; }
 }
 
 export async function loadUrgentEvent() {
@@ -261,21 +256,12 @@ export function formatMinutes(minutes) {
         const m = minutes % 60;
         return m > 0 ? `${h}小时${m}分钟` : `${h}小时`;
     }
-    return `${minutes}分钟`;
+    return `${minutes} 分钟`;
 }
 
-function renderHomeFollowup(data) {
-    const list = document.getElementById('home-followup');
+function renderHomeSource(data, hasPlan) {
     const source = document.getElementById('home-source');
-    if (!list || !source) return;
-    const later = (data.upcoming || []).filter(item => item.status === 'upcoming'
-        && !(['class', 'study'].includes(data.next?.type) && item.start_at === data.next.start_at
-            && item.title === data.next.title && (!item.type || item.type === data.next.type)));
-    list.hidden = !later.length;
-    list.innerHTML = later.length ? `<h3>${escapeHtml(data.upcoming_label || '后续安排')}</h3>
-        <ol class="home-agenda-list">${later.slice(0, 3).map(item => `<li class="followup-item">
-            <time>${escapeHtml(item.time)}</time><strong>${escapeHtml(item.title)}</strong>
-            <span>${escapeHtml(item.location || '地点待确认')}</span></li>`).join('')}</ol>` : '';
+    if (!source) return;
     const today = getCalendarChinaToday();
     const stamp = value => {
         if (!value) return '暂无更新记录';
@@ -288,137 +274,113 @@ function renderHomeFollowup(data) {
     const summary = schedule === exams ? `课表与考试 ${schedule}` : `课表 ${schedule} · 考试 ${exams}`;
     source.hidden = false;
     source.innerHTML = `<span>${escapeHtml(summary)}</span>
-        <div>${data.current || data.next ? `<button type="button" onclick="openHomeShortcut('schedule')">${data.schedule_cache_stale ? '去更新课表' : '查看课表'}</button>` : ''}
+        <div>${hasPlan ? `<button type="button" onclick="openHomeShortcut('schedule')">${data.schedule_cache_stale ? '去更新课表' : '查看课表'}</button>` : ''}
         ${document.getElementById('home-exams')?.hidden ? `<button type="button" onclick="openHomeShortcut('exams')">${data.exams_cache_stale ? '去更新考试' : '全部考试'}</button>` : ''}</div>`;
+}
+
+function homePlanStatus(item, plan) {
+    const live = item.status === 'current';
+    if (!live && item !== plan.next) return '';
+    const exam = item.type === 'exam', study = item.type === 'study';
+    let label, clock = '';
+    if (live) {
+        label = exam ? '正在考试' : study ? '正在自习' : '正在上课';
+        if (item === plan.current && Number.isFinite(item.remaining)) {
+            const action = plan.transfer ? '换教室' : exam ? '考试结束' : study ? '结束自习' : '下课';
+            clock = `<span class="home-plan-countdown"><span id="current-remaining">${item.remaining} 分钟</span>后${action}</span>`;
+        }
+    } else {
+        label = exam ? '下一场考试' : plan.transfer ? '下一间教室' : study ? '下一段自习' : '下一节课';
+        if (!plan.transfer && item.date === plan.today && Number.isFinite(item.countdown)) {
+            const action = exam ? '考试' : study ? '自习' : '上课';
+            clock = `<span class="home-plan-countdown${item.countdown <= 10 ? ' is-urgent' : ''}"><span id="next-remaining">${formatMinutes(item.countdown)}</span>后${action}</span>`;
+        }
+    }
+    return `<div class="home-plan-status"><span>${label}</span>${clock}</div>`;
+}
+
+function homePlanRow(item, plan) {
+    const exam = item.type === 'exam';
+    const current = item === plan.current;
+    const spotlight = current || (!plan.current && item === plan.next);
+    const title = exam && !item.title.endsWith('考试') ? item.title + '考试' : item.title;
+    const seat = item.seat ? `<span class="home-plan-seat"> · ${escapeHtml(item.seat)} 号座位</span>` : '';
+    const days = getBeijingDiffDays(item.date, plan.today);
+    const dateLabel = !exam && days >= 0 && days <= 2 ? formatRelativeDayBadge(days) : homeDateLabel(item.date, plan.today);
+    const crossDay = item.endDate !== item.date;
+    const clock = crossDay ? formatHomeCourseClock(item) : [item.start, item.end].filter(Boolean).join('-');
+    const clockLabel = crossDay ? clock : dateLabel + ' ' + clock;
+    return `<li class="home-plan-row${spotlight ? ' is-focus' : ''}${exam ? examPriority(days) : ''}" data-kind="${item.type}">
+        ${homePlanStatus(item, plan)}
+        <div class="home-plan-entry">
+            <div class="home-plan-time" role="group" aria-label="${escapeHtml(clockLabel)}">
+                <strong>${escapeHtml(item.start || '待定')}</strong>
+                ${item.end ? `<span>${escapeHtml(item.end)}</span>` : ''}
+            </div>
+            <div class="home-plan-info">
+                <strong>${escapeHtml(title)}</strong>
+                <span>${escapeHtml(item.location || '地点待确认')}${seat}</span>
+                ${crossDay ? `<small>${escapeHtml(clock)}</small>` : ''}
+            </div>
+        </div>
+        ${current ? courseProgress(item) : ''}
+    </li>`;
+}
+
+function renderHomePlan(plan, stale, expanded) {
+    const { rows, today, completed } = plan;
+    if (!rows.length && !completed.length) return renderHomeState('empty', '', stale);
+    const groups = new Map();
+    for (const item of rows) {
+        const date = item.status === 'current' ? today : item.date;
+        if (!groups.has(date)) groups.set(date, []);
+        groups.get(date).push(item);
+    }
+    let html = '';
+    if (!groups.has(today)) {
+        html += `<p class="home-plan-rest">${completed.length ? '今天的安排已结束' : '今天暂无后续安排'}</p>`;
+    }
+    for (const [date, items] of groups) {
+        const name = date === today ? '今日日程' : formatRelativeDayBadge(getBeijingDiffDays(date, today)) + ' · ' + homeDateLabel(date, today);
+        if (date !== today) html += `<h3 class="home-plan-date">${escapeHtml(name)}</h3>`;
+        html += `<ol class="home-plan-list" aria-label="${escapeHtml(name)}">${items.map(item => homePlanRow(item, plan)).join('')}</ol>`;
+    }
+    if (completed.length) {
+        html += `<details class="home-plan-history"${expanded ? ' open' : ''}>
+            <summary>今天已结束的安排（${completed.length}）</summary>
+            <ol class="home-plan-list">${completed.map(item => homePlanRow(item, plan)).join('')}</ol>
+        </details>`;
+    }
+    return `<div class="event-card home-day-plan">${html}</div>`;
 }
 
 export function displayUrgentEvent(eventData) {
     const contentDiv = document.getElementById('urgent-content');
+    const todayStr = getCalendarChinaToday();
+    const plan = buildHomeAgenda(eventData, todayStr);
+    const {current, next} = plan;
+    const history = contentDiv.querySelector?.('.home-plan-history');
+    const restoreSummary = history && history.contains(document.activeElement);
     renderHomeDate(eventData);
-    renderHomeExams(eventData);
-    renderHomeFollowup(eventData);
+    renderHomeExams(plan.exams);
+    renderHomeSource(eventData, plan.rows.length || plan.completed.length);
+    contentDiv.innerHTML = renderHomePlan(plan, eventData.schedule_cache_stale, history?.open);
+    if (restoreSummary) contentDiv.querySelector('.home-plan-history summary')?.focus({preventScroll:true});
 
-    if (state.countdownTimer) {
-        resources.clearInterval(state.countdownTimer);
-        state.countdownTimer = null;
-    }
-    const current = eventData.current;
-    const next = eventData.next;
-
-    const now = new Date();
-    const todayStr = getCalendarChinaToday(now);
-
-    function parseDateStr(timeStr) {
-        return timeStr ? timeStr.split(' ')[0] : null;
-    }
-
-    function getStartTime(timeStr) {
-        if (!timeStr) return '';
-        const t = timeStr.split(' ')[1] || '';
-        return next?.start_at && next.end_at ? formatHomeCourseClock(next,false) : next?.time_range || t;
-    }
-
-    function getTimeLabel(timeStr) {
-        const datePart = parseDateStr(timeStr);
-        if (!datePart) return timeStr;
-        const startTime = getStartTime(timeStr);
-        const diffDays = getBeijingDiffDays(datePart, todayStr);
-        if (next?.type !== 'exam') {
-            if (diffDays === 0) return `今天 ${startTime}`;
-            if (diffDays === 1) return `明天 ${startTime}`;
-            if (diffDays === 2) return `后天 ${startTime}`;
-        }
-        if (diffDays === null) return timeStr;
-        return `${homeDateLabel(datePart, todayStr)} ${startTime}`;
-    }
-
-    const nextDateStr = next ? parseDateStr(next.time) : null;
-    const nextIsToday = nextDateStr === todayStr;
-    let html = '';
-
-    if (!current && next && !nextIsToday) {
-        html += '<p class="rest-message">今天暂无后续安排</p>';
-    }
-
-    const studying = current?.type === 'study';
-    const transfer = studying && next?.type === 'study' && current.end_at && current.end_at === next.start_at
-        && current.location !== next.location;
-    // 课程与自习共用进度和倒计时，换室时明确提示下一间教室。
-    if (current) {
-        html += `
-            <div class="event-card event-card-current">
-                <div class="event-main">
-                    <div class="event-type"><span class="event-badge is-live"><span class="event-live-dot" aria-hidden="true"></span>${studying ? '正在自习' : '正在上课'}</span></div>
-                    <div class="event-title">${escapeHtml(current.title)}</div>
-                    <div class="event-facts">
-                        <span class="event-location">${homeIcon('pin')}<span>${escapeHtml(current.location || '地点待确认')}</span></span>
-                        <span class="event-time">${homeIcon('clock')}<span>${escapeHtml(formatHomeCourseClock(current))}</span></span>
-                    </div>
-                </div>
-                <div class="event-countdown-box is-live">
-                    <div class="countdown" id="current-remaining">${escapeHtml(String(current.remaining))}分钟</div>
-                    <div class="countdown-label">${transfer ? '后换教室' : studying ? '后结束自习' : '后下课'}</div>
-                </div>
-                ${courseProgress(current)}
-            </div>
-        `;
-    }
-
-    // 下一个事件
-    if (next) {
-        const isExam = next.type === 'exam';
-        const isStudy = next.type === 'study';
-        const typeText = isExam ? '下一场考试' : transfer ? '下一间教室' : isStudy ? '下一段自习' : '下一节课';
-        const action = isExam ? '考试' : isStudy ? '自习' : '上课';
-        const seatHtml = next.seat ? `<span class="event-seat">座位号 ${escapeHtml(next.seat)}</span>` : '';
-        const timeLabel = getTimeLabel(next.time);
-        const days = getBeijingDiffDays(nextDateStr, todayStr);
-        const dayBadge = formatRelativeDayBadge(days);
-        let countdownBoxHtml = '';
-        if (!transfer && nextIsToday && next.countdown != null) {
-            const urgent = next.countdown <= 10;
-            countdownBoxHtml = `<div class="event-countdown-box${isExam ? ' is-exam' : ''}${urgent ? ' is-urgent' : ''}">
-                <div class="countdown${urgent ? ' countdown-urgent' : ''}" id="next-remaining">${formatMinutes(next.countdown)}</div>
-                <div class="countdown-label">后${action}</div>
-            </div>`;
-        } else if (dayBadge && (isExam || days > 2)) {
-            countdownBoxHtml = `<div class="event-countdown-box is-future${isExam ? ' is-exam' : ''}">
-                <div class="countdown">${escapeHtml(dayBadge)}</div>
-                <div class="countdown-label">${action}</div>
-            </div>`;
-        }
-
-        html += `
-            <div class="event-card${current ? ' event-card-next' : ' event-card-upcoming'}${isExam ? ' event-card-exam' + examPriority(days) : ''}">
-                <div class="event-main">
-                    <div class="event-type"><span class="event-badge${isExam ? ' is-exam' : ''}">${homeIcon(isExam ? 'exam' : 'calendar')}<span>${typeText}</span></span></div>
-                    <div class="event-title">${escapeHtml(next.title)}</div>
-                    <div class="event-facts">
-                        <span class="event-location">${homeIcon('pin')}<span>${escapeHtml(next.location || '地点待确认')}</span></span>
-                        ${seatHtml}
-                        <span class="event-time-label">${homeIcon('clock')}<span>${escapeHtml(timeLabel)}</span></span>
-                    </div>
-                </div>
-                ${countdownBoxHtml}
-            </div>
-        `;
-    } else if (!current) {
-        html = renderHomeState('empty', '', eventData.schedule_cache_stale);
-    }
-
-    contentDiv.innerHTML = html;
-
-    // A single clock handles both countdowns and day changes, even on empty days.
-    const currentEnd = current ? Date.parse(current.end_at) || Date.now() + Number(current.remaining) * 60000 : null;
-    const nextStart = nextIsToday && next.countdown != null
-        ? Date.parse(next.start_at) || Date.now() + Number(next.countdown) * 60000 : null;
+    if (state.countdownTimer) resources.clearInterval(state.countdownTimer);
+    // 以真实起止时刻为准。保留对只返回相对分钟数的旧数据的支持。
+    const received = Date.now();
+    const at = (instant, minutes) => Date.parse(instant) || (Number.isFinite(minutes) ? received + minutes * 60000 : null);
+    const currentEnd = current && at(current.end_at, current.remaining);
+    const nextStart = next?.date === todayStr ? at(next.start_at, next.countdown) : null;
+    const boundary = Math.min(...[nextStart, ...plan.live.map(item => at(item.end_at, item.remaining))].filter(Number.isFinite));
     syncHomeClock = () => {
         const now = Date.now();
-        if (todayStr !== getCalendarChinaToday() || (currentEnd && now >= currentEnd) || (nextStart && now >= nextStart)) {
+        if (todayStr !== getCalendarChinaToday() || now >= boundary) {
             resources.clearInterval(state.countdownTimer);
             state.countdownTimer = null;
             syncHomeClock = () => {};
-            // Invalidate any refresh started before the transition.
+            // 过期内容不能作为下一次请求的失败回退。
             homeRequest = homeSnapshot = null;
             loadUrgentEvent();
             return;
@@ -426,17 +388,14 @@ export function displayUrgentEvent(eventData) {
         const currentLabel = document.getElementById('current-remaining');
         if (currentEnd && currentLabel) {
             const left = Math.ceil((currentEnd - now) / 60000);
-            currentLabel.textContent = `${left}分钟`;
+            currentLabel.textContent = `${left} 分钟`;
             updateHomeProgress(left);
         }
         const el = document.getElementById('next-remaining');
         if (nextStart && el) {
             const left = Math.ceil((nextStart - now) / 60000);
             el.textContent = formatMinutes(left);
-            if (left <= 10) {
-                el.classList.add('countdown-urgent');
-                el.closest('.event-countdown-box')?.classList.add('is-urgent');
-            }
+            el.closest('.home-plan-countdown')?.classList.toggle('is-urgent', left <= 10);
         }
     };
     state.countdownTimer = resources.setInterval(syncHomeClock, 30000);

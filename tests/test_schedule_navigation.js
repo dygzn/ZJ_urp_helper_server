@@ -26,33 +26,39 @@ test('schedule has no personal editing hooks, gestures or write actions', () => 
     assert.doesNotMatch(source, /mountScheduleEditor|schedule-course-draft|api\/schedule\/(personal|overrides|undo)/);
 });
 
-test('mobile schedule keeps the update action in the menu', () => {
-    let externalUpdates = 0;
-    const controls = { querySelector:()=>null, append(){} };
-    const week = { querySelector:()=>controls };
-    const toolbar = { prepend(){} };
-    const container = { querySelector:s=>s==='.schedule-toolbar'?toolbar:week, prepend(){} };
-    const nodes = { 'schedule-mobile-gesture':{append(){}},
-        'schedule-mobile-actions':{prepend(){externalUpdates++}}, 'update-schedule-btn':{} };
-    const document = { addEventListener(){}, getElementById:id=>nodes[id]||null,
-        querySelector:s=>s==='#page-schedule .schedule-container'?container:null };
-    const context = vm.createContext({document,window:{},console,TextEncoder,localStorage:{getItem(){return null}}});
-    vm.runInContext(readAppSource(),context);
-    context.createMobileScheduleLayout()(true);
-    assert.equal(externalUpdates,0);
+test('schedule navigation and actions have one direct entry on all screen sizes', () => {
+    const html = fs.readFileSync(path.join(__dirname, '../templates/index.html'), 'utf8');
+    const schedule = html.slice(html.indexOf('id="page-schedule"'), html.indexOf('id="page-grades"'));
+    for (const view of ['week','day','exams']) {
+        assert.equal(schedule.split('data-schedule-view="' + view + '"').length, 2);
+    }
+    for (const action of ['update','update-exams','history','export']) {
+        assert.equal(schedule.split('data-schedule-action="' + action + '"').length, 2);
+    }
+    assert.doesNotMatch(schedule, /schedule-quick-action|schedule-actions-reveal|schedule-mobile-more/);
+    assert.match(schedule, /id="schedule-prev-week".*上一周/);
+    assert.match(schedule, /id="schedule-next-week".*下一周/);
 });
 
-test('desktop schedule puts every action including update in the more menu', () => {
-    const update={id:'update-schedule-btn'}, exams={id:'schedule-exams-btn'}, moved=[];
-    const nav={children:[],querySelectorAll:()=>[]};
-    const menu={querySelector:()=>({append:button=>moved.push(button)})};
-    const nodes={sidebar:{querySelector:()=>nav},'desktop-navigation':{append(){}},'desktop-nav-more':menu,'schedule-more':menu};
-    const document={addEventListener(){},getElementById:id=>nodes[id]||null,
-        querySelector:()=>({querySelectorAll:()=>[update,exams],insertBefore(){throw Error('unexpected exposed action')}})};
-    const context=vm.createContext({document,window:{},console,TextEncoder,localStorage:{getItem(){return null}}});
-    vm.runInContext(readAppSource(),context);
-    context.createDesktopWorkspaceLayout({listen(){}})(true);
-    assert.deepEqual(moved,[update,exams]);
+test('day view orders actual event times and never mixes adjacent weeks or dates', () => {
+    const context = vm.createContext({window:{},document:{},console});
+    vm.runInContext(fs.readFileSync(path.join(__dirname,'../static/js/calendar-export.js'),'utf8'), context);
+    vm.runInContext(readAppSource(['schedule-views']), context);
+    const map = new Map([
+        ['next', {week:2,dayNumber:1,section:1,duration:1}],
+        ['tomorrow', {week:1,dayNumber:2,section:1,duration:1}],
+        ['exam', {week:1,dayNumber:1,kind:'exam',time:'12:15-13:00'}],
+        ['undated', {week:1,dayNumber:1,kind:'exam',time:'待定'}],
+        ['study', {week:1,dayNumber:1,kind:'study',start:610,end:665}],
+        ['course', {week:1,dayNumber:1,section:1,duration:2}],
+        ['midnight', {week:1,dayNumber:1,start:0,end:70}],
+    ]);
+    const rows = context.scheduleDayItems(map, 1, 1, [{start:'08:00',end:'08:45'},{start:'08:55',end:'09:40'}]);
+    assert.deepEqual(Array.from(rows, item => item.id), ['midnight','course','study','exam','undated']);
+    assert.equal(rows[0].start,'00:00');
+    assert.equal(rows[1].end,'09:40');
+    assert.equal(rows[2].start,'10:10');
+    assert.equal(rows[3].start,'12:15');
 });
 
 test('switching to an empty week hides the header message and retains the grid', async () => {
