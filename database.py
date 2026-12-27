@@ -185,11 +185,11 @@ def init_database_connections(app):
 
 
 @contextmanager
-def _pooled_mysql(db_config):
+def _pooled_mysql(db_config, pool):
     def connect():
         return _connect_mysql(db_config, ensure_database=False).conn
 
-    with mysql_pool.pool.connection(db_config['mysql'], connect) as raw:
+    with pool.connection(db_config['mysql'], connect) as raw:
         adapter = MySQLConnectionAdapter(raw, pooled=True)
         try:
             yield adapter
@@ -210,10 +210,11 @@ def get_db(config_override=None, *, ensure_database=False):
     """每个调用块独立提交或回滚。显式指定的 MySQL 目标和初始化连接不进入业务池。"""
     db_config = get_database_config(config_override)
     mysql = db_config['type'] == 'mysql'
-    if not mysql and config_override is None and mysql_pool.pool.configured:
-        mysql_pool.pool.drain()
-    if mysql and config_override is None and not ensure_database and mysql_pool.pool.size:
-        with _pooled_mysql(db_config) as conn:
+    pool = mysql_pool.current_pool()
+    if not mysql and config_override is None and pool.configured:
+        pool.drain()
+    if mysql and config_override is None and not ensure_database and pool.size:
+        with _pooled_mysql(db_config, pool) as conn:
             yield conn
         return
     can_reuse = (not mysql and not ensure_database and db_config.get('sqlite_path') != ':memory:'

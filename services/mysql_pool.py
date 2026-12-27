@@ -51,6 +51,8 @@ class MySQLPool:
             self.condition.notify()
 
     def drain(self):
+        if self.pid != os.getpid():
+            return
         with self.condition:
             self._key = None
             idle, self._idle = self._idle, []
@@ -105,6 +107,8 @@ class MySQLPool:
 
     @contextmanager
     def connection(self, mysql, create):
+        if self.pid != os.getpid():
+            raise RuntimeError('不能跨进程借用 MySQL 连接')
         key = (mysql['host'].strip(), mysql['port'], mysql['database'].strip(),
                mysql['user'].strip(), mysql.get('password') or '')
         raw = self._take(key, create)
@@ -137,11 +141,23 @@ def _new_pool():
 
 
 pool = _new_pool()
+_worker_pools = {}
+
+
+def current_pool():
+    """某些宿主直接从 C 层 fork，不一定执行 Python 注册的 after_in_child。"""
+    global pool
+    pid = os.getpid()
+    if pool.pid != pid:
+        # 不能获取继承的锁或调用旧连接的 close。首批并发请求用同一个新池。
+        pool = _worker_pools.setdefault(pid, _new_pool())
+    return pool
 
 
 def _after_fork():
     # 不向父进程仍在使用的连接发送 COM_QUIT，也不继承其它线程可能持有的锁。
     global pool
+    _worker_pools.clear()
     pool = _new_pool()
 
 

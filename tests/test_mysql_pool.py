@@ -207,6 +207,39 @@ class MySQLPoolTests(unittest.TestCase):
             list(workers.map(use_connection, range(5)))
         self.assertLessEqual(len(self.opened), 2)
 
+    def test_prefork_without_python_callback_replaces_inherited_pool_and_lock(self):
+        with database.get_db():
+            pass
+        inherited = self.opened[0]
+        self.pool.pid -= 1  # 模拟宿主在 Python 外 fork，未触发 after_in_child。
+        with patch.dict(mysql_pool._worker_pools, {}, clear=True), \
+                patch.dict(os.environ, {'URP_MYSQL_POOL_SIZE': '2'}), \
+                patch.object(self.pool, '_take', side_effect=AssertionError('继承的池不能借用')):
+            for _ in range(20):
+                with database.get_db() as conn:
+                    self.assertIsNot(conn.conn, inherited)
+            current = mysql_pool.pool
+            self.assertEqual(current.pid, os.getpid())
+            self.assertEqual((current._total, len(current._idle)), (1, 1))
+            self.assertEqual(self.connect.call_count, 2)
+            self.assertFalse(inherited.closed)
+            current.drain()
+
+    def test_concurrent_first_checkout_after_host_fork_uses_one_pool(self):
+        self.pool.pid -= 1
+        barrier = Barrier(6)
+
+        def create():
+            barrier.wait(timeout=3)
+            return mysql_pool.MySQLPool(2)
+
+        with patch.dict(mysql_pool._worker_pools, {}, clear=True), \
+                patch.object(mysql_pool, '_new_pool', side_effect=create), \
+                ThreadPoolExecutor(6) as workers:
+            pools = list(workers.map(lambda _: mysql_pool.current_pool(), range(6)))
+            self.assertTrue(all(p is pools[0] for p in pools))
+            self.assertEqual(mysql_pool.pool.pid, os.getpid())
+
     def test_disabled_and_invalid_size_and_fork_reset(self):
         with patch.dict(os.environ, {'URP_MYSQL_POOL_SIZE': 'bad'}):
             with self.assertLogs('services.mysql_pool', level='WARNING'):
