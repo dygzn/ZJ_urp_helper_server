@@ -67,6 +67,7 @@ class StudyRoutes(unittest.TestCase):
             patch.multiple(classroom_service, _ROOT=folder/'users', _CACHE=folder/'index.json'),
             patch.object(study_service, 'read_raw_schedule', return_value={'1': [dict(courses[0], 星期=2)]}),
             patch.object(study_service, 'get_exams', return_value=[]),
+            patch('services.urp_service.verified_exam_slots', return_value=[]),
             patch.object(study_service, 'is_calendar_cache_stale', return_value=False),
             patch('auth.get_user_by_device', return_value={'username':'demo'}),
             patch('routes.data_routes.get_config', return_value={'semester_start': '2026-03-02'}),

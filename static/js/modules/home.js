@@ -217,6 +217,9 @@ export async function loadUrgentEvent() {
             if (status && data.event.study_unavailable) {
                 status.textContent = '自习安排暂时无法读取，请稍后刷新提醒。';
                 status.hidden = false;
+            } else if (status && data.event.study_exams_unverified) {
+                status.textContent = '已保存的自习尚未核对最新考试，请先更新考试安排。';
+                status.hidden = false;
             } else if (status && data.event.study_unchecked) {
                 status.textContent = '尚无本学期课表，无法核对自习与课程是否冲突。请前往日程表更新课表。';
                 status.hidden = false;

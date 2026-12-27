@@ -85,7 +85,7 @@ def _raw_calendars(reset_ns):
                _raw_calendar(folder / 'exams.json', reset_ns))
 
 
-def exam_slots(data):
+def exam_slots(data, *, strict=False):
     """兼容按周存储的教务原始记录与扁平列表。缺少地点的考试仍影响个人日程。"""
     groups = data.items() if isinstance(data, dict) else [(None, data)]
     for group, records in groups:
@@ -97,7 +97,9 @@ def exam_slots(data):
             week = str(exam.get('考试周次') or exam.get('week') or group).strip()
             day = str(exam.get('考试星期') or exam.get('day')).strip()
             time = unicodedata.normalize('NFKC', str(exam.get('考试时间') or exam.get('time')))
-            match = _EXAM_TIME.search(time)
+            if strict and group is not None and week.lstrip('0') != str(group).strip().lstrip('0'):
+                continue
+            match = _EXAM_TIME.fullmatch(time.strip()) if strict else _EXAM_TIME.search(time)
             if (not match or not re.fullmatch(r'0?[1-9]|1[0-9]|2[0-5]', week)
                     or not re.fullmatch(r'0?[1-7]', day)):
                 continue

@@ -14,7 +14,9 @@ async function sendStudy(scope, url, method, payload, signal) {
         throw new Error('账号已切换，请重新进入。');
     }
     if (!response.ok || !result.success) {
-        const error = new Error(result.message || '无法同步自习计划，请重试。');
+        const error = new Error(result.message || (result.code === 'EXAMS_UNVERIFIED'
+            ? '考试安排未能更新，无法保证避开考试。请稍后重试。' : '无法同步自习计划，请重试。'));
+        error.code = result.code;
         error.status = response.status;
         throw error;
     }
@@ -59,5 +61,14 @@ export function legacyStudySlots(first) {
 
 export async function loadStudyWeek(week, first, scope) {
     const data = await fetchStudyPlan(scope, first, week);
+    if ((data.schedule_verified === false || data.exams_verified === false)
+            && (data.slots?.length || data.entries?.length)) {
+        const source = data.schedule_verified === false
+            ? data.exams_verified === false ? '课表和考试' : '课表'
+            : '考试';
+        const error = new Error('尚未核对' + source + '，已暂时隐藏本周自习。请更新' + source + '。');
+        error.code = 'STUDY_UNVERIFIED';
+        throw error;
+    }
     return data.entries.map(item => ({...item, revision:data.revision, first:data.first}));
 }

@@ -8,7 +8,7 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
@@ -84,6 +84,115 @@ class ExamCachePublicationTests(unittest.TestCase):
             self.cache.write_bytes(self.previous)
             self.assertEqual(self.scrape(page), {})
             self.assertEqual(self.cache.read_bytes(), b'{}')
+
+    def test_failed_manual_update_invalidates_study_verification_until_next_success(self):
+        self.scrape(exam_page())
+        self.assertEqual(urp_service.verified_exam_slots('student', self.config), [])
+        with self.assertRaises(ValueError):
+            self.scrape(exam_page('<tr><td>残缺</td></tr>'))
+        self.assertEqual(self.cache.read_bytes(), b'{}')
+        self.assertIsNone(urp_service.verified_exam_slots('student', self.config))
+        self.scrape(exam_page(exam_row('数学')))
+        self.assertEqual(len(urp_service.verified_exam_slots('student', self.config)), 1)
+
+    def verify_for_study(self, html, *, user=None):
+        response = Response()
+        response.status_code = 200
+        response.encoding = 'utf-8'
+        response._content = html.encode('utf-8')
+        with patch.object(urp_service, 'check_login_status', return_value=(True, {})), \
+                patch.object(urp_service, 'get_current_urp_url', return_value='https://urp.example.invalid/'), \
+                patch.object(URP_query, '_request', return_value=response) as fetch:
+            urp_service.update_daily_exams(user or self.user, ensure_cache=True)
+            return fetch.call_count
+
+    def test_study_refresh_is_separate_and_keeps_old_exam_even_after_empty_response(self):
+        self.scrape(exam_page(exam_row('保留')))
+        old = time.time() - 86400
+        os.utime(self.cache, (old, old))
+        daily = self.cache.with_name('daily_exams.json')
+        daily.write_text('{"date":"2000-01-01"}')
+        files = [self.cache, daily, self.cache.with_name('.exams.generation')]
+        before = [(f.read_bytes(), f.stat().st_mtime_ns) for f in files]
+        self.assertEqual(self.verify_for_study(exam_page()), 1)
+        self.assertEqual([(f.read_bytes(), f.stat().st_mtime_ns) for f in files], before)
+        self.assertEqual(urp_service.verified_exam_slots('student', self.config)[0][:4], (6, 5, 540, 600))
+        self.assertEqual(self.verify_for_study(exam_page()), 0)
+        self.assertIsNone(urp_service.verified_exam_slots('student', dict(self.config, semester_cache_reset_at_ns=2)))
+        self.scrape(exam_page())
+        self.assertEqual(urp_service.verified_exam_slots('student', self.config), [])
+
+    def test_study_missing_source_refresh_does_not_publish_regular_files_or_hide_new_failure(self):
+        self.cache.unlink()
+        self.assertEqual(self.verify_for_study(exam_page(exam_row('自习核验'))), 1)
+        self.assertEqual(urp_service.verified_exam_slots('student', self.config)[0][:4], (6, 5, 540, 600))
+        for name in ('exams.json', 'daily_exams.json', '.exams.generation', '.exams.failed'):
+            self.assertFalse(self.cache.with_name(name).exists(), name)
+        self.assertIsNone(urp_service.verified_exam_slots('other', self.config))
+        with self.assertRaises(ValueError):
+            self.scrape(exam_page('<tr><td>残缺</td></tr>'))
+        self.assertIsNone(urp_service.verified_exam_slots('student', self.config))
+
+    def test_study_failure_does_not_mark_normal_exam_refresh_as_failed(self):
+        self.assertEqual(self.verify_for_study(exam_page('<tr><td>残缺</td></tr>')), 1)
+        self.assertEqual(self.verify_for_study(exam_page()), 0)
+        self.assertIsNone(urp_service.verified_exam_slots('student', self.config))
+        self.assertFalse(self.cache.with_name('.exams.failed').exists())
+        self.assertFalse(self.cache.with_name('daily_exams.json').exists())
+
+    def test_study_empty_refresh_cannot_resolve_ambiguous_original_records(self):
+        for clock in ('09:15', '09:15-10:15,14:30-16:00'):
+            with self.subTest(clock=clock):
+                self.cache.write_text(json.dumps({'1':[{'考试星期':1, '考试时间':clock}]}))
+                update = exam_cache_service.begin_exam_update('student', study_day=datetime.now(CHINA).date().isoformat())
+                update.publish('student', {})
+                self.assertIsNone(urp_service.verified_exam_slots('student', self.config))
+
+    def test_study_temporary_refresh_isolated_from_persistent_account(self):
+        with self.app.test_request_context():
+            g.temporary_session = {'username':'student', 'session_id':'b'*32}
+            self.assertEqual(self.verify_for_study(exam_page(), user={**self.user, 'temporary':True}), 1)
+            self.assertEqual(urp_service.verified_exam_slots('student', self.config), [])
+            self.assertFalse(Path(exam_cache_service.user_data_file('student', 'exams.json')).exists())
+        self.assertIsNone(urp_service.verified_exam_slots('student', self.config))
+        self.assertEqual(self.cache.read_bytes(), self.previous)
+
+    def test_study_verification_expires_at_china_midnight_and_rejects_pending_days(self):
+        self.cache.unlink()
+        self.assertEqual(self.verify_for_study(exam_page(exam_row('新考试'))), 1)
+        tomorrow = datetime.now(CHINA) + timedelta(days=1)
+        with patch.object(urp_service, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = tomorrow
+            self.assertIsNone(urp_service.verified_exam_slots('student', self.config))
+            self.assertEqual(self.verify_for_study(exam_page(exam_row('待定').replace('09:00-10:00', ''))), 1)
+            self.assertIsNone(urp_service.verified_exam_slots('student', self.config))
+        self.assertFalse(self.cache.exists())
+
+    def test_slow_study_request_cannot_override_manual_publication(self):
+        self.cache.unlink()
+        pending = exam_cache_service.begin_exam_update('student', study_day=datetime.now(CHINA).date().isoformat())
+        latest = self.scrape(exam_page(exam_row('最新')))
+        with self.assertRaises(RuntimeError):
+            pending.publish('student', {})
+        self.assertEqual(json.loads(self.cache.read_bytes()), latest)
+        self.assertEqual(len(urp_service.verified_exam_slots('student', self.config)), 1)
+        self.assertFalse(self.cache.with_name('.study-exams.json').exists())
+
+    def test_concurrent_study_rechecks_use_one_login_without_publishing_regular_exams(self):
+        self.cache.unlink()
+        response = Response()
+        response.status_code = 200
+        response.encoding = 'utf-8'
+        response._content = exam_page().encode()
+        with patch.object(urp_service, 'check_login_status', return_value=(True, {})) as login, \
+             patch.object(urp_service, 'get_current_urp_url', return_value='https://urp.example.invalid/'), \
+             patch.object(URP_query, '_request', return_value=response) as fetch, \
+             ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda _: urp_service.update_daily_exams(self.user, ensure_cache=True), range(8)))
+        login.assert_called_once()
+        fetch.assert_called_once()
+        self.assertEqual(urp_service.verified_exam_slots('student', self.config), [])
+        self.assertFalse(self.cache.exists())
 
     def test_interrupted_publication_keeps_old_file_and_removes_temporary(self):
         def fail_replace(source, target):

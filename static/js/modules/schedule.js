@@ -364,12 +364,34 @@ function studyTime(start, end) {
     return `${clock(start)}–${clock(end)}`;
 }
 
+// 先按实际分钟复核当前日程，包含不占网格行的考试、午间课和跨日片段。
+function studyBusyTimes(week, slots) {
+    const busy = new Map();
+    for (const item of state.currentScheduleMap.values()) {
+        if (item.week !== week || item.kind === 'study') continue;
+        let { start, end } = item;
+        if (item.kind === 'exam') {
+            const time = parseCalendarExamTime(item.time.normalize('NFKC'));
+            start = time && parseCalendarClock(time.start);
+            end = time && parseCalendarClock(time.end);
+        } else if (!Number.isInteger(start) || !Number.isInteger(end)) {
+            start = slots[item.section - 1]?.[0];
+            end = slots[item.section + item.duration - 2]?.[1];
+        }
+        if (!busy.has(item.dayNumber)) busy.set(item.dayNumber, []);
+        // 时间待定时不把这一天推断为可自习。
+        busy.get(item.dayNumber).push([start ?? 0, end ?? 1440]);
+    }
+    return busy;
+}
+
 // 课表只读。自习在独立的展示层中按实际钟点落格，不写回课表、考试或日历缓存。
 async function renderStudyWeek(panel, week, times, daysCourses, registerCourse) {
     const renderId = ++studyRenderId;
     if (typeof loadStudyWeek !== 'function') return;
     const semester = currentSemesterStartValue();
-    if (!semester) return;
+    const { cachedSchedule, cachedScheduleExams } = state;
+    if (!semester || !cachedSchedule || state.scheduleReference || state.scheduleExamsStale) return;
     const scope = resources.capture();
     const generation = state.academicCacheGeneration;
     const current = () => scope.isActive() && renderId === studyRenderId
@@ -380,13 +402,16 @@ async function renderStudyWeek(panel, week, times, daysCourses, registerCourse) 
         segments = await loadStudyWeek(week, semester, scope);
     } catch (error) {
         if (current() && error.name !== 'AbortError') {
-            scheduleViews?.study('自习安排加载失败，请重新打开日程表。');
-            showUiToast('本周自习安排加载失败，请重新打开日程表。', 'error');
+            const message = error.code === 'STUDY_UNVERIFIED' ? error.message : '本周自习安排加载失败，请重新打开日程表。';
+            scheduleViews?.study(message);
+            showUiToast(message, 'error');
         }
         return;
     }
     if (!current()) return;
-    if (!Array.isArray(segments) || !segments.length) {
+    if (!Array.isArray(segments) || !segments.length || state.scheduleExamsStale
+            || cachedSchedule !== state.cachedSchedule || cachedScheduleExams !== state.cachedScheduleExams
+            || semester !== currentSemesterStartValue()) {
         scheduleViews?.study('');
         return;
     }
@@ -395,10 +420,12 @@ async function renderStudyWeek(panel, week, times, daysCourses, registerCourse) 
     const outside = panel.querySelector('.schedule-unplaced-exams');
     const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
     const slots = times.map(({ start, end }) => [minutes(start), minutes(end)]);
+    const busy = studyBusyTimes(week, slots);
     const ordered = segments.filter(item => item && Number.isInteger(item.day) && daysCourses[item.day]
         && Number.isInteger(item.start) && Number.isInteger(item.end)
         && item.start >= 0 && item.end > item.start && item.end <= 1440
         && typeof item.name === 'string' && item.name.trim()
+        && !busy.get(item.day)?.some(([start, end]) => item.start < end && start < item.end)
     ).sort((a, b) => a.day - b.day || a.start - b.start);
     for (const segment of ordered) {
         const { day, start, end, name } = segment;

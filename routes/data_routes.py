@@ -10,10 +10,12 @@ from auth import require_login, require_binding, require_member, require_grade_l
 from urp.login import URPSessionExpiredError
 from urp.query import GradeAccessDeniedError, GradeEvaluationRequiredError, GradePageError
 from database import get_db
-from services.calendar_snapshot import calendar_version, complete_calendar_read
+from services.study_service import (ExamsUnverified, ScheduleUnverified, plan_calendar,
+                                    verified_course_slots, study_context)
+from services.calendar_snapshot import calendar_version, complete_calendar_read, study_source_version
 from services.config_service import get_config
 from services.urp_service import (
-    get_urgent_event, get_schedule, get_exams, is_calendar_cache_stale,
+    get_urgent_event, get_schedule, get_exams, is_calendar_cache_stale, verified_exam_slots,
     get_unevaluated_courses, do_evaluation,
     get_semesters, get_grades_by_semester,
     get_failed_grades, get_gpa, get_current_semester_grades,
@@ -27,6 +29,18 @@ from services.urp_service import (
 from services.config_service import get_current_urp_url
 
 data_bp = Blueprint('data', __name__)
+
+
+@data_bp.errorhandler(ScheduleUnverified)
+def _unverified_schedule(_error):
+    return jsonify(success=False, code='SCHEDULE_UNVERIFIED',
+                   message='本学期课表不完整或已变化。请到日程表更新课表，核对后再试。'), 503
+
+
+@data_bp.errorhandler(ExamsUnverified)
+def _unverified_exams(_error):
+    return jsonify(success=False, code='EXAMS_UNVERIFIED',
+                   message='无法核验最新考试安排，不能保证避开考试。请稍后重试或先更新考试。'), 503
 
 
 @data_bp.route('/api/urgent_event', methods=['GET'])
@@ -44,7 +58,6 @@ def api_urgent_event(user):
 def api_classrooms(user):
     from datetime import date, datetime, timedelta
     from services.classroom_service import query_classrooms
-    from services.study_service import study_context
     from services.urp_service import CHINA, _parse_semester_start, campus_period_times, get_schedule_period_times
 
     config = get_config()
@@ -113,7 +126,6 @@ def api_find_study_rooms(user):
     """只读推荐。客户端决定采用哪间教室，写入仍由计划接口复核。"""
     from datetime import date, datetime, timedelta
     from services.study_finder import find_rooms
-    from services.study_service import study_context
     from services.urp_service import CHINA, _parse_semester_start
 
     payload = request.get_json(silent=True)
@@ -142,10 +154,12 @@ def api_find_study_rooms(user):
     if not days:
         return jsonify(success=False, message='所选日期已过，请换一天。'), 400
     try:
-        ctx = study_context(config, user['username'])
+        ctx = study_context(config, user['username'], *plan_calendar(user, config))
         if options['campus'] not in ctx.campuses:
             return jsonify(success=False, message='所选校区暂无教室数据。'), 400
         results = find_rooms(ctx, week, days, options)
+    except (ExamsUnverified, ScheduleUnverified):
+        raise
     except Exception:
         logging.exception('查找自习教室失败')
         return jsonify(success=False, message='暂时无法查找自习教室，请稍后重试。'), 503
@@ -180,13 +194,59 @@ def _finder_options(payload):
                 origin=origin, dorm=dorm, floor=floor, maxFloor=ceiling, preferences=prefs)
 
 
+def _plan_week(user, config, plan, week, *, payload=None, save=False):
+    from services.study_plan_service import save_plan, validate_slots
+    from services.study_service import resolve_study_week
+
+    username = user['username']
+    weeks = plan.pop('weeks', {})
+    confirmed = str(week) in weeks or bool(plan['slots'])
+    previous = weeks.get(str(week), plan['slots'])
+    slots = previous
+    generate = payload is not None and not save and 'slots' not in payload and (
+        not confirmed or payload.get('replace') is True)
+    if generate:
+        bounds = validate_slots([dict(payload, day=1)])[0]
+    elif payload is not None and ('slots' in payload or save):
+        slots = validate_slots(payload.get('slots'))
+    # 只看计划或只取消旧时段时不必访问教务。无法核验的旧时段仅保留在列表中。
+    changed = [slot for slot in slots if slot not in previous]
+    if generate or changed:
+        exams, courses = plan_calendar(user, config)
+    else:
+        exams = verified_exam_slots(username, config)
+        courses = verified_course_slots(username, config)
+    checked = exams is not None and courses is not None
+    if checked and (generate or slots):
+        ctx = study_context(config, username, exams, courses)
+        if generate:
+            slots = ctx.generate(week, bounds['start'], bounds['end'], bounds['campus'], bounds['building'])
+        details = resolve_study_week(ctx, week, slots)
+    else:
+        reason = '尚未核对本学期课表' if courses is None else '尚未核对最新考试'
+        details = dict(week=week, entries=[], skipped=[
+            dict(day=s['day'], start=s['start'], end=s['end'], reason=reason) for s in slots])
+    for item in details['skipped']:
+        if generate or any(s['day'] == item['day'] and s['start'] == item['start'] for s in changed):
+            day = '一二三四五六日'[item['day'] - 1]
+            raise ValueError(f"周{day}{item['reason']}，请调整自习时段。")
+    if save:
+        plan = save_plan(username, config, plan['first'], plan['revision'], slots, week=week,
+                         verified_exams=exams if checked and slots else None, verified_courses=courses)
+        confirmed = True
+    elif generate or payload is not None and 'slots' in payload:
+        confirmed = False
+    plan.update(details, slots=slots, confirmed=confirmed, exams_verified=exams is not None,
+                schedule_verified=courses is not None)
+    return plan
+
+
 @data_bp.post('/api/study-plan/preview')
 @data_bp.route('/api/study-plan', methods=['GET', 'PUT'])
 @require_binding(auth_error=True)
 def api_study_plan(user):
     """仅 PUT 提交计划。预览与读取均不修改已确认的记录。"""
     from services.study_plan_service import PlanConflict, read_plan, save_plan, validate_slots
-    from services.study_service import resolve_study_week, study_context
 
     config = get_config()
     username = user['username']
@@ -200,10 +260,18 @@ def api_study_plan(user):
             raise PlanConflict('登录账号已更换，请重新打开自习计划。')
         if saving and 'week' not in payload:
             # 兼容旧版重复计划；不能覆盖已单独确认的周。
-            plan = save_plan(username, config, payload.get('first'), payload.get('revision'), payload.get('slots'))
+            exams = courses = None
+            slots = validate_slots(payload.get('slots'), limit=21)
+            if slots:
+                exams, courses = plan_calendar(user, config)
+                ctx = study_context(config, username, exams, courses)
+                if any(ctx.conflicts(w, s['day'], s['start'], s['end'])
+                       for w in range(1, 26) for s in slots):
+                    raise ValueError('重复时段与课程或考试冲突，请按周调整。')
+            plan = save_plan(username, config, payload.get('first'), payload.get('revision'), slots,
+                             verified_exams=exams, verified_courses=courses)
         else:
             plan = read_plan(username, config)
-            weeks = plan.pop('weeks', {})
             if not reading or 'week' in payload:
                 week = payload.get('week', type=int) if reading else payload.get('week')
                 if type(week) is not int or not 1 <= week <= 25:
@@ -213,38 +281,15 @@ def api_study_plan(user):
                 if not reading and (type(payload.get('revision')) is not int
                                     or payload['revision'] != plan['revision']):
                     raise PlanConflict('计划已在其他设备更新，请刷新计划。')
-                confirmed = str(week) in weeks or bool(plan['slots'])
-                slots = weeks.get(str(week), plan['slots'])
-                previous_slots = slots
-                ctx = None
-                if not reading:
-                    if 'slots' in payload or saving:
-                        slots = validate_slots(payload.get('slots'))
-                        confirmed = False
-                    elif not confirmed or payload.get('replace') is True:
-                        bounds = validate_slots([dict(payload, day=1)])[0]
-                        ctx = study_context(config, username)
-                        slots = ctx.generate(week, bounds['start'], bounds['end'],
-                                             bounds['campus'], bounds['building'])
-                        confirmed = False
-                if slots and ctx is None:
-                    ctx = study_context(config, username)
-                details = resolve_study_week(ctx, week, slots)
-                if not reading and not confirmed and details['skipped']:
-                    # 旧安排后续被占用时保留跳过状态，不阻止另一天新增自习。
-                    changed = {(s['day'], s['start']) for s in slots if s not in previous_slots}
-                    for item in details['skipped']:
-                        if (item['day'], item['start']) in changed:
-                            day = '一二三四五六日'[item['day'] - 1]
-                            raise ValueError(f"周{day}{item['reason']}，请调整自习时段。")
-                if saving:
-                    plan = save_plan(username, config, plan['first'], plan['revision'], slots, week=week)
-                    confirmed = True
-                plan.update(details, slots=slots, confirmed=confirmed)
+                plan = _plan_week(user, config, plan, week, payload=None if reading else payload, save=saving)
+            else:
+                plan.pop('weeks', None)
     except ValueError as err:
         return jsonify(success=False, message=str(err)), 400
     except PlanConflict as err:
         return jsonify(success=False, message=str(err)), 409
+    except (ExamsUnverified, ScheduleUnverified):
+        raise
     except Exception:
         logging.exception('处理自习计划失败')
         return jsonify(success=False, message='暂时无法同步自习计划，请稍后重试。'), 503
@@ -267,7 +312,7 @@ def _study_slot(item):
 def api_study_rooms(user):
     """按分钟查询单日方案，或为指定教学周预览自习偏好。"""
     from datetime import date, datetime, timedelta
-    from services.study_service import resolve_study_week, study_context
+    from services.study_service import resolve_study_week
     from services.urp_service import CHINA, _parse_semester_start, get_schedule_period_times
 
     payload = request.get_json(silent=True)
@@ -317,7 +362,7 @@ def api_study_rooms(user):
         return jsonify(success=False, message='请检查学期、日期和时间，结束时间须晚于开始时间。'), 400
 
     try:
-        ctx = study_context(config, username)
+        ctx = study_context(config, username, *plan_calendar(user, config))
         if weekly:
             preview = [dict(day=d, start=a, end=b, campus=c, building=building)
                        for d, a, b, c, building in sorted(requests_by_day)]
@@ -330,6 +375,8 @@ def api_study_rooms(user):
                         first=first.isoformat(), last=last.isoformat(), today=now.date().isoformat(),
                         campuses=ctx.campuses, buildings=ctx.buildings, periods=periods,
                         total=ctx.total, updated_at=ctx.updated_at)
+    except (ExamsUnverified, ScheduleUnverified):
+        raise
     except Exception:
         logging.exception('自习教室匹配失败')
         return jsonify(success=False, message='暂时无法匹配自习教室，请稍后重试。'), 503
@@ -376,17 +423,21 @@ def api_schedule(user):
     week = request.args.get('week', type=int)
 
     def read(config):
+        include_study = request.headers.get('X-Include-Study') == '1'
+        version = study_source_version(user['username']) if include_study else None
         schedule = get_schedule(user['username'], week, config, copy_schedule=False)
         schedule['cache_stale'] = is_calendar_cache_stale(user['username'], 'schedule', config)
         exams = get_exams(user['username'])
         schedule['exams'] = [exam for exam in exams if week is None or str(exam.get('week')) == str(week)]
         schedule['exams_cache_stale'] = is_calendar_cache_stale(user['username'], 'exams', config)
         schedule['semester_start'] = config.get('semester_start', '')
-        if request.headers.get('X-Include-Study') == '1':
+        if include_study:
             from services.study_service import saved_study_entries
             try:
                 schedule['study_entries'] = saved_study_entries(
                     user['username'], config, week if week is not None else 1, week if week is not None else 25)
+                if schedule['study_entries'] and (version is None or version != study_source_version(user['username'])):
+                    return jsonify(success=False, message='课表或考试安排已更新，请重新打开导出窗口。'), 409
             except Exception:
                 logging.exception('读取导出所需的自习计划失败')
                 return jsonify(success=False, message='暂时无法读取自习安排，请稍后重试导出。'), 503

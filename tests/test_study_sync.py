@@ -1,5 +1,6 @@
 """用两个设备和独立临时数据库核对自习数据在各入口的一致性。"""
 import json
+import os
 import tempfile
 import unittest
 from datetime import datetime
@@ -25,6 +26,9 @@ class StudySyncTests(unittest.TestCase):
         root = folder / 'users'
         for account in ['alice', 'bob', 'other']:
             (root / account).mkdir(parents=True)
+            (root / account / 'exams.json').write_text('{}')
+        self.exams = root/'alice'/'exams.json'
+        (root/'alice'/'schedule.json').write_text(json.dumps({'1':[dict(课程名='英语', 星期=5, 节次=2)]}))
         courses = [{'校区':'东校区', '教学楼':'A', '教室':room, '星期':1, '节次':period, '节数':2}
                    for room, period in [('201', 7), ('202', 1)]]
         (root/'other'/'schedule.json').write_text(json.dumps({'1':courses,'2':courses}))
@@ -71,11 +75,14 @@ class StudySyncTests(unittest.TestCase):
         self.assertEqual(plan['entries'][0]['end'], plan['entries'][1]['start'])
         with patch.object(urp_service, 'datetime', wraps=datetime) as clock:
             clock.now.return_value = datetime(2026,9,7,10,0,tzinfo=CHINA)
+            stamp = clock.now.return_value.timestamp()
+            os.utime(self.exams, (stamp, stamp))
             reminder = self.get('phone','/api/urgent_event').json['event']
         self.assertEqual(reminder['current']['location'], plan['entries'][0]['name'])
         self.assertEqual(reminder['next']['location'], plan['entries'][1]['name'])
+        self.exams.touch()
         export = self.get('laptop','/api/schedule', **{'X-Include-Study':'1'}).json['data']
-        self.assertEqual(export['schedule'], {})
+        self.assertEqual(export['schedule']['1'][0]['课程名'], '英语')
         self.assertEqual(export['study_entries'][:2], plan['entries'])
         self.assertEqual(len(export['study_entries']), 4)
         self.assertNotIn('study_entries', self.get('phone','/api/schedule').json['data'])
@@ -93,11 +100,25 @@ class StudySyncTests(unittest.TestCase):
         with patch('services.study_service.study_context', return_value=ctx), \
              patch.object(urp_service, 'datetime', wraps=datetime) as clock:
             clock.now.return_value = datetime(2026,9,8,8,0,tzinfo=CHINA)
+            stamp = clock.now.return_value.timestamp()
+            os.utime(self.exams, (stamp, stamp))
             reminder = self.get('laptop', '/api/urgent_event').json['event']
         self.assertEqual(reminder['next']['week'], 3)
-        self.assertTrue(reminder['study_unchecked'])
+        self.assertFalse(reminder['study_unchecked'])
 
     def test_bad_week_and_overlap_rejected(self):
         self.assertEqual(self.put('phone', 0, [self.slot, self.slot]).status_code, 400)
         self.assertEqual(self.get('phone','/api/study-plan?week=26').status_code, 400)
         self.assertEqual(self.get('phone','/api/study-plan?week=1&first=old').status_code, 409)
+
+    def test_export_cannot_mix_versions_when_a_class_changes(self):
+        def during_read(*args):
+            self.exams.with_name('schedule.json').write_text(json.dumps({
+                '1': [dict(课程名='临时通知的课', 星期=1, 节次=1, 节数=2)]}))
+            return [dict(day=1, week=1, start=500, end=600, name='东校区 A 201')]
+
+        with patch('services.study_service.saved_study_entries', side_effect=during_read):
+            result = self.get('laptop', '/api/schedule', **{'X-Include-Study':'1'})
+        self.assertEqual(result.status_code, 409)
+        self.assertNotIn('study_entries', result.json)
+        self.assertEqual(self.get('laptop','/api/schedule').json['data']['schedule']['1'][0]['课程名'], '临时通知的课')

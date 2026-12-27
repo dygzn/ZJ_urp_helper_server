@@ -963,8 +963,11 @@ def _home_exam_events(exams, semester_start, now, current_week):
 
 def get_urgent_event(username):
     """按北京时间汇总今日安排、下一项提醒及两周内的考试。"""
-    exams_file = user_data_file(username, 'exams.json')
+    from services.calendar_snapshot import study_source_version
+    from services.study_service import ExamsUnverified, ScheduleUnverified, saved_study_entries
 
+    source_version = study_source_version(username)
+    exams_file = user_data_file(username, 'exams.json')
     config = get_config()
     schedule_cache_stale = is_calendar_cache_stale(username, 'schedule', config)
     exams_cache_stale = is_calendar_cache_stale(username, 'exams', config)
@@ -984,17 +987,24 @@ def get_urgent_event(username):
     content = b'{}' if schedule_cache_stale else _read_schedule_content(username)
     has_courses, schedule = school_schedule(username, content, config, period_times)
     study_entries = []
-    study_unavailable = False
+    study_unavailable = study_unchecked = study_exams_unverified = False
     if semester_start and current_week <= 25:
         first_week = max(1, current_week)
         try:
-            from services.study_service import saved_study_entries
             study_entries = saved_study_entries(
                 username, config, first_week, 25,
                 next_after=(current_week, now.isoweekday(), now.hour * 60 + now.minute))
+        except ScheduleUnverified:
+            study_unchecked = True
+        except ExamsUnverified:
+            study_exams_unverified = True
         except Exception:
             logging.getLogger(__name__).warning('自习提醒读取失败，继续显示教务安排')
             study_unavailable = True
+    exams = load_json_file(exams_file) if semester_start and not exams_cache_stale else {}
+    if study_entries and (source_version is None or source_version != study_source_version(username)):
+        study_entries = []
+        study_unavailable = True
     upcoming_info = _build_upcoming_classes(
         schedule,
         semester_start,
@@ -1021,10 +1031,7 @@ def get_urgent_event(username):
     next_exam = None
     next_exam_time = None
 
-    if semester_start and os.path.exists(exams_file) and not exams_cache_stale:
-        with open(exams_file, 'r', encoding='utf-8') as f:
-            exams = json.load(f)
-
+    if exams:
         for exam_time, exam_event in _home_exam_events(exams, semester_start, now, current_week):
             if exam_event['status'] == 'completed':
                 completed.append(exam_event)
@@ -1061,7 +1068,8 @@ def get_urgent_event(username):
         'completed': completed,
         'next': next_event,
         'study_unavailable': study_unavailable,
-        'study_unchecked': bool(study_entries and not has_courses),
+        'study_exams_unverified': study_exams_unverified,
+        'study_unchecked': study_unchecked or bool(study_entries and not has_courses),
         'upcoming': upcoming_info['courses'],
         'upcoming_exams': upcoming_exams,
         'upcoming_label': upcoming_info['label'],
@@ -1085,7 +1093,16 @@ def _daily_exam_deferred(previous, now, semester):
     return isinstance(retry_at, (int, float)) and now.timestamp() < retry_at
 
 
-def update_daily_exams(user):
+def verified_exam_slots(username, config):
+    """返回今日已核验的考试时段。空列表表示确认无考试，None 表示无法核验。"""
+    from services.exam_cache_service import verified_slots
+    try:
+        return verified_slots(user_data_file(username, 'exams.json'), config, datetime.now(CHINA))
+    except (OSError, ValueError, TypeError, OverflowError):
+        return None
+
+
+def update_daily_exams(user, *, ensure_cache=False):
     """刷新当日考试缓存，维持账号和临时会话之间的数据隔离。"""
     from services.exam_cache_service import begin_exam_update, exam_semester
 
@@ -1094,6 +1111,8 @@ def update_daily_exams(user):
     if user.get('temporary') and not temporary:
         return
     marker = user_data_file(username, 'daily_exams.json')
+    retry = user_data_file(username, '.study-exams.retry')
+    lock = user_data_file(username, '.daily-exams.lock')
     try:
         # 设备临时会话目录由登录流程创建，后台任务不能在退出后重新创建。
         if not temporary or not temporary.get('device_id'):
@@ -1102,7 +1121,7 @@ def update_daily_exams(user):
         with _hold_login_lock(('daily-exams', marker)) as acquired:
             if not acquired:
                 return
-            descriptor = os.open(marker, os.O_RDWR | os.O_CREAT, 0o600)
+            descriptor = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
             with os.fdopen(descriptor, 'r+', encoding='utf-8') as handle:
                 if os.name == 'nt':
                     import msvcrt
@@ -1116,26 +1135,32 @@ def update_daily_exams(user):
                     fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
                 now = datetime.now(CHINA)
                 today = now.date().isoformat()
-                try:
-                    handle.seek(0)
-                    previous = json.load(handle)
-                    if not isinstance(previous, dict):
-                        previous = {}
-                except (ValueError, OSError):
-                    previous = {}
-                semester = exam_semester(get_config(fresh=True))
-                if _daily_exam_deferred(previous, now, semester):
+                previous = load_json_file(marker)
+                config = get_config(fresh=True)
+                semester = exam_semester(config)
+                if ensure_cache:
+                    if verified_exam_slots(username, config) is not None:
+                        return
+                    # 正常更新刚失败时同样退避。成功日期不能掩盖丢失的考试文件。
+                    daily_failed = _daily_exam_deferred(previous, now, semester) and 'retry_at' in previous
+                    if daily_failed or _daily_exam_deferred(load_json_file(retry), now, semester):
+                        return
+                elif _daily_exam_deferred(previous, now, semester):
                     return
 
                 def save(value):
-                    handle.seek(0)
-                    json.dump(value, handle)
-                    handle.truncate()
-                    handle.flush()
+                    # 不为已退出的临时账号重新建立目录。
+                    path = retry if ensure_cache else marker
+                    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+                        json.dump(value, stream)
 
-                # 失败仅短暂退避，之后允许重试，不把失败记为今日成功。
-                save({'retry_at': now.timestamp() + 60, 'semester': semester})
-                update = begin_exam_update(username, semester)
+                try:
+                    before = os.stat(user_data_file(username, 'exams.json')).st_ino
+                except FileNotFoundError:
+                    before = None
+                save({'retry_at': now.timestamp() + 60, 'semester': semester, 'before': before})
+                update = begin_exam_update(username, semester, study_day=today if ensure_cache else '')
                 url = normalize_urp_url(get_current_urp_url())
                 logged_in, details = check_login_status(username, user.get('password'), {}, url=url)
                 if not logged_in and not (
@@ -1147,9 +1172,14 @@ def update_daily_exams(user):
                 from urp import URP_query
                 url = getattr(details, 'url', None) or get_current_urp_url()
                 URP_query(url, username).exam_cx(update=update)
+                if ensure_cache and verified_exam_slots(username, config) is None:
+                    return
                 if not logged_in:
                     mark_login_verified(username, url)
-                save({'date': today, 'semester': semester})
+                if ensure_cache:
+                    os.unlink(retry)
+                else:
+                    save({'date': today, 'semester': semester})
     except Exception:
         logging.getLogger(__name__).warning('每日考试安排更新失败，保留已有缓存')
 

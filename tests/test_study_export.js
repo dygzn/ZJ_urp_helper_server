@@ -27,7 +27,7 @@ test('study export preserves exact transfer times and stable IDs without allowin
     assert.ok(ics.includes('LOCATION:教楼\\,101\\;\\nBEGIN:VEVENT'));
 });
 
-function calendarPage({ hasSchedule = true, hasExam = true, stale = false } = {}) {
+function calendarPage({ hasSchedule = true, hasExam = true, stale = false, examWeek = 3 } = {}) {
     const nodes = {};
     const requests = [];
     const files = [];
@@ -48,7 +48,7 @@ function calendarPage({ hasSchedule = true, hasExam = true, stale = false } = {}
                 semester_start: monday, cache_stale: stale, study_entries: entries,
                 schedule: hasSchedule ? {1: [{课程名:'数学', 星期:1, 节次:1, 节数:1}]} : {},
             }} : { semester_start: monday, exams: hasExam ?
-                [{week: 3, day: 1, course: '英语', time: '09:00-10:00', seat: 'A2'}] : [] };
+                [{week: examWeek, day: 1, course: '英语', time: '09:00-10:00', seat: 'A2'}] : [] };
             return { ok:true, json: async () => ({success:true, account:'student', ...reply}) };
         },
     });
@@ -101,4 +101,13 @@ test('changing account after opening the modal blocks a stale study export', asy
     page.context.downloadCalendarExport({preventDefault() {}});
     assert.equal(page.files.length,0);
     assert.match(page.nodes['calendar-export-error'].textContent,/账号已切换/);
+});
+
+test('combined export keeps an updated exam and omits only overlapping study', async () => {
+    const page = calendarPage({examWeek:2});
+    const ics = await page.download('all');
+    assert.match(ics, /SUMMARY:数学/);
+    assert.match(ics, /SUMMARY:英语考试/);
+    assert.doesNotMatch(ics, /LOCATION:A 201/);
+    assert.match(ics, /LOCATION:A 202/);
 });

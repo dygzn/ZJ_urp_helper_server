@@ -1,10 +1,12 @@
 """考试仅在对应账号、临时会话和学期仍有效时整份发布。"""
 
+import hashlib
 import json
 import os
 import tempfile
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from services.config_service import _config_file_lock, get_config
@@ -22,6 +24,95 @@ def _published(marker):
         return 0
 
 
+def _study_key(target, semester, day):
+    from services.calendar_snapshot import _file_revision
+
+    # 路径已按账号和临时会话隔离；原件或更新状态变动后，旧核验立即失效。
+    sources = ('exams.json', '.exams.generation', '.exams.failed', 'daily_exams.json')
+    key = [os.path.abspath(target), semester, day, *(_file_revision(target.with_name(n)) for n in sources)]
+    return hashlib.sha256(json.dumps(key).encode()).hexdigest()
+
+
+def _complete_slots(data):
+    from services.classroom_service import exam_slots
+
+    groups = list(data.values()) if isinstance(data, dict) else [data]
+    if not all(isinstance(group, list) for group in groups):
+        return None
+    slots = list(exam_slots(data, strict=True))
+    # 有记录但时间、星期或周次待定时不视为空表。
+    return slots if len(slots) == sum(map(len, groups)) else None
+
+
+def _study_snapshot(exams, key):
+    # 只缓存核验所需的时段与地点，不重复持久化考试名称、科目或座位。
+    slots = _complete_slots(exams)
+    if slots is None:
+        raise ValueError('考试安排尚未完整，无法核对自习时段。')
+    rows = []
+    for week, day, start, end, room in slots:
+        row = dict(week=week, day=day,
+                   time=f'{start//60:02}:{start%60:02}-{end//60:02}:{end%60:02}')
+        if room:
+            row.update(campus=room[0], building=room[1], room=room[2])
+        rows.append(row)
+    return {'key': key, 'exams': rows}
+
+
+def _valid_markers(target, stat, semester):
+    for name in ('daily_exams.json', '.exams.failed'):
+        marker = target.with_name(name)
+        try:
+            if marker.stat().st_mtime_ns < stat.st_mtime_ns:
+                continue
+            if name == '.exams.failed':
+                return False
+            previous = json.loads(marker.read_text(encoding='utf-8'))
+            if not isinstance(previous, dict) or previous.get('semester') != semester:
+                return False
+            if 'retry_at' in previous and previous.get('before', stat.st_ino) == stat.st_ino:
+                return False
+        except FileNotFoundError:
+            continue
+        except ValueError:
+            return False
+    return True
+
+
+def verified_slots(target, config, now):
+    """只读核对；调用方在提交自习事务时可能已持有配置文件锁。"""
+    target = Path(target)
+    semester = exam_semester(config)
+    day = now.date().isoformat()
+    key = _study_key(target, semester, day)
+    known = []
+    try:
+        with target.open(encoding='utf-8') as stream:
+            stat = os.fstat(stream.fileno())
+            if stat.st_mtime_ns >= int(config.get('semester_cache_reset_at_ns') or 0):
+                data = json.load(stream)
+                slots = _complete_slots(data)
+                if (slots is not None and datetime.fromtimestamp(stat.st_mtime, now.tzinfo).date() == now.date()
+                        and _valid_markers(target, stat, semester)):
+                    return slots if key == _study_key(target, semester, day) else None
+                # 原记录有待定或多个时段时，不能靠一次空响应解禁。
+                if slots is None:
+                    return None
+                known = slots
+    except FileNotFoundError:
+        pass
+
+    # 本次空响应不能抹掉日程表上仍然存在的本学期考试。
+    with target.with_name('.study-exams.json').open(encoding='utf-8') as stream:
+        snapshot = json.load(stream)
+    if not isinstance(snapshot, dict) or snapshot.get('key') != key:
+        return None
+    slots = _complete_slots(snapshot.get('exams'))
+    if slots is None or key != _study_key(target, semester, day):
+        return None
+    return list(dict.fromkeys(known + slots))
+
+
 @dataclass(frozen=True)
 class ExamUpdate:
     username: str
@@ -29,6 +120,8 @@ class ExamUpdate:
     semester: list
     started: int
     previous: int
+    study_day: str = ''
+    study_key: str = ''
 
     @property
     def marker(self):
@@ -47,7 +140,20 @@ class ExamUpdate:
             if session.get('expires_at', float('inf')) <= time.time():
                 raise RuntimeError('临时会话已失效，请重新登录。')
 
+    def record_failure(self):
+        if self.study_day:
+            return  # 自习有独立退避记录，不更改普通考试查询状态。
+        # 只标记本次请求看到的版本。慢请求失败不能作废已经发布的新结果。
+        try:
+            with _config_file_lock():
+                if self.target.parent.is_dir() and _published(self.marker) == self.previous:
+                    self.target.with_name('.exams.failed').touch()
+        except OSError:
+            pass  # 不能遮蔽原始查询异常。
+
     def publish(self, username, exams):
+        if self.study_day:
+            exams = _study_snapshot(exams, self.study_key)
         # 不创建父目录，临时用户在抓取中途退出时不能恢复旧会话目录。
         try:
             fd, temporary = tempfile.mkstemp(dir=self.target.parent, prefix='.exams-', suffix='.tmp')
@@ -68,9 +174,18 @@ class ExamUpdate:
                     raise RuntimeError('已有更新的考试查询，请刷新查看。')
                 if exam_semester(get_config(fresh=True)) != self.semester:
                     raise RuntimeError('学期已变更，请重新更新考试安排。')
+                if self.study_day:
+                    if _study_key(self.target, self.semester, self.study_day) != self.study_key:
+                        raise RuntimeError('考试已变更，请重新核对自习计划。')
+                    os.replace(temporary, self.target.with_name('.study-exams.json'))
+                    return
                 self.marker.write_text(str(self.started), encoding='ascii')
                 try:
                     os.replace(temporary, self.target)
+                    try:
+                        self.target.with_name('.exams.failed').unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 except OSError:
                     self.marker.write_text(str(latest), encoding='ascii')
                     raise
@@ -78,7 +193,7 @@ class ExamUpdate:
             Path(temporary).unlink(missing_ok=True)
 
 
-def begin_exam_update(username, semester=None):
+def begin_exam_update(username, semester=None, *, study_day=''):
     target = Path(user_data_file(username, 'exams.json'))
     if semester is None:
         semester = exam_semester(get_config())
@@ -86,4 +201,5 @@ def begin_exam_update(username, semester=None):
     # 后发请求失败或取消时，不作废此前仍在进行的有效查询。
     with _config_file_lock():
         return ExamUpdate(username, target, semester, time.monotonic_ns(),
-                          _published(target.with_name('.exams.generation')))
+                          _published(target.with_name('.exams.generation')), study_day,
+                          _study_key(target, semester, study_day) if study_day else '')

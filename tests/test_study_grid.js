@@ -110,3 +110,46 @@ test('study occupying the same grid row as an exam never covers the exam or edit
     assert.match(outside.innerHTML, /08:45–09:05/);
     assert.equal(context.cachedScheduleExams.length, 1);
 });
+
+test('overlapping studies never reach cards, overflow, day agenda or other room details', async () => {
+    const {draw,context,days,column,outside,body,panel} = setup(() => [
+        {day:1,start:599,end:601,name:'冲突教室 A'},
+        {day:2,start:515,end:520,name:'冲突教室 B'},
+        {day:2,start:520,end:525,name:'空教室 C'},
+        {day:3,start:728,end:749,name:'冲突教室 D'},
+        {day:4,start:601,end:610,name:'冲突教室 E'},
+        {day:5,start:740,end:785,name:'冲突教室 F'},
+        {day:6,start:750,end:820,name:'冲突教室 G'},
+    ]);
+    context.cachedSchedule[1].push(
+        {课程名:'午间课',星期:5,start_at:'2026-09-11T12:19:00+08:00',end_at:'2026-09-11T12:40:00+08:00'},
+        {课程名:'讲座',星期:6,start_at:'2026-09-12T13:35:00+08:00',end_at:'2026-09-12T14:30:00+08:00'},
+    );
+    context.cachedScheduleExams = [
+        {week:1, day:2, course:'英语',time:'08:20—08:40'},
+        {week:1, day:3, course:'政治',time:'12：00至12：30'},
+        {week:1, day:4, course:'物理',time:'10:00-10:15'},
+    ];
+    await draw(1);
+    assert.match(days.innerHTML,/数学/);
+    assert.match(days.innerHTML,/英语考试/);
+    assert.match(outside.innerHTML,/午间课/);
+    assert.match(outside.innerHTML,/空教室 C/);
+    assert.doesNotMatch(column.innerHTML + outside.innerHTML,/冲突教室/);
+    const studies = [...context.currentScheduleMap].filter(([,v]) => v.kind === 'study');
+    assert.deepEqual(studies.map(([,v]) => v.location),['空教室 C']);
+    context.showCourseDetail({dataset: {day:'2', courseId:studies[0][0]}, closest: () => panel});
+    assert.doesNotMatch(body.innerHTML,/冲突教室/);
+});
+
+test('a replaced exam list invalidates a study response even within one week', async () => {
+    let release;
+    const pending = new Promise(done => { release = done; });
+    const {draw,context,column,outside} = setup(() => pending);
+    await draw(1);
+    context.cachedScheduleExams = [{week:1,day:2,time:'08:45-10:00',course:'新考试'}];
+    release([{day:2,start:500,end:560,name:'旧安排'}]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.doesNotMatch(column.innerHTML + outside.innerHTML,/旧安排/);
+    assert.ok(![...context.currentScheduleMap.values()].some(c => c.kind === 'study'));
+});

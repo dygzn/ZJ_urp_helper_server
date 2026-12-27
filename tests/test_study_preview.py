@@ -1,8 +1,9 @@
 """单周预览、取消及调整均使用隔离的教务样本和 SQLite。"""
 import json
+import os
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,6 +27,9 @@ class StudyPreviewTests(unittest.TestCase):
             (root / 'users' / account).mkdir(parents=True)
         own = root/'users'/'alice'
         self.root = root
+        self.exam_file = own/'exams.json'
+        self.refresh = self.enterContext(patch.object(urp_service, 'update_daily_exams', return_value=None))
+        self.enterContext(patch('requests.sessions.Session.request', side_effect=AssertionError('禁止联网')))
         self.course = dict(校区='东', 教学楼='A', 教室='201', 星期=1, 节次=3, 节数=2)
         (own/'schedule.json').write_text(json.dumps({'1': [self.course]}))
         (own/'exams.json').write_text(json.dumps({'1': [dict(考试星期='1', 课程='考试', 考试时间='13:00-14:00')]}))
@@ -98,10 +102,11 @@ class StudyPreviewTests(unittest.TestCase):
         other = self.root/'users'/'other'
         (other/'schedule.json').write_text(json.dumps({'1':[course,dict(course,教室='202')]}))
         (other/'exams.json').write_text(json.dumps({'1':[dict(course,考试星期=1,考试时间='08:20-08:30')]}))
-        result = self.find(start=500, end=715, minimum=1, transfer=True)
+        # 本人第三节另有课；这里只查本人空闲的前两节，专测教室已结束的考试。
+        result = self.find(start=500, end=600, minimum=1, transfer=True)
         choices = result.json['data']['days'][0]['choices']
         self.assertEqual([item['segments'] for item in choices],
-                         [[dict(name='仙林校区 教B 202',building='教B',start=500,end=715)]])
+                         [[dict(name='仙林校区 教B 202',building='教B',start=500,end=600)]])
 
     def test_finder_invalid_options_and_identity(self):
         for changes in [dict(weekly=1),dict(dorm='D0'),dict(start=1065),dict(maxFloor=2,floor=2),
@@ -142,6 +147,8 @@ class StudyPreviewTests(unittest.TestCase):
         self.assertEqual(self.read(), result)
         with patch.object(urp_service, 'datetime', wraps=datetime) as clock:
             clock.now.return_value = datetime(2026, 9, 7, 12, 25, tzinfo=CHINA)
+            stamp = clock.now.return_value.timestamp()
+            os.utime(self.exam_file, (stamp, stamp))
             agenda = urp_service.get_urgent_event('alice')
         self.assertEqual(agenda['current']['type'], 'study')
         self.assertEqual(agenda['current']['time'], '12:20-13:00')
@@ -176,3 +183,184 @@ class StudyPreviewTests(unittest.TestCase):
         self.assertEqual(self.submit(first='2026-03-02').status_code, 409)
         self.assertEqual(self.submit(revision=7).status_code, 409)
         self.assertEqual(self.read()['revision'], 0)
+
+    def test_fresh_empty_exams_does_not_trigger_refresh(self):
+        self.exam_file.write_text('{}')
+        preview = self.submit().json['data']
+        self.assertTrue(any(s['day'] == 1 and s['start'] <= 780 and s['end'] >= 840
+                            for s in preview['slots']))
+        self.assertTrue(self.read()['exams_verified'])
+        self.refresh.assert_not_called()
+
+    def test_refresh_before_generation_for_missing_yesterday_or_previous_semester(self):
+        for condition in ['missing', 'yesterday', 'previous_semester']:
+            with self.subTest(condition=condition):
+                self.exam_file.write_text('{}')
+                self.refresh.reset_mock()
+                if condition == 'missing':
+                    self.exam_file.unlink()
+                elif condition == 'yesterday':
+                    old = (datetime.now(CHINA) - timedelta(days=1)).timestamp()
+                    os.utime(self.exam_file, (old, old))
+                else:
+                    self.config['semester_cache_reset_at_ns'] = self.exam_file.stat().st_mtime_ns
+                    earlier = self.config['semester_cache_reset_at_ns'] - 1_000_000
+                    os.utime(self.exam_file, ns=(earlier, earlier))
+                    for path in (self.root/'users').glob('*/schedule.json'):
+                        path.touch()
+
+                def publish(user, *, ensure_cache):
+                    self.assertTrue(ensure_cache)
+                    self.assertEqual(user['username'], 'alice')
+                    self.exam_file.write_text(json.dumps({'1': [dict(考试星期='3', 考试时间='09:00-11:00')]}))
+
+                self.refresh.side_effect = publish
+                response = self.submit()
+                self.assertEqual(response.status_code, 200)
+                self.refresh.assert_called_once()
+                wednesday = [s for s in response.json['data']['slots'] if s['day'] == 3]
+                self.assertTrue(wednesday)
+                self.assertFalse(any(s['start'] < 660 and s['end'] > 540 for s in wednesday))
+
+    def test_failed_exam_refresh_blocks_new_plan_and_keeps_existing_confirmation(self):
+        original = dict(day=3, start=800, end=900, campus='', building='')
+        self.assertEqual(self.submit(True, slots=[original]).status_code, 200)
+        self.exam_file.unlink()
+        previous = self.read()
+        self.refresh.assert_not_called()
+        self.assertEqual(previous['slots'], [original])
+        for save, changes in [(False, dict(replace=True)), (False, dict(slots=[dict(original,start=810)])),
+                              (True, dict(slots=[dict(original,start=810)]))]:
+            with self.subTest(save=save, changes=changes):
+                response = self.submit(save, revision=1, **changes)
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json['code'], 'EXAMS_UNVERIFIED')
+                self.assertIn('考试', response.json['message'])
+                self.assertEqual(self.read(), previous)
+        self.assertFalse(previous['exams_verified'])
+
+    def test_stale_or_corrupt_cache_never_means_empty_when_refresh_fails(self):
+        for value in ['{}', '{', 'null']:
+            with self.subTest(value=value):
+                self.exam_file.write_text(value)
+                if value == '{}':
+                    old = (datetime.now(CHINA) - timedelta(days=1)).timestamp()
+                    os.utime(self.exam_file, (old, old))
+                response = self.submit()
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json['code'], 'EXAMS_UNVERIFIED')
+                self.assertEqual(self.read()['revision'], 0)
+
+    def test_save_rechecks_new_exam_after_preview(self):
+        self.exam_file.write_text('[]')
+        slot = dict(day=3, start=780, end=840)
+        self.assertEqual(self.submit(slots=[slot]).status_code, 200)
+        self.exam_file.write_text(json.dumps({'1': [dict(考试星期='3', 考试时间='13:30-14:30')]}))
+        self.assertEqual(self.submit(True, slots=[slot]).status_code, 400)
+        self.assertEqual(self.read()['revision'], 0)
+        self.refresh.assert_not_called()
+
+    def test_confirmed_reminders_recheck_fresh_exam_without_rewriting_plan(self):
+        slot = dict(day=3, start=780, end=840, campus='', building='')
+        self.exam_file.write_text('{}')
+        self.assertEqual(self.submit(True, slots=[slot]).status_code, 200)
+        self.assertEqual(len(saved_study_entries('alice', self.config, 1, 1)), 1)
+        self.exam_file.write_text(json.dumps({'1': [dict(考试星期='3', 考试时间='13:30-14:30')]}))
+        self.assertEqual(saved_study_entries('alice', self.config, 1, 1), [])
+        self.assertEqual(self.read()['slots'], [slot])
+        self.assertEqual(self.read()['revision'], 1)
+        self.refresh.assert_not_called()
+
+    def test_exam_change_during_confirmation_rolls_back_both_write_paths(self):
+        original = dict(day=3, start=780, end=840, campus='', building='')
+        for weekly in (True, False):
+            with self.subTest(weekly=weekly):
+                payload = dict(account='alice', first=self.first, revision=0, slots=[original])
+                if weekly:
+                    payload['week'] = 1
+                with patch.object(urp_service, 'verified_exam_slots', side_effect=[[], [(1,3,790,825,None)]]):
+                    result = self.client.put('/api/study-plan', json=payload, headers={'X-Device-ID':'phone'})
+                self.assertEqual(result.status_code, 503)
+                self.assertEqual(result.json['code'], 'EXAMS_UNVERIFIED')
+                self.assertEqual(self.read()['revision'], 0)
+                self.assertEqual(self.read()['slots'], [])
+
+    def test_conflict_minute_and_repeat_plan_are_rejected_without_touching_originals(self):
+        schedule = self.exam_file.with_name('schedule.json')
+        before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in (schedule, self.exam_file)]
+        for start, end in [(580, 616), (714, 765), (755, 781), (839, 900)]:
+            slot = dict(day=1, start=start, end=end)
+            for save in (False, True):
+                self.assertEqual(self.submit(save, slots=[slot]).status_code, 400)
+            old = self.client.put('/api/study-plan', headers={'X-Device-ID':'phone'},
+                                  json=dict(account='alice', first=self.first, revision=0, slots=[slot]))
+            self.assertEqual(old.status_code, 400)
+        self.assertEqual(self.submit(True, slots=[dict(day=1, start=715, end=780)]).status_code, 200)
+        self.assertEqual(self.submit(True, revision=1, slots=[]).status_code, 200)
+        self.assertEqual(before, [(p.read_bytes(), p.stat().st_mtime_ns) for p in (schedule, self.exam_file)])
+
+    def test_missing_partial_or_expired_course_data_never_creates_an_open_day(self):
+        path = self.exam_file.with_name('schedule.json')
+        stale = json.dumps({'1':[self.course]}).encode()
+        for data in (None, b'{}', b'{', b'{"1": [null]}',
+                     json.dumps({'1':[self.course, dict(self.course, 星期='待定')]}).encode(),
+                     stale):
+            with self.subTest(raw=data):
+                if data is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(data)
+                if data == stale:
+                    self.config['semester_cache_reset_at_ns'] = path.stat().st_mtime_ns+1
+                    self.exam_file.touch()
+                for result in (self.submit(), self.submit(True, slots=[dict(day=3, start=500, end=600)])):
+                    self.assertEqual(result.status_code, 503)
+                    self.assertEqual(result.json['code'], 'SCHEDULE_UNVERIFIED')
+                self.assertEqual(self.read()['revision'], 0)
+                self.assertFalse(self.read()['schedule_verified'])
+
+    def test_no_personal_conflict_in_finder_even_if_another_room_is_free(self):
+        course = dict(self.course, 校区='仙林校区', 教学楼='教B', 星期=3)
+        (self.root/'users'/'other'/'schedule.json').write_text(json.dumps({'1':[course]}))
+        for a,b in [(600,616), (779,815)]:
+            result = self.find(start=a,end=b).json['data']['days'][0]
+            self.assertEqual(result['choices'], [])
+            self.assertIn('冲突', result['reason'])
+
+    def test_recheck_course_during_commit_and_after_confirmation(self):
+        original = dict(day=3, start=620, end=705, campus='', building='')
+        path = self.exam_file.with_name('schedule.json')
+        changed = json.dumps({'1':[self.course, dict(self.course, 星期=3)]})
+        from services import study_plan_service
+        serialize = study_plan_service._serialize
+
+        def publish(*args):
+            path.write_text(changed)
+            return serialize(*args)
+
+        before = path.read_bytes()
+        with patch.object(study_plan_service, '_serialize', side_effect=publish):
+            response = self.submit(True, slots=[original])
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.read()['revision'], 0)
+        path.write_bytes(before)
+        self.assertEqual(self.submit(True, slots=[original]).status_code, 200)
+        path.write_text(changed)
+        self.assertEqual(self.read()['entries'], [])
+        self.assertEqual(saved_study_entries('alice', self.config, 1, 1), [])
+        self.assertEqual(self.read()['slots'], [original])
+        self.assertEqual(path.read_text(), changed)
+
+    def test_unverified_records_are_retained_but_not_displayed_or_exported(self):
+        slot = dict(day=3, start=780, end=840, campus='', building='')
+        self.assertEqual(self.submit(True, slots=[slot]).status_code, 200)
+        for path in (self.exam_file,self.exam_file.with_name('schedule.json')):
+            content = path.read_bytes()
+            path.unlink()
+            result = self.read()
+            self.assertEqual(result['slots'], [slot])
+            self.assertEqual(result['entries'], [])
+            self.assertEqual(saved_study_entries('alice',self.config,1,25), [])
+            self.refresh.assert_not_called()
+            path.write_bytes(content)
+            self.assertEqual(len(self.read()['entries']), 1)

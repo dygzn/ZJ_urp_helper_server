@@ -28,6 +28,19 @@ class HomeAgendaTests(unittest.TestCase):
         self.clock.now.return_value = datetime.fromisoformat(f'2026-09-{day:02d}T{clock}+08:00')
         return urp.get_urgent_event('student')
 
+
+    def test_home_drops_study_if_exam_published_during_read(self):
+        self.cache('exams.json', {})
+        def publish(*args, **kwargs):
+            self.cache('exams.json', {'1': [self.exam]})
+            return [dict(week=1, day=1, start=500, end=600, name='A201')]
+
+        self.study.side_effect = publish
+        live = self.agenda('09:00')
+        self.assertEqual(live['current_exams'][0]['title'], '高等数学')
+        self.assertIsNone(live['current'])
+        self.assertTrue(live['study_unavailable'])
+
     def test_exam_moves_between_disjoint_lists_at_actual_start_and_end(self):
         self.cache('exams.json', {'1': [self.exam]})
         before = self.agenda('08:29:59')

@@ -17,6 +17,15 @@ def _file_revision(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def study_source_version(username):
+    """检测同一次响应中，教务原件和自习核验依据是否发生过切换。"""
+    try:
+        return tuple(_file_revision(urp_service.user_data_file(username, name)) for name in (
+            'schedule.json', 'exams.json', '.study-exams.json', '.exams.failed', 'daily_exams.json'))
+    except OSError:
+        return None
+
+
 def calendar_version(user, kind, config):
     username = user['username']
     if (user.get('temporary') or urp_service.current_temporary_session(username)

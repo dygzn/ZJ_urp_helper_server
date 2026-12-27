@@ -63,7 +63,8 @@ class StudyTests(unittest.TestCase):
         ctx = self.context()
         result = ctx.plan(1, 1, 500, 540)
         self.assertTrue(result['conflict'])
-        self.assertEqual([room['name'] for room in result['rooms']], ['东校区 A 202'])
+        self.assertEqual(result['rooms'], [])
+        self.assertEqual(result['segments'], [])
         self.assertFalse(ctx.plan(1, 1, 600, 615)['segments'])
         self.assertFalse(ctx.plan(1, 1, 546, 554)['segments'])
 
@@ -198,6 +199,10 @@ class StudyTests(unittest.TestCase):
         other = dict(校区='仙林校区', 教学楼='B', 教室='201', 考试星期=1, 考试时间='10:00-14:10')
         (self.folder / '2500' / 'exams.json').write_text(json.dumps({'1': [other]}))
         self.exams.append(dict(week=1, day=1, time='12:00-13:00'))
+        result = self.find(start=600, end=850, preferences=['previous'])[0]
+        self.assertEqual(result['choices'], [])
+        self.assertIn('冲突', result['reason'])
+        self.exams.clear()
         result = self.find(start=600, end=850, preferences=['previous'])[0]
         self.assertEqual(len(result['choices']), 2)
         self.assertEqual(result['choices'][0]['segments'][0]['building'], 'A')

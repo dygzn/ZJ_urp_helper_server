@@ -121,5 +121,44 @@ class DailyExamLoginRouteTests(unittest.TestCase):
         self.update.assert_called_once_with(self.identity.return_value)
 
 
+class StudyExamRefreshTests(unittest.TestCase):
+    def setUp(self):
+        previous = os.getcwd()
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        os.chdir(folder)
+        self.addCleanup(os.chdir, previous)
+        self.enterContext(Flask(__name__).test_request_context('/api/study-plan/preview'))
+        self.config = {'semester_start':'2026-09-07'}
+        self.enterContext(patch.object(service, 'get_config', return_value=self.config))
+        self.enterContext(patch.object(service, 'get_current_urp_url', return_value='http://urp.test'))
+        self.login = self.enterContext(patch.object(service, 'check_login_status', return_value=(True, {})))
+        self.query = self.enterContext(patch('urp.URP_query')).return_value
+        self.user = {'username':'student'}
+        self.file = Path('user_data/student/exams.json')
+        self.file.parent.mkdir(parents=True)
+
+    def test_today_marker_does_not_mask_missing_or_broken_cache(self):
+        self.query.exam_cx.side_effect = lambda **kwargs: self.file.write_text('{}')
+        service.update_daily_exams(self.user)
+        for bad in (None, '{', '{"1":[{}]}'):
+            if bad is None:
+                self.file.unlink()
+            else:
+                self.file.write_text(bad)
+            service.update_daily_exams(self.user, ensure_cache=True)
+            self.assertEqual(self.file.read_text(), '{}')
+        service.update_daily_exams(self.user, ensure_cache=True)
+        self.assertEqual(self.login.call_count, 4)
+
+    def test_failure_cools_down_and_does_not_replace_old_data(self):
+        self.file.write_text('{}')
+        os.utime(self.file, (1,1))
+        self.query.exam_cx.side_effect = RuntimeError('offline')
+        for _ in range(2):
+            service.update_daily_exams(self.user, ensure_cache=True)
+        self.assertEqual(self.login.call_count, 1)
+        self.assertEqual(self.file.stat().st_mtime, 1)
+
+
 if __name__ == '__main__':
     unittest.main()

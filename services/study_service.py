@@ -82,25 +82,52 @@ def _transfer(windows, locations, start, end, before, after):
     return [dict(name=name, start=a, end=b) for a, b, name in path]
 
 
-def _agenda(config, username, periods):
-    entries = defaultdict(list)
-    exams = defaultdict(list)
-    has_courses = False
-    for week, courses in read_raw_schedule(username, config).items():
-        if not isinstance(courses, list) or not re.fullmatch(r'[1-9]|1[0-9]|2[0-5]', str(week)):
-            continue
+class ScheduleUnverified(Exception):
+    pass
+
+
+def _course_times(schedule, periods):
+    """按教务节次计算占用。无教室的课程也占用本人时间。"""
+    for key, courses in schedule.items():
+        if not isinstance(courses, list) or not re.fullmatch(r'[1-9]|1[0-9]|2[0-5]', str(key)):
+            raise ScheduleUnverified
         for course in courses:
             slot = course_slot(course)
-            if slot:
-                has_courses = True
-                day, first, last = slot
-                entries[int(week), day].append((periods[first - 1][0], periods[last - 1][1], room_parts(course)))
-    if not is_calendar_cache_stale(username, 'exams', config):
-        for week, day, start, end, room in exam_slots(get_exams(username)):
+            if not slot:
+                raise ScheduleUnverified
+            day, first, last = slot
+            yield int(key), day, periods[first - 1][0], periods[last - 1][1], room_parts(course)
+
+
+def verified_course_slots(username, config):
+    """本项目只有非空、按周解析的原课表可确认；缺失和过期也会被读取为 {}。"""
+    try:
+        raw = read_raw_schedule(username, config)
+        return list(_course_times(raw, period_minutes(username))) or None
+    except (ScheduleUnverified, OSError, ValueError, TypeError):
+        return None
+
+
+def _agenda(config, username, verified=None, courses=None):
+    entries = defaultdict(list)
+    exams = defaultdict(list)
+    if courses is None:
+        # 普通教室目录可在用户还未更新课表时查看，不据此生成自习。
+        courses = verified_course_slots(username, config) or []
+    for week, day, start, end, room in courses:
+        entries[week, day].append((start, end, room))
+    if verified is None and not is_calendar_cache_stale(username, 'exams', config):
+        verified = exam_slots(get_exams(username))
+    if verified is not None:
+        for week, day, start, end, room in verified:
             entries[week, day].append((start, end, None))
             if room:
                 exams[week, day, room_identity(room)].append((start, end))
-    return entries, exams, has_courses
+    return entries, exams, bool(courses)
+
+
+def conflicts(agenda, start, end):
+    return any(a < end and start < b for a, b in _merge((a, b) for a, b, _ in agenda))
 
 
 def _reason(room, before, after):
@@ -128,6 +155,9 @@ class StudyContext:
         self._coverage = {campus: set(weeks) for campus, weeks in snapshot['coverage'].items()}
         self.campuses = list(snapshot['campuses'])
         self.buildings = {campus: list(names) for campus, names in snapshot['buildings'].items()}
+
+    def conflicts(self, week, day, start, end):
+        return conflicts(self._agenda.get((week, day), ()), start, end)
 
     def _room_events(self, week, day, campus='', building=''):
         own = defaultdict(list)
@@ -214,8 +244,11 @@ class StudyContext:
         if not (1 <= week <= 25 and 1 <= day <= 7 and 0 <= start < end <= 1440):
             raise ValueError('自习日期或时间超出范围')
         agenda = self._agenda.get((week, day), [])
-        conflict = any(a < end and b > start for a, b in _merge((a, b) for a, b, _ in agenda))
+        conflict = conflicts(agenda, start, end)
         result = dict(segments=[], rooms=[], conflict=conflict, reason='')
+        if conflict:
+            result['reason'] = '与本人课程或考试冲突'
+            return result
         if any(a <= start and end <= b for a, b in self._breaks):
             result['reason'] = '所选时间仅包含短课间，请延长自习时段'
             return result
@@ -266,9 +299,35 @@ class StudyContext:
         return result
 
 
-def study_context(config, username):
+class ExamsUnverified(Exception):
+    pass
+
+
+def plan_exams(user, config):
+    from services import urp_service
+    username = user['username']
+    slots = urp_service.verified_exam_slots(username, config)
+    if slots is None:
+        try:
+            urp_service.update_daily_exams(user, ensure_cache=True)
+        except Exception as exc:
+            raise ExamsUnverified from exc
+        slots = urp_service.verified_exam_slots(username, config)
+    if slots is None:
+        raise ExamsUnverified
+    return slots
+
+
+def plan_calendar(user, config):
+    courses = verified_course_slots(user['username'], config)
+    if courses is None:
+        raise ScheduleUnverified
+    return plan_exams(user, config), courses
+
+
+def study_context(config, username, verified=None, courses=None):
     periods = period_minutes(username)
-    return StudyContext(_index(config, datetime.now(CHINA)), _agenda(config, username, periods), periods)
+    return StudyContext(_index(config, datetime.now(CHINA)), _agenda(config, username, verified, courses), periods)
 
 
 def resolve_study_week(ctx, week, slots):
@@ -293,7 +352,15 @@ def saved_study_entries(username, config, first_week, last_week, *, next_after=N
     weeks = saved.get('weeks', {})
     if not saved['slots'] and not any(weeks.values()):
         return []
-    ctx = study_context(config, username)
+    # 首页、课表和导出均只读。无法核验时保留选择，但不生成待执行的自习。
+    from services import urp_service
+    courses = verified_course_slots(username, config)
+    exams = urp_service.verified_exam_slots(username, config)
+    if courses is None or exams is None:
+        if next_after is not None:
+            raise ScheduleUnverified if courses is None else ExamsUnverified
+        return []
+    ctx = study_context(config, username, exams, courses)
     entries = []
     for week in ctx.available_weeks:
         if first_week <= week <= last_week:

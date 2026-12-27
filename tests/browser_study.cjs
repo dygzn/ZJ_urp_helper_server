@@ -28,7 +28,8 @@ const user = 'study-offline';
         page.setDefaultTimeout(5000);
         const errors = [];
         page.on('pageerror', e => errors.push(e.message));
-        let revision = 0, preferences = [];
+        let revision = 0, preferences = [], examsVerified = true, scheduleVerified = true;
+        const examError = '考试安排未能更新，无法保证避开考试。请稍后重试。';
         const handler = route => {
             const request = route.request();
             const p = new URL(request.url()).pathname;
@@ -48,6 +49,12 @@ const user = 'study-offline';
                 let slots = preferences;
                 if (payload) {
                     assert.equal(payload.account,user);
+                    if (!scheduleVerified) return route.fulfill({status:503,json:{
+                        success:false,code:'SCHEDULE_UNVERIFIED',message:'本学期课表不完整或已变化。',
+                    }});
+                    if (!examsVerified) return route.fulfill({status:503,json:{
+                        success:false,code:'EXAMS_UNVERIFIED',message:examError,
+                    }});
                     assert.equal(payload.first,first);
                     if (payload.revision !== revision) return route.fulfill({status:409,json:{success:false,message:'计划已在其他设备更新，请刷新计划。'}});
                     if (Array.isArray(payload.slots)) {
@@ -62,7 +69,7 @@ const user = 'study-offline';
                         revision++;
                     }
                 }
-                reply.data = {revision,slots,first,week,confirmed:revision>0,
+                reply.data = {revision,slots,first,week,confirmed:revision>0,exams_verified:examsVerified,schedule_verified:scheduleVerified,
                     skipped:[{day:3,start:500,end:1065,reason:'与课程或考试冲突'}],
                     entries:slots.flatMap(slot=>segments.map((s,i)=>({...s,day:slot.day,week,
                         start: i===0?slot.start:s.start,end:i===1?slot.end:s.end})))};
@@ -340,6 +347,18 @@ const user = 'study-offline';
         await page.locator('.study-saved [data-remove]').last().click();
         await page.locator('.study-saved [data-remove]').nth(1).waitFor({state:'detached'});
         assert.equal(revision,0);
+        examsVerified = false;
+        await save(page,503);
+        await page.locator('.study-error').filter({hasText:examError}).waitFor();
+        assert.equal(await page.locator('.study-saved [data-remove]').count(),1);
+        assert.equal(revision,0);
+        examsVerified = true;
+        scheduleVerified = false;
+        await save(page,503);
+        await page.locator('.study-plan-note').filter({hasText:'无法核对本学期课程'}).waitFor();
+        assert.equal(await page.locator('.study-saved [data-remove]').count(),1);
+        assert.equal(revision,0);
+        scheduleVerified = true;
         await save(page);
         assert.deepEqual(preferences.map(s=>s.day),[6]);
         await page.emulateMedia({colorScheme:'dark'});
@@ -355,11 +374,19 @@ const user = 'study-offline';
         await page.locator('#course-detail-modal').waitFor();
         const body = await page.locator('#course-detail-body').innerText();
         assert.ok(body.includes(name) && body.includes(other),body);
+        examsVerified = false;
         await page.click('.study-adjust');
+        await page.locator('.study-plan-note').filter({hasText:'无法保证避开考试'}).waitFor();
         await page.locator('.study-apply').waitFor();
         assert.equal(await fields.first().inputValue(),'08:20');
         await fields.first().fill('905');
         await fields.first().press('Enter');
+        await page.click('.study-apply');
+        await page.locator('.study-error').filter({hasText:examError}).waitFor();
+        assert.equal(await fields.first().inputValue(),'09:05');
+        assert.equal(await page.locator('.study-apply').isEnabled(),true);
+        assert.equal(preferences[0].start,500);
+        examsVerified = true;
         await page.click('.study-apply');
         await page.locator('.study-saved strong').filter({hasText:'09:05'}).waitFor();
         assert.equal(preferences[0].start,500);

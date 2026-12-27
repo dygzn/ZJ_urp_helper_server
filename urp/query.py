@@ -739,13 +739,20 @@ class URP_query:
 
     # ==================== 课表查询 ====================
 
+    def _publish_schedule(self, schedule):
+        from services.config_service import _CONFIG_LOCK, _config_file_lock
+
+        # 与自习提交的最后一次核对互斥。锁顺序与 update_config 保持一致。
+        with _CONFIG_LOCK, _config_file_lock():
+            save_json_file(user_data_file(self.account, 'schedule.json'), schedule)
+
     def schedule_cx(self):
         """优先更新按周课表，原入口空白时查询最近一期有课的历年课表。"""
         schedule = self._fetch_current_schedule()
         if not schedule:
             return self._update_schedule_from_history()
 
-        save_json_file(user_data_file(self.account, 'schedule.json'), schedule)
+        self._publish_schedule(schedule)
         return schedule
 
     def _update_schedule_from_history(self):
@@ -761,7 +768,7 @@ class URP_query:
         # 缺少标识字段的明细仅用于兜底，避免覆盖已有的完整课表。
         has_identity = all(course['课程号'] and course['教师'] for course in courses)
         if schedule and not different_semester and (has_identity or not any(cached.values())):
-            save_json_file(user_data_file(self.account, 'schedule.json'), schedule)
+            self._publish_schedule(schedule)
             return schedule
 
         grid = history['courses']
@@ -1288,6 +1295,13 @@ class URP_query:
         if self._session_id != (temporary and temporary['session_id']):
             raise RuntimeError('考试查询账号或会话已变更，请重新查询。')
         update = update or begin_exam_update(self.account)
+        try:
+            return self._fetch_and_publish_exams(update)
+        except Exception:
+            update.record_failure()
+            raise
+
+    def _fetch_and_publish_exams(self, update):
         headers = {
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
             'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6',

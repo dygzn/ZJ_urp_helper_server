@@ -54,3 +54,22 @@ test('temporary login uses server and stale saves surface a conflict', async () 
     const bad = {fetch:async()=>({ok:false,status:409,json:async()=>({success:false,message:'刷新计划'})})};
     await assert.rejects(app.saveStudyPlan(bad, {first,revision:0}, []), {status:409});
 });
+
+test('unverified calendars never publish a study card or change saved preferences', async () => {
+    const {app,writes} = setup();
+    const data = {first,revision:2,week:1,slots:[slot],entries:[{...slot,name:'A201'}]};
+    const scope = {fetch:async()=>({ok:true,json:async()=>({success:true,account:'student',data})})};
+    for (const key of ['exams_verified','schedule_verified']) {
+        data[key] = false;
+        await assert.rejects(app.loadStudyWeek(1,first,scope), {code:'STUDY_UNVERIFIED'});
+        assert.equal((await app.fetchStudyPlan(scope,first,1)).slots[0],slot);
+        data[key] = true;
+    }
+    assert.equal((await app.loadStudyWeek(1,first,scope))[0].name,'A201');
+    data.entries = [];
+    data.exams_verified = false;
+    await assert.rejects(app.loadStudyWeek(1,first,scope), {code:'STUDY_UNVERIFIED'});
+    data.slots = [];
+    assert.equal((await app.loadStudyWeek(1,first,scope)).length,0);
+    assert.equal(writes.length,0);
+});

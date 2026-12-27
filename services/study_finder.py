@@ -5,7 +5,7 @@ from functools import lru_cache
 from math import ceil, dist
 
 from services.classroom_service import teaching_block
-from services.study_service import _number
+from services.study_service import _number, conflicts
 
 
 # 仙林校区。根据高德同一缩放级别的楼栋标注和比例尺，手工记录相对坐标（东、南为正）。
@@ -126,6 +126,8 @@ def _daily(ctx, week, day, options):
     aliases = {teaching_block(b) for b in buildings} - {''}
     floor, ceiling = options['floor'], options.get('maxFloor', 0)
     agenda = ctx._agenda.get((week, day), [])
+    if conflicts(agenda, start, end):
+        return [], '该时段与本人课程或考试冲突，请更换时段。'
     previous = max((e for e in agenda if e[1] <= start), key=lambda e: e[1], default=None)
     following = min((e for e in agenda if e[0] >= end), key=lambda e: e[0], default=None)
     building = options['dorm']

@@ -1,6 +1,7 @@
 """按教务账号和开学日期保存自习时段，可选保留用户确认的教室。"""
 
 import json
+from contextlib import ExitStack
 from datetime import datetime
 
 from database import get_db
@@ -96,7 +97,7 @@ def _serialize(slots, weeks):
     return encoded
 
 
-def save_plan(username, config, first, revision, slots, *, week=None):
+def save_plan(username, config, first, revision, slots, *, week=None, verified_exams=None, verified_courses=None):
     key = _identity(username, config)
     if first != key[1]:
         raise PlanConflict('学期已切换，请刷新计划后再试。')
@@ -120,7 +121,7 @@ def save_plan(username, config, first, revision, slots, *, week=None):
     encoded = _serialize(recurring, weeks)
     # 首次创建依赖唯一键，后续写入只接受调用者刚读到的版本。
     # 清空时保留空列表和递增版本，防止旧设备用初始版本恢复已删除的计划。
-    with get_db(config) as conn:
+    with ExitStack() as commit_guard, get_db(config) as conn:
         if revision == 0:
             result = conn.execute('''INSERT OR IGNORE INTO study_plans
                 (username, semester_start, revision, slots_json) VALUES (?, ?, 1, ?)''', (*key, encoded))
@@ -129,4 +130,16 @@ def save_plan(username, config, first, revision, slots, *, week=None):
                 WHERE username=? AND semester_start=? AND revision=?''', (encoded, *key, revision))
         if result.rowcount != 1:
             raise PlanConflict('自习计划已在其他页面或设备更新，请刷新后再试。')
+        if verified_exams is not None:
+            # SQL 完成后才取考试发布锁，覆盖最终复核和提交。变化则由 get_db 回滚。
+            from services.config_service import _config_file_lock
+            from services.exam_cache_service import exam_semester
+            from services.study_service import ExamsUnverified, ScheduleUnverified, verified_course_slots
+            from services.urp_service import get_config, verified_exam_slots
+            commit_guard.enter_context(_config_file_lock())
+            if verified_course_slots(username, config) != verified_courses:
+                raise ScheduleUnverified
+            if (exam_semester(get_config(fresh=True)) != exam_semester(config)
+                    or verified_exam_slots(username, config) != verified_exams):
+                raise ExamsUnverified
     return dict(first=first, revision=revision + 1, slots=checked)

@@ -32,6 +32,7 @@ export function mountClassrooms(page, { editStudy = null, findStudy = false } = 
     const week = $('.study-week-select'), generate = $('.study-generate'), apply = $('.study-apply');
     const discard = $('.study-discard'), view = $('.study-view'), notice = $('.study-plan-note');
     let original, plan, editing, pending = false, dirty = false;
+    let verificationError = null;
     const finder = mountStudyFinder(page, scope, () => {
         setMode('plan');
         $('.study-plan-back').focus();
@@ -60,9 +61,19 @@ export function mountClassrooms(page, { editStudy = null, findStudy = false } = 
         $('.study-controls').toggleAttribute('inert', pending);
         $('.study-edit-label').textContent = editing ? '调整周' + weekdays[editing.slot.day - 1] + '的自习时间' : '每天的自习范围';
         $('.study-plan-heading h3').textContent = dirty ? '计划预览 · 未保存' : original?.confirmed ? '已确认的计划' : '自习计划预览';
+        if (verificationError === 'SCHEDULE_UNVERIFIED' || plan?.schedule_verified === false) {
+            notice.textContent = '无法核对本学期课程，已暂停安排自习。原计划仍保留，请到日程表更新课表。';
+            return;
+        }
+        if (verificationError === 'EXAMS_UNVERIFIED' || plan?.exams_verified === false) {
+            notice.textContent = '尚未核对最新考试安排，无法保证避开考试。' +
+                (dirty || editing ? '当前修改尚未保存，请稍后重试。' :
+                    plan?.confirmed ? '已保存的安排仍保留，请稍后刷新计划。' : '生成时将尝试更新考试安排。');
+            return;
+        }
         notice.textContent = dirty ? '确认保存后，本周安排才会同步到日程表和首页提醒。' :
             original?.confirmed ? '已同步到教务账号。重新规划只生成预览，确认后才会替换本周安排。' :
-            '自动查找七天内可自习的时段，避开课程、考试和短课间。';
+            '生成时核对课程和考试安排，跳过短课间。';
     }
 
     function setMode(mode) {
@@ -156,6 +167,7 @@ export function mountClassrooms(page, { editStudy = null, findStudy = false } = 
         try {
             const next = await action();
             if (!scope.isActive()) return;
+            verificationError = null;
             plan = next.data;
             dirty = next.dirty;
             if (!dirty) original = plan;
@@ -166,7 +178,8 @@ export function mountClassrooms(page, { editStudy = null, findStudy = false } = 
         } catch (err) {
             if (!scope.isActive()) return;
             feedback.textContent = '';
-            if (err.status === 409) {
+            if (['SCHEDULE_UNVERIFIED', 'EXAMS_UNVERIFIED'].includes(err.code)) verificationError = err.code;
+            else if (err.status === 409) {
                 endEdit();
                 original = plan = null;
                 dirty = false;
