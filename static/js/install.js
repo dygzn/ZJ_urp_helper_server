@@ -7,12 +7,14 @@
     const standalone = matchMedia('(display-mode: standalone)');
     const tips = document.querySelectorAll('.wechat-tip');
     const buttons = document.querySelectorAll('[data-install]');
+    const miniApp = document.getElementById('miniapp-notice');
     const guide = document.querySelector('.install-guide');
     const copy = guide.querySelector('[data-copy-site]');
     const status = guide.querySelector('[role="status"]');
     const key = 'urp_wechat_tip_dismissed';
     let dismissed = false;
     let installed = false;
+    let browserInstallOffered = false;
     let pending;
     try {
         dismissed = localStorage.getItem(key) === '1';
@@ -20,13 +22,23 @@
 
     function render() {
         const hide = installed || standalone.matches || navigator.standalone;
+        if (hide && guide.open) guide.close();
         for (const tip of tips) tip.hidden = hide || !wechat || dismissed;
         for (const button of buttons) {
             button.hidden = Boolean(hide || (button.hasAttribute('data-home-install') && (!mobile || wechat)));
         }
+        // 首页只给一种引导。先记录环境，账号初始化后由小程序模块结合关闭偏好显示。
+        if (miniApp) {
+            miniApp.toggleAttribute('data-eligible', !hide && !mobile && !browserInstallOffered);
+            miniApp.dispatchEvent(new Event('urp:install-change'));
+        }
     }
 
     for (const tip of tips) {
+        if (wechat) {
+            tip.querySelector('p').textContent = '微信内部分功能可能受限。点右上角「…」，'
+                + (apple ? '复制网址到 Safari 打开。' : '选择「在浏览器打开」。');
+        }
         tip.querySelector('[data-dismiss-tip]').addEventListener('click', () => {
             dismissed = true;
             render();
@@ -63,14 +75,17 @@
     });
 
     window.addEventListener('beforeinstallprompt', event => {
-        if (!mobile) return;
+        if (!mobile) {
+            browserInstallOffered = true;
+            render();
+            return;
+        }
         event.preventDefault();
         pending = event;
     });
     window.addEventListener('appinstalled', () => {
         installed = true;
         pending = null;
-        if (guide.open) guide.close();
         render();
     });
     standalone.addEventListener?.('change', render);

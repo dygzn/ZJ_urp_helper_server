@@ -562,4 +562,67 @@ test('grades holiday notice stays hidden until non-member free state is confirme
     await context.gradesLoadDashboard();
     assert.equal(notice.hidden, true);
     assert.match(nodes.get('grades-content').innerHTML, /此功能需要基础会员/);
+
+    // Re-querying after a membership purchase must not reuse the previously free status.
+    memberStatusPayload = { success: true, data: { is_member: true, grades_require_member: true } };
+    gradeSummaryPayload = { success: true, semester: '2026秋', passed: [] };
+    await context.gradesLoadDashboard();
+    assert.equal(memberStatusCalls, 6);
+    assert.equal(notice.hidden, true);
+});
+
+test('免费提示只跟随明确的免费状态和正常返回的最新成绩，不与错误或历史数据并列', async () => {
+    const { context } = createGradesHarness();
+    context.currentUsername = 'student';
+    const notice = context.document.getElementById('grades-holiday-notice');
+    const free = {is_member:false, grades_require_member:false};
+    const current = {success:true, semester:'2026-2027-1', passed:[]};
+    let member = free, summary = current, makeup = {success:true};
+    context.fetch = async url => {
+        if (url.endsWith('/api/member/status')) return {json:async () => ({success:true,data:member})};
+        if (url.endsWith('/latest_summary')) return {json:async () => summary};
+        if (url.endsWith('/latest_makeup')) return {json:async () => makeup};
+        return {json:async () => ({success:true, gpa:{}, grades:[]})};
+    };
+    await context.mountGrades();
+    assert.equal(notice.hidden, false);
+    for (member of [null, {is_member:false}, {...free,invalid_expiry:true}]) {
+        await context.gradesLoadDashboard();
+        assert.equal(notice.hidden, true);
+    }
+    member = free;
+    for (summary of [EVAL_ERROR, {...current, stale:true}, {success:false}, {...current, semester:''}]) {
+        await context.gradesLoadDashboard();
+        assert.equal(notice.hidden, true);
+    }
+    summary = current;
+    for (makeup of [EVAL_ERROR, {success:true,stale:true}, {success:true,errors:[{message:'场次读取失败'}]}]) {
+        await context.gradesLoadDashboard();
+        assert.equal(notice.hidden, true);
+    }
+    makeup = {success:true};
+    await context.gradesLoadDashboard('2025-2026-2');
+    assert.equal(notice.hidden, true);
+    await context.gradesLoadDashboard();
+    assert.equal(notice.hidden, false);
+    context.unmountGrades();
+    assert.equal(notice.hidden, true);
+});
+
+test('账号提醒在临时登录和禁用存储时使用独立的内存记录', () => {
+    const { context } = createGradesHarness();
+    const saved = new Map();
+    context.localStorage.getItem = key => saved.get(key);
+    context.localStorage.setItem = (key, value) => saved.set(key, value);
+    context.setNoticeDismissal('notice', 'first');
+    context.temporarySessionExpiresAt = Date.now() + 600000;
+    assert.ok(!context.getNoticeDismissal('notice'));
+    context.setNoticeDismissal('notice', 'second');
+    assert.equal(context.getNoticeDismissal('notice'), 'second');
+    assert.equal(saved.get('notice'), 'first');
+    context.temporarySessionExpiresAt = null;
+    assert.equal(context.getNoticeDismissal('notice'), 'first');
+    context.localStorage.setItem = () => { throw new Error('storage unavailable'); };
+    context.setNoticeDismissal('notice', 'third');
+    assert.equal(context.getNoticeDismissal('notice'), 'third');
 });

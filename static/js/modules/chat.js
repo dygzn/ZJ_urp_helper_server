@@ -1,6 +1,7 @@
 import { registerChatIndicator, setChatUnreadIndicator } from './announcements.js';
 import { expireChatSession } from './auth.js';
 import { pageResources } from './lifecycle.js';
+import { getNoticeDismissal, noticeFingerprint, setNoticeDismissal } from './notices.js';
 import { state, store } from './store.js';
 import { closeUiModal, focusUiElement, openUiModal, requestUiConfirmation, resolveUiConfirmation, showUiToast } from './ui.js';
 
@@ -183,12 +184,37 @@ function canSend(room) {
     return room.ready && !room.settings.readonly && !room.mute?.active;
 }
 
+function resetNotice(room) {
+    const text = room.settings.pinned_notice || '';
+    const viewer = room.viewer?.viewer_key;
+    room.noticeKey = viewer && 'urp_chat_notice:' + viewer;
+    room.noticeVersion = text && noticeFingerprint(text);
+    const dismissed = room.noticeKey && getNoticeDismissal(room.noticeKey);
+    // 新群规或撤下群规后，旧的收起记录不再适用。
+    if (dismissed && dismissed !== room.noticeVersion) setNoticeDismissal(room.noticeKey, null);
+    room.noticeVisible = Boolean(text && dismissed !== room.noticeVersion);
+    room.noticeExpanded = false;
+}
+
+function setNoticeVisible(room, visible) {
+    room.noticeVisible = visible;
+    room.noticeExpanded = false;
+    if (!visible && room.noticeKey && room.noticeVersion) {
+        setNoticeDismissal(room.noticeKey, room.noticeVersion);
+    }
+    syncControls(room);
+    if (!visible) focusUiElement(room.rules);
+}
+
 function syncControls(room) {
+    // 群规出现或展开会缩小消息区。只为本来就在底部的人跟随最新消息。
+    const follow = atBottom(room.feed);
     const showNotice = Boolean(room.settings.pinned_notice);
+    const text = room.settings.pinned_notice || '';
+    if (room.noticeText.textContent !== text) room.noticeText.textContent = text;
     room.tools.hidden = !room.ready;
     room.rules.hidden = !showNotice;
     room.notice.hidden = !showNotice || !room.noticeVisible;
-    room.noticeText.textContent = room.settings.pinned_notice || '';
     room.rules.setAttribute('aria-expanded', String(showNotice && room.noticeVisible));
     room.notice.classList.toggle('is-expanded', room.noticeExpanded);
     room.noticeToggle.setAttribute('aria-expanded', String(room.noticeExpanded));
@@ -212,10 +238,11 @@ function syncControls(room) {
         restrictions.push(`你已被禁言 · ${when}${room.mute.reason ? ` · ${room.mute.reason}` : ''}`);
     }
     room.muteStatus.textContent = restrictions.join('。');
-    if (!room.composer.hidden) syncDraft(room);
+    if (!room.composer.hidden) syncDraft(room, follow);
+    else if (follow) room.feed.scrollTop = room.feed.scrollHeight;
 }
 
-function syncDraft(room) {
+function syncDraft(room, follow = atBottom(room.feed)) {
     const limit = room.settings.max_length || 500;
     const lines = room.settings.max_lines || 12;
     const raw = room.input.value;
@@ -227,7 +254,6 @@ function syncDraft(room) {
     room.input.setAttribute('aria-invalid', String(length > limit || tooManyLines));
     room.count.hidden = !tooManyLines && length < limit * 0.8;
     room.count.textContent = tooManyLines ? `每条消息最多 ${lines} 行` : `${length}/${limit} 字`;
-    const follow = atBottom(room.feed);
     room.input.style.height = '0px';
     room.input.style.height = `${Math.min(120, room.input.scrollHeight + 2)}px`;
     if (follow) room.feed.scrollTop = room.feed.scrollHeight;
@@ -411,15 +437,24 @@ async function requestChat(room, endpoint, { method = 'GET', body, signal } = {}
 
 function updateRoomPolicy(room, data) {
     const previous = [room.settings.readonly, room.mute?.active, room.settings.recall_seconds, room.viewer?.show_student_id].join();
+    const previousNotice = room.settings.pinned_notice;
+    const previousViewer = room.viewer?.viewer_key;
     if (data.settings) Object.assign(room.settings, data.settings);
     if (data.viewer || data.privacy) room.viewer = { ...room.viewer, ...data.viewer, ...data.privacy };
+    if (previousNotice !== room.settings.pinned_notice || previousViewer !== room.viewer?.viewer_key) {
+        resetNotice(room);
+    }
     if (data.mute || data.viewer?.mute) room.mute = data.mute || data.viewer.mute;
     if (data.settings_version != null) room.settingsVersion = data.settings_version;
     if (data.history_version != null) room.historyFloor = Math.max(room.historyFloor, data.history_version);
     const time = Date.parse(data.server_time);
     if (Number.isFinite(time)) room.clockOffset = time - Date.now();
     latestUnreadId = Math.max(latestUnreadId, data.latest_id || 0);
+    const focused = document.activeElement;
+    const noticeFocused = room.notice.contains(focused) || focused === room.rules;
     syncControls(room);
+    if (noticeFocused && room.rules.hidden) focusUiElement(room.feed);
+    else if (focused === room.noticeHide && room.noticeHide.hidden) focusUiElement(room.rules);
     return previous !== [room.settings.readonly, room.mute?.active, room.settings.recall_seconds, room.viewer?.show_student_id].join();
 }
 
@@ -921,20 +956,12 @@ function bindChat(room) {
         menu.open = false;
         focusUiElement(menu.querySelector('summary'));
     });
-    on('chat-rules', 'click', () => {
-        room.noticeVisible = !room.noticeVisible;
-        if (room.noticeVisible) room.noticeExpanded = false;
-        syncControls(room);
-    });
+    on('chat-rules', 'click', () => setNoticeVisible(room, !room.noticeVisible));
     on('chat-notice-toggle', 'click', () => {
         room.noticeExpanded = !room.noticeExpanded;
         syncControls(room);
     });
-    on('chat-notice-hide', 'click', () => {
-        room.noticeVisible = false;
-        syncControls(room);
-        focusUiElement(room.rules);
-    });
+    on('chat-notice-hide', 'click', () => setNoticeVisible(room, false));
     on('chat-privacy-open', 'click', () => showPrivacy(room));
     on('chat-privacy-form', 'submit', event => { event.preventDefault(); savePrivacy(room); });
     on('chat-report-form', 'submit', event => { event.preventDefault(); submitReport(room); });

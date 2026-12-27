@@ -194,23 +194,16 @@ class AppErrorHandlingTests(unittest.TestCase):
         from bs4 import BeautifulSoup
         from flask import render_template
 
-        expected_copy = '当前查成绩仍可免费使用。放假查分高峰期为保障会员体验，查成绩将临时仅限会员开放，开学后恢复免费。'
-
         with self.app.test_request_context('/'):
-            free_html = render_template('index.html', ad={}, grades_require_member=False)
-            free_soup = BeautifulSoup(free_html, 'html.parser')
-            notice = free_soup.select_one('#page-grades #grades-holiday-notice')
-            self.assertIsNotNone(notice)
-            self.assertTrue(notice.has_attr('hidden'))
-            self.assertEqual(notice.get_text(strip=True), expected_copy)
-
-            locked_html = render_template('index.html', ad={}, grades_require_member=True)
-            locked_soup = BeautifulSoup(locked_html, 'html.parser')
-            self.assertIsNone(locked_soup.select_one('#grades-holiday-notice'))
-
-            default_html = render_template('index.html', ad={})
-            default_soup = BeautifulSoup(default_html, 'html.parser')
-            self.assertIsNone(default_soup.select_one('#grades-holiday-notice'))
+            # 页面打开期间配置可能变更。首屏不声明当前免费，交由实际查询结果和会员状态共同确认。
+            for options in ({'grades_require_member': False}, {'grades_require_member': True}, {}):
+                with self.subTest(options=options):
+                    html = render_template('index.html', ad={}, **options)
+                    notice = BeautifulSoup(html, 'html.parser').select_one('#page-grades #grades-holiday-notice')
+                    self.assertTrue(notice.has_attr('hidden'))
+                    self.assertEqual(notice.select_one('#grades-free-status').get_text(strip=True), '')
+                    self.assertIn('假期查分高峰期', notice.get_text(strip=True))
+                    self.assertIn('本学期不再提醒', notice.select_one('#grades-notice-dismiss')['aria-label'])
 
         with tempfile.TemporaryDirectory() as directory:
             sqlite_path = os.path.join(directory, 'member_notice.db')

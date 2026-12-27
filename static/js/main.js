@@ -4,7 +4,7 @@ import * as auth from './modules/auth.js';
 import * as router from './modules/router.js';
 import * as schedule from './modules/schedule.js';
 import * as scheduleGestures from './modules/schedule-gestures.js';
-import * as grades from './modules/grades.js?v=8';
+import * as grades from './modules/grades.js?v=9';
 import * as home from './modules/home.js?v=3';
 import * as exams from './modules/exams.js';
 import * as calendar from './modules/calendar.js';
@@ -12,13 +12,13 @@ import { initializeWakeup } from './modules/wakeup.js';
 import * as ui from './modules/ui.js';
 import * as navigation from './modules/navigation.js';
 import * as announcements from './modules/announcements.js';
-import * as miniapp from './modules/miniapp.js';
+import * as miniapp from './modules/miniapp.js?v=2';
 import * as feedback from './modules/feedback.js';
 import * as member from './modules/member.js';
 import * as evaluation from './modules/evaluation.js?v=20261228';
 import * as service from './modules/service.js';
 import * as ad from './modules/ad.js';
-import { initializeChatIndicators, mountChat, unmountChat } from './modules/chat.js';
+import { initializeChatIndicators, mountChat, unmountChat } from './modules/chat.js?v=2';
 
 // Keep the existing global entry points. Once imported, calls (including cleanup)
 // go straight to the module so subsequent mounts keep their synchronous setup.

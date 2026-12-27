@@ -264,6 +264,64 @@ async function check(page) {
 
 const mobile = {viewport:{width:390,height:844},hasTouch:true};
 
+async function checkFreeNotice() {
+    let username = 'notice-student-a';
+    let semester = latest;
+    let expired = true;
+    await withSchedulePage(mobile, (url, request) => {
+        if (url.pathname === '/api/check_bind') return {username};
+        if (url.pathname === '/api/member/status') {
+            return {data:{is_member:false, is_expired:expired, grades_require_member:false}};
+        }
+        if (url.pathname === '/api/grades/latest_summary') return {semester, passed, failed};
+        return reply(url, request);
+    }, async page => {
+        const notice = page.locator('#grades-holiday-notice');
+        const close = notice.getByRole('button', {name:/关闭免费查分提示/});
+        const enter = async () => {
+            await page.locator('#mobile-bottom-nav [data-page="grades"]').tap();
+            await page.locator('#grades-content .gw-table').waitFor();
+            await page.locator('#grades-reload:enabled').waitFor();
+        };
+        await enter();
+        await notice.waitFor();
+        assert.match(await notice.innerText(), /会员已到期，当前仍可免费查分/);
+        for (const width of [1360, 320]) {
+            await page.setViewportSize({width, height:800});
+            await page.emulateMedia({colorScheme:width === 320 ? 'dark' : 'light'});
+            assert.ok(await notice.evaluate(el => el.scrollWidth <= el.clientWidth
+                && document.documentElement.scrollWidth <= innerWidth));
+            assert.ok((await close.boundingBox()).height >= 44);
+            if (process.env.GRADE_SCREENSHOTS) {
+                await page.screenshot({path:process.env.GRADE_SCREENSHOTS + '/notice-' + width + '.png'});
+            }
+        }
+        await close.focus();
+        await page.keyboard.press('Enter');
+        assert.ok(await notice.isHidden());
+        assert.equal(await page.evaluate(() => document.activeElement.id), 'grades-one-click');
+        const saved = await page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith('urp_grade_free_notice:')));
+        assert.equal(saved.length, 1);
+        assert.doesNotMatch(JSON.stringify(saved), /notice-student|数据结构/);
+        await page.reload();
+        await enter();
+        assert.ok(await notice.isHidden());
+        username = 'notice-student-b';
+        expired = false;
+        await page.reload();
+        await enter();
+        await notice.waitFor();
+        assert.match(await notice.innerText(), /当前可免费查分/);
+        assert.doesNotMatch(await notice.innerText(), /已到期/);
+        await close.click();
+        semester = '2026-2027学年第二学期';
+        await page.locator('#grades-reload').click();
+        await notice.waitFor();
+        await page.locator('#grades-gpa-quick').click();
+        assert.ok(await notice.isHidden());
+    });
+}
+
 async function checkRecordRefresh() {
     let pulls = 0;
     await withSchedulePage(mobile, async (url,request) => {
@@ -424,5 +482,6 @@ async function checkEvaluationAndPickerRace() {
     if (errors.length) throw new AggregateError(errors,'成绩查询恢复验证失败');
     await checkIndependentRecords();
     await checkEvaluationAndPickerRace();
+    await checkFreeNotice();
     console.log('记录重新查询、补考在途复用、失败后切换场次及跨学期恢复通过');
 })().catch(error => {console.error(error);process.exitCode=1;});

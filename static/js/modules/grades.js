@@ -1,4 +1,5 @@
 import { pageResources } from './lifecycle.js';
+import { getNoticeDismissal, noticeFingerprint, setNoticeDismissal } from './notices.js';
 import { closeUiModal, focusUiElement, openUiModal } from './ui.js';
 import { state, store } from './store.js';
 import { openHomeShortcut } from './router.js';
@@ -8,44 +9,24 @@ const resources = pageResources('grades');
 let retryGradeSection = null;
 let lastMainGradeRetry = null;
 let lastPickerGradeRetry = null;
-let holidayNoticeSubscribed = false;
-let gradesRequireMemberDynamic = false;
+
+function gradeNoticeKey() {
+    return 'urp_grade_free_notice:' + noticeFingerprint(String(state.currentUsername));
+}
 
 export function syncGradesHolidayNotice() {
     const notice = document.getElementById('grades-holiday-notice');
     if (!notice) return;
     const member = state.currentMemberStatus;
-    const isConfirmedNonMember = Boolean(
-        !state.isGuestMode
-        && state.currentUsername
-        && member
-        && typeof member === 'object'
-        && member.is_member === false
-    );
-    const isFreeMode = !gradesRequireMemberDynamic && member?.grades_require_member !== true;
-    notice.hidden = !(isConfirmedNonMember && isFreeMode);
-}
-
-function ensureHolidayNoticeSubscription() {
-    if (holidayNoticeSubscribed) return;
-    holidayNoticeSubscribed = true;
-    store.subscribe((_, key) => {
-        if (key === 'academicCacheGeneration') {
-            gradesRequireMemberDynamic = false;
-            syncGradesHolidayNotice();
-            return;
-        }
-        if (key === 'currentMemberStatus') {
-            if (typeof state.currentMemberStatus?.grades_require_member === 'boolean') {
-                gradesRequireMemberDynamic = state.currentMemberStatus.grades_require_member;
-            }
-            syncGradesHolidayNotice();
-            return;
-        }
-        if (key === 'currentUsername' || key === 'isGuestMode') {
-            syncGradesHolidayNotice();
-        }
-    });
+    const show = !state.isGuestMode && state.currentUsername
+        && gradeView.memberCheckedFor === state.currentUsername
+        && member?.is_member === false && member.grades_require_member === false && !member.invalid_expiry
+        && gradeView.noticeTerm && !gradeView.memberRequired
+        && getNoticeDismissal(gradeNoticeKey()) !== gradeView.noticeTerm;
+    const status = document.getElementById('grades-free-status');
+    if (status) status.textContent = show
+        ? (member.is_expired ? '会员已到期，当前仍可免费查分。' : '当前可免费查分。') : '';
+    notice.hidden = !show;
 }
 
 async function refreshGradesMemberStatus() {
@@ -67,7 +48,8 @@ async function refreshGradesMemberStatus() {
             || state.isGuestMode || username !== state.currentUsername) {
             return;
         }
-        if (payload?.success && payload.data) {
+        if (response.ok && payload?.success && payload.data) {
+            gradeView.memberCheckedFor = username;
             state.currentMemberStatus = payload.data;
         }
     } catch (error) {
@@ -77,12 +59,11 @@ async function refreshGradesMemberStatus() {
     }
 }
 
-ensureHolidayNoticeSubscription();
-
 // 仅保留本次页面内的选择。离页或换号后，不能把上一账号的成绩带入新视图。
 function newGradesView() {
     return {
         query: 'summary', term: '', latest: '', trendTerm: '', terms: [],
+        noticeTerm: '', memberCheckedFor: null, memberRequired: false,
         examTerm: null, exam: null, sort: 0, pending: null,
         gpa: null, failed: null, makeup: null, record: null, summaryGate: '',
     };
@@ -91,6 +72,7 @@ let gradeView = newGradesView();
 
 function resetGradesView() {
     gradeView = newGradesView();
+    syncGradesHolidayNotice();
     state._examSessions = null;
     state.gradesReturnFocus = null;
     retryGradeSection = lastMainGradeRetry = lastPickerGradeRetry = null;
@@ -128,16 +110,14 @@ function gradesClickHandler(handler) {
 }
 
 export function mountGrades() {
-    ensureHolidayNoticeSubscription();
-    syncGradesHolidayNotice();
-    void refreshGradesMemberStatus();
-    mountGradeAlerts();
     resources.addCleanup(store.subscribe((_, key) => {
+        if (['currentMemberStatus', 'currentUsername', 'user', 'isGuestMode'].includes(key)) syncGradesHolidayNotice();
         if (key !== 'academicCacheGeneration') return;
         cancelGradeQueries();
         resetGradeAlertsForAccountSwitch();
         resetGradesView();
     }));
+    mountGradeAlerts();
     resources.listen(document.getElementById('page-grades'), 'click', gradesClickHandler(handleGradesClick));
     resources.listen(document.getElementById('grade-record-body'), 'click', gradesClickHandler(handleRecordClick));
     return gradesLoadDashboard();
@@ -172,6 +152,13 @@ export function gradesBackToMenu({ restoreFocus = true } = {}) {
 function handleGradesClick(event) {
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
+    if (button.id === 'grades-notice-dismiss') {
+        if (!gradeView.noticeTerm || !state.currentUsername) return;
+        setNoticeDismissal(gradeNoticeKey(), gradeView.noticeTerm);
+        syncGradesHolidayNotice();
+        focusUiElement(document.getElementById('grades-one-click'));
+        return;
+    }
     const { gradeQuery, gpaTerm, gpaCourses } = button.dataset;
     if (gpaTerm !== undefined) {
         const plot = button.closest('.grade-trend');
@@ -282,6 +269,8 @@ export function gradesShowResult(title, kind) {
         : title.startsWith('及格成绩（') ? 'semester' : 'exam');
     if (query !== 'summary' && gradeView.query !== query) state.gradesReturnFocus = document.activeElement;
     gradeView.query = query;
+    gradeView.noticeTerm = '';
+    syncGradesHolidayNotice();
     gradeView.sort = 0;
     gradeView.pending = null;
     gradesSelectQuery(query);
@@ -436,8 +425,9 @@ async function fetchGradeData(url, signal, timeout = 35000) {
     try {
         const response = await resources.api.request(url, { signal, timeout });
         const data = await response.json();
-        if (data?.require_member) {
-            gradesRequireMemberDynamic = true;
+        if (data?.require_member && !signal.aborted) {
+            // 本次查分实际受限时，迟到的会员状态不能把免费提示重新打开。
+            gradeView.memberRequired = true;
             syncGradesHolidayNotice();
         }
         if (requiresEvaluation(data) || (data?.stale && hasEvaluationBlock(data))) {
@@ -550,6 +540,12 @@ export async function gradesLoadDashboard(semester = '', reuseAuxiliary = false)
     const isCurrent = () => request.isCurrent() && generation === state.academicCacheGeneration;
     gradesShowResult(semester ? '及格成绩（' + semester + '）' : '一键查本学期成绩', semester ? 'semester' : 'summary');
     if (!isCurrent()) return;
+    if (!semester && !reuseAuxiliary) {
+        // 新一轮查分成功可能是因为用户刚开通了会员。等本轮状态确认后再判断是否免费。
+        gradeView.memberCheckedFor = null;
+        gradeView.memberRequired = false;
+        void refreshGradesMemberStatus();
+    }
     const paths = {
         summary: semester ? 'by_semester?semester=' + encodeURIComponent(semester) : 'latest_summary',
         gpa: 'gpa', makeup: 'latest_makeup', failed: 'failed',
@@ -576,7 +572,14 @@ export async function gradesLoadDashboard(semester = '', reuseAuxiliary = false)
             gradeView[section] = gradeView.summaryGate && value?.stale ? null : value;
         }
         const { gpa, makeup } = gradeView;
-        setGradeBusy(Object.values(pending).some(Boolean));
+        const busy = Object.values(pending).some(Boolean);
+        setGradeBusy(busy);
+        // 只在最新学期结果完整时提示。历史记录、评教限制和错误信息优先。
+        const complete = !semester && !busy && summary?.success && !Object.values(results).some(
+            item => item && (!item.success || item.stale || item.errors?.length || hasEvaluationBlock(item))
+        );
+        gradeView.noticeTerm = complete ? gradeTermKey(summary.semester) : '';
+        syncGradesHolidayNotice();
         const makeupButton = document.getElementById('grades-makeup-button');
         if (makeupButton) makeupButton.hidden = !!gradeView.summaryGate;
         const risk = document.getElementById('grades-risk');

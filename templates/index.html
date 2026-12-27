@@ -535,9 +535,6 @@
                                 </button>
                             </div>
                         </header>
-                        {% if not (grades_require_member | default(true)) %}
-                        <p id="grades-holiday-notice" class="grades-holiday-notice" role="note" hidden>当前查成绩仍可免费使用。放假查分高峰期为保障会员体验，查成绩将临时仅限会员开放，开学后恢复免费。</p>
-                        {% endif %}
                         <nav class="gw-nav" aria-label="成绩视图">
                             <button id="grades-one-click" data-grade-query="summary" type="button" aria-pressed="true">学期成绩</button>
                             <button id="grades-exam-tab" data-grade-query="exam" type="button" aria-pressed="false">考试场次</button>
@@ -550,6 +547,10 @@
                             <h3 id="grades-gpa-scope" hidden>总体绩点 · 全部学期</h3>
                             <button class="gw-reload" id="grades-reload" type="button">{{ refresh_icon() }}<span>重新查询</span></button>
                         </div>
+                        <aside id="grades-holiday-notice" class="grades-holiday-notice" role="note" hidden>
+                            <div><strong id="grades-free-status"></strong>假期查分高峰期可能仅限会员查询，开学后恢复免费。</div>
+                            <button id="grades-notice-dismiss" class="btn-secondary" type="button" aria-label="关闭免费查分提示，本学期不再提醒">关闭</button>
+                        </aside>
                         <section id="grades-overview" aria-label="所选学期统计" hidden>
                             <div class="gw-summary">
                                 <button type="button" class="gw-sumitem" id="grades-gpa-details">
