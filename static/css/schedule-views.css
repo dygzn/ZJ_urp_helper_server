@@ -295,10 +295,8 @@
     .schedule-workbench .schedule-view-bar { flex: 1; gap: 6px; border: 0; padding-inline: 0; }
     .schedule-workbench .schedule-view-bar .schedule-sync { padding-inline: 8px; gap: 5px; font-size: 13px; }
     .schedule-workbench .schedule-tabs { gap: clamp(10px, 3.5vw, 24px); }
-    .schedule-links > span, .schedule-workbench[data-view="exams"] .schedule-links svg { display: none; }
-    .schedule-workbench[data-view="exams"] .schedule-links { padding: 0; gap: 0; }
-    :where(.schedule-workbench:not([data-view="exams"])) .schedule-tools-toggle,
-    .schedule-workbench[data-view="exams"] .schedule-links button {
+    .schedule-links > span { display: none; }
+    .schedule-tools-toggle {
         display: inline-flex;
         justify-content: center;
         align-items: center;
@@ -326,7 +324,7 @@
     }
     .schedule-tools-toggle[aria-expanded="true"] { color: var(--ui-accent); border-color: currentColor; }
     .schedule-tools-toggle[aria-expanded="true"]::after { transform: rotate(225deg); margin-top: 3px; }
-    .schedule-workbench:not([data-view="exams"]) .schedule-links {
+    .schedule-workbench .schedule-links {
         position: absolute;
         top: calc(100% + 4px);
         right: 4px;
@@ -343,7 +341,7 @@
         overscroll-behavior: contain;
     }
     .schedule-workbench .schedule-tools-toggle[aria-expanded="true"] + .schedule-links { display: block; }
-    .schedule-workbench:not([data-view="exams"]) .schedule-links button {
+    .schedule-workbench .schedule-links button {
         width: 100%;
         gap: 12px;
         padding: 11px 12px;
@@ -354,7 +352,7 @@
         white-space: normal;
         overflow-wrap: anywhere;
     }
-    .schedule-workbench:not([data-view="exams"]) .schedule-links small {
+    .schedule-workbench .schedule-links small {
         display: block;
         margin-top: 3px;
         font-size: 13px;
@@ -371,11 +369,7 @@
     .schedule-controls { gap: 4px; padding-inline: 2px; }
     .schedule-workbench .schedule-tabs { gap: 10px; }
     .schedule-workbench .schedule-tabs button { font-size: 14px; }
-    .schedule-workbench .schedule-view-bar .schedule-sync,
-    .schedule-workbench[data-view="exams"] .schedule-links button { padding-inline: 5px; }
-}
-@media (max-width: 344px) {
-    .schedule-workbench[data-view="exams"] .calendar-target { display: none; }
+    .schedule-workbench .schedule-view-bar .schedule-sync { padding-inline: 5px; }
 }
 @media (max-width:360px) {
     .schedule-workbench .schedule-period .week-step { padding-inline: 8px; font-size: 13px; }
@@ -416,7 +410,6 @@
 }
 }
 @layer utilities {
-.schedule-workbench[data-view="exams"] [data-schedule-action="wakeup"] { display: none; }
 .schedule-workbench [hidden], .course-detail-footer button[hidden],
 .schedule-workbench[data-view="exams"] .schedule-message { display: none !important; }
 }

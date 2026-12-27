@@ -84,6 +84,7 @@
     }
     td { border-top: 1px solid var(--ui-line); }
     td:first-child { min-width: 7em; font-weight: 600; }
+    tr[data-exam] td:first-child { color: var(--ui-exam-ink); }
     td:nth-child(2) { min-width: 4em; }
     td:nth-child(3), td:last-child { min-width: 6em; }
     :is(th, td):is(:nth-child(4), :nth-child(5), :nth-child(6)) { text-align: center; }
@@ -126,6 +127,8 @@
         }
         td::before { flex-shrink: 0; color: var(--ui-muted); }
         td:nth-child(2)::before { content: "教师"; }
+        tr[data-exam] td:nth-child(2)::before { content: "场次"; }
+        tr[data-exam] td:last-child::before { content: "考场"; }
         td:last-child::before { content: "地点"; }
     }
 }

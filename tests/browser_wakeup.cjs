@@ -8,6 +8,7 @@ const { withSchedulePage } = require('./browser_schedule_actions.cjs');
 const semester_start = '2026-09-07';
 const schedule = {7: [{'星期': 2, '节次': 3, '节数': 2, '课程名': '数据结构', '位置': '教室 A'}]};
 const sample = '课程名称,星期,开始节数,结束节数,老师,地点,周数\r\n数据结构,2,3,4,无,教室 A,7\r\n';
+const exam = '【考试】08:30-10:00 大学英语,2,1,2,无,教室 B 座位 3,12\r\n';
 function reply({pathname}) {
     if (pathname === '/api/study-plan') return {data: {revision: 0, first: semester_start, slots: [], entries: []}};
     return {exams: [], semester_start, data: {schedule, semester_start, exams: []}};
@@ -72,6 +73,9 @@ async function check(page) {
     const toggle = page.locator('#schedule-tools-toggle');
     const controls = page.locator('.schedule-controls');
     const links = page.locator('.schedule-links');
+    const range = value => modal.locator(`[name="wakeup-scope"][value="${value}"]`);
+    const examHint = modal.locator('#wakeup-exam-hint');
+    const notice = modal.locator('#wakeup-notice');
     const view = name => page.locator(`[data-schedule-view="${name}"]`);
     async function openTools() {
         assert.ok(await links.isHidden(), '手机课表工具默认收起');
@@ -86,18 +90,34 @@ async function check(page) {
         assert.ok(await links.isHidden());
         assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     }
-    let issued = 0, fail = false, pending, expires_in = 300;
+    let issued = 0, fail = false, legacy = false, pending, expires_in = 300;
+    const requests = [];
     await page.route('**/api/schedule/wakeup**', async route => {
         const request = route.request();
         const file = request.url().endsWith('.csv');
         assert.equal(request.method(), file ? 'GET' : 'POST');
         assert.equal(request.headers()['x-export-account'], 'student');
         assert.ok(request.headers()['x-device-id']);
+        const scope = request.headers()['x-wakeup-scope'];
+        assert.ok(['courses', 'all', 'exams'].includes(scope));
+        requests.push([request.method(), scope]);
+        const courses = Number(scope !== 'exams');
+        const exams = Number(scope !== 'courses');
+        const skipped = scope === 'all' ? 2 : 0;
         if (fail) return route.fulfill({status: 409, json: {success: false, message: '暂无课程，请先更新课表。'}});
-        if (file) return route.fulfill({body: sample, contentType: 'text/csv; charset=utf-8'});
+        if (legacy) return route.fulfill(file ? {body: sample, contentType: 'text/csv'} : {
+            json: {success: true, data: {path: '/wakeup#' + 'a'.repeat(43), expires_in, count: 1}},
+        });
+        if (file) return route.fulfill({
+            body: (courses ? sample : sample.split('\r\n')[0] + '\r\n') + (exams ? exam : ''),
+            headers: {'X-WakeUp-Course-Count': String(courses), 'X-WakeUp-Exam-Count': String(exams),
+                'X-WakeUp-Skipped-Exams': String(skipped)}, contentType: 'text/csv; charset=utf-8',
+        });
         const path = '/wakeup#' + String(++issued).padStart(43, 'a');
         await pending;
-        return route.fulfill({json: {success: true, data: {path, expires_in, count: 1}}});
+        return route.fulfill({json: {success: true, data: {path, expires_in, count: courses + exams,
+            course_count: courses, exam_count: exams, skipped_exams: skipped,
+            notice: skipped ? '2 场考试未导出，请核对考试时间。' : ''}}});
     });
     await page.evaluate(() => {
         Object.defineProperty(navigator, 'clipboard', {value: {
@@ -110,7 +130,20 @@ async function check(page) {
     });
     await page.locator('.is-current .course-card').first().waitFor();
     await view('exams').click();
-    assert.ok(await button.isHidden());
+    assert.ok(await button.isVisible());
+    await button.click();
+    assert.ok(await range('exams').isChecked());
+    assert.ok(await examHint.isVisible());
+    assert.match(await examHint.innerText(), /新建课表/);
+    legacy = true;
+    await generate.click();
+    await modal.locator('#wakeup-status').getByText(/无法确认导入范围/).waitFor();
+    assert.ok(await input.isHidden());
+    assert.equal(await page.evaluate(() => window.copied), undefined);
+    await csv.click();
+    await modal.locator('#wakeup-file-status').getByText(/无法确认导入范围/).waitFor();
+    legacy = false;
+    await page.keyboard.press('Escape');
     await view('day').click();
     assert.ok(await button.isVisible());
     await view('week').click();
@@ -135,6 +168,10 @@ async function check(page) {
             && (!i || (mobile ? r.top >= rects[i - 1].bottom : r.left >= rects[i - 1].right))), width + 'px 课表工具布局');
         await button.click();
         await modal.waitFor();
+        assert.ok(await range('courses').isChecked());
+        assert.ok(await examHint.isHidden());
+        assert.match(await modal.locator('#wakeup-instructions').innerText(), /WakeUp.*从教务导入.*URP 系统.*顶部地址栏.*替换.*链接/);
+        assert.equal(await modal.locator('a[target="_blank"]').count(), 0);
         if (mobile) assert.ok(await links.isHidden());
         assert.equal(issued, 0);
         assert.ok(await generate.evaluate(el => el === document.activeElement));
@@ -143,12 +180,18 @@ async function check(page) {
         assert.ok(await (mobile ? toggle : button).evaluate(el => el === document.activeElement));
     }
     await view('exams').click();
-    assert.ok(await toggle.isHidden() && await button.isHidden());
-    assert.equal(await links.locator('button:visible').count(), 1);
+    assert.ok(await toggle.isVisible() && await button.isHidden());
+    await openTools();
+    assert.equal(await links.locator('button:visible').count(), 2);
     assert.ok(await page.locator('[data-schedule-action="export"]').isVisible());
     assert.ok(await fits(controls), '窄屏考试工具应在同一行内完整显示');
+    await button.click();
+    assert.ok(await range('exams').isChecked());
+    await page.keyboard.press('Escape');
+    assert.ok(await toggle.evaluate(el => el === document.activeElement));
     await view('day').click();
     await openMobileDialog();
+    assert.ok(await range('courses').isChecked());
     await generate.click();
     await modal.getByText(/已复制链接/).waitFor();
     const first = await input.inputValue();
@@ -156,6 +199,8 @@ async function check(page) {
     assert.equal(await page.evaluate(() => window.copied), first);
     assert.ok(await count.isVisible());
     assert.match(await count.innerText(), /1\s*条上课安排/);
+    assert.ok(await modal.locator('#wakeup-instructions').isVisible());
+    assert.match(await modal.locator('#wakeup-status').innerText(), /显示课表.*导入/);
     assert.ok(await fits(modal.locator('.wakeup-dialog')));
     await checkCompactDialog(page, modal);
     await generate.click();
@@ -207,8 +252,39 @@ async function check(page) {
     assert.ok(await input.isHidden() && await renew.isHidden());
     assert.equal(await count.textContent(), '');
     assert.equal(await modal.locator('#wakeup-status').textContent(), '');
+    await range('all').check();
+    assert.ok(await examHint.isVisible());
+    assert.doesNotMatch(await examHint.innerText(), /新建课表/);
     await generate.click();
     await modal.getByText(/已复制链接/).waitFor();
+    assert.match(await count.innerText(), /1 条上课安排.*1 场考试/);
+    assert.match(await notice.innerText(), /2 场考试未导出/);
+    const [mixedFile] = await Promise.all([page.waitForEvent('download'), csv.click()]);
+    assert.equal(await readFile(await mixedFile.path(), 'utf8'), sample + exam);
+    assert.match(await page.locator('#wakeup-file-status').innerText(), /1 条上课安排.*1 场考试.*2 场考试未导出/);
+    await range('exams').check();
+    assert.ok(await input.isHidden() && await renew.isHidden());
+    assert.equal(await count.textContent(), '');
+    assert.equal(await notice.textContent(), '');
+    assert.equal(await page.locator('#wakeup-file-status').textContent(), '');
+    await generate.click();
+    await modal.getByText(/已复制链接/).waitFor();
+    assert.match(await count.innerText(), /1 场考试/);
+    assert.doesNotMatch(await count.innerText(), /上课安排/);
+    const [examFile] = await Promise.all([page.waitForEvent('download'), csv.click()]);
+    assert.doesNotMatch(await readFile(await examFile.path(), 'utf8'), /数据结构/);
+    assert.deepEqual(requests.slice(-4), [['POST', 'all'], ['GET', 'all'], ['POST', 'exams'], ['GET', 'exams']]);
+    const copiedExam = await page.evaluate(() => window.copied);
+    pending = new Promise(resolve => { release = resolve; });
+    await Promise.all([page.waitForRequest('**/api/schedule/wakeup/link'), renew.click()]);
+    await range('courses').check();
+    release();
+    assert.ok(await generate.isEnabled());
+    assert.ok(await examHint.isHidden() && await input.isHidden());
+    assert.equal(await page.evaluate(() => window.copied), copiedExam);
+    await generate.click();
+    await modal.getByText(/已复制链接/).waitFor();
+    assert.deepEqual(requests.at(-1), ['POST', 'courses']);
     await page.evaluate(() => URP.store.setState({currentUsername: 'someone-else'}));
     await modal.waitFor({state: 'hidden'});
     assert.equal(await input.inputValue(), '');

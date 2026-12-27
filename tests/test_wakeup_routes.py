@@ -3,6 +3,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -22,6 +23,10 @@ LINK = '/api/schedule/wakeup/link'
 FILE = '/api/schedule/wakeup.csv'
 READ = '/wakeup/xkAction.do?actionType=6'
 AUTH = {'X-Device-ID': 'browser-only', 'X-Export-Account': 'student-a'}
+EXAMS = {**AUTH, 'X-WakeUp-Scope': 'exams'}
+ALL = {**AUTH, 'X-WakeUp-Scope': 'all'}
+FINAL = {'考试名': '期末', '课程': '计算机网络', '考试星期': '5', '考试时间': '08:30-10:00',
+         '考试周次': '17', '位置': '逸夫楼402', '座位号': '07', '准考证号': 'sensitive-field'}
 MATH = {'课程名': '高等数学', '教师': '林老师', '位置': 'A203', '星期': 2, '节次': 3,
         '节数': 2, '课程号': 'internal-number', 'event_id': 'private-event'}
 ENGLISH = {'课程名': '英语 <测验> & 听力', '星期': 7, '节次': 10, '节数': 1}
@@ -53,17 +58,18 @@ class WakeupRoutesTest(unittest.TestCase):
         self.app.register_blueprint(wakeup_bp)
         self.client = self.app.test_client()
         self.cache = self.root / 'student-a' / 'schedule.json'
+        self.exams = self.cache.with_name('exams.json')
         self.cache.parent.mkdir()
         self.cache.write_text(json.dumps({1: [MATH, ENGLISH], 3: [MATH], 5: [MATH], 9: [MATH]}))
 
     def cache_path(self, username, filename):
-        self.assertEqual(filename, 'schedule.json')
+        self.assertIn(filename, ('schedule.json', 'exams.json'))
         if sessions.current_temporary_session(username):
             return sessions.user_data_file(username, filename)
         return str(self.root / username / filename)
 
-    def issue(self):
-        response = self.client.post(LINK, headers=AUTH)
+    def issue(self, headers=AUTH):
+        response = self.client.post(LINK, headers=headers)
         self.assertEqual(response.status_code, 200, response.data)
         data = response.json['data']
         self.assertRegex(data['path'], r'^/wakeup#[A-Za-z0-9_-]{43}$')
@@ -118,6 +124,83 @@ class WakeupRoutesTest(unittest.TestCase):
         self.assertEqual(records[1]['课程名'], ENGLISH['课程名'])
         self.assertEqual(visitor.post(READ, data={'ticket': token}).status_code, 410)
 
+    def test_exam_scope_csv_and_one_time_web_have_matching_data(self):
+        self.exams.write_text(json.dumps({'17': [FINAL, {**FINAL, '考试时间': '待定'}]}))
+        for headers, courses in ((EXAMS, 0), (ALL, 2)):
+            with self.subTest(scope=headers['X-WakeUp-Scope']):
+                data = self.client.post(LINK, headers=headers).json['data']
+                self.assertEqual((data['course_count'], data['exam_count'], data['count']),
+                                 (courses, 1, courses + 1))
+                self.assertEqual(data['skipped_exams'], 1)
+                self.assertIn('1 场', data['notice'])
+                file = self.client.get(FILE, headers=headers)
+                self.assertEqual(file.headers['X-WakeUp-Skipped-Exams'], '1')
+                self.assertEqual(file.headers['X-WakeUp-Exam-Count'], '1')
+                self.assertEqual(file.headers['X-WakeUp-Course-Count'], str(courses))
+                csv_rows = list(csv.reader(io.StringIO(file.text)))[1:]
+                self.assertEqual(len(csv_rows), courses + 1)
+                title = '【考试】08:30-10:00 计算机网络'
+                location = '逸夫楼402 · 座位 07'
+                self.assertIn([title, '5', '1', '2', '期末', location, '17'], csv_rows)
+                ticket = data['path'].split('#')[1]
+                page = self.client.post(READ, data={'ticket': ticket}, headers=AUTH)
+                self.assertEqual(page.status_code, 200)
+                table = BeautifulSoup(page.text, 'html.parser').select_one('table.displayTag')
+                self.assertEqual(len(table.select('tbody tr')), courses + 1)
+                cells = [cell.text for cell in table.select('tr[data-exam] td')]
+                self.assertEqual(cells, [title, '期末', '17周', '5', '1', '2', '', location])
+                for content in (file.text, page.text):
+                    self.assertEqual('高等数学' in content, bool(courses))
+                    self.assertNotIn('sensitive-field', content)
+                self.assertEqual(self.client.post(READ, data={'ticket': ticket}).status_code, 410)
+
+    def test_scope_is_chosen_by_issuer_and_snapshot_checks_only_selected_data(self):
+        self.exams.write_text(json.dumps({'17': [FINAL]}))
+        for endpoint, method in ((LINK, self.client.post), (FILE, self.client.get)):
+            self.assertEqual(method(endpoint, headers={**AUTH, 'X-WakeUp-Scope': 'invalid'}).status_code, 400)
+        with patch('routes.wakeup_routes.get_exams', side_effect=AssertionError('course-only read exams')):
+            self.assertNotIn('计算机网络', self.client.get(FILE, headers=AUTH).text)
+            ticket = self.issue()
+            response = self.client.post(READ, data={'ticket': ticket, 'scope': 'all'}, headers=ALL)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn('计算机网络', response.text)
+        with patch('routes.wakeup_routes.read_raw_schedule', side_effect=AssertionError('exam-only read courses')):
+            ticket = self.issue(EXAMS)
+            self.cache.write_text('{}')
+            self.assertEqual(self.client.post(READ, data={'ticket': ticket}).status_code, 200)
+        ticket = self.issue(ALL)
+        self.exams.write_text(json.dumps({'17': [{**FINAL, '座位号': '08'}]}))
+        self.assertEqual(self.client.post(READ, data={'ticket': ticket}).status_code, 410)
+
+    def test_independent_staleness_and_missing_times(self):
+        self.exams.write_text(json.dumps({'17': [{**FINAL, '考试时间': '12:30-13:00'}]}))
+        self.assertEqual(self.client.post(LINK, headers=EXAMS).status_code, 409)
+        self.assertEqual(self.client.get(FILE, headers=EXAMS).status_code, 409)
+        self.exams.write_text(json.dumps({'17': [FINAL]}))
+        reset = time.time_ns() - 30_000_000_000
+        self.config['semester_cache_reset_at_ns'] = reset
+        os.utime(self.exams, ns=(reset - 1, reset - 1))
+        self.assertEqual(self.client.get(FILE, headers=EXAMS).status_code, 409)
+        data = self.client.post(LINK, headers=ALL).json['data']
+        self.assertEqual((data['course_count'], data['exam_count']), (2, 0))
+        self.assertIn('过期', data['notice'])
+        os.utime(self.exams, None)
+        os.utime(self.cache, ns=(reset - 1, reset - 1))
+        data = self.client.post(LINK, headers=ALL).json['data']
+        self.assertEqual((data['course_count'], data['exam_count']), (0, 1))
+        self.assertIn('请先更新课表', data['notice'])
+
+    def test_old_links_migrate_to_courses_only(self):
+        self.exams.write_text(json.dumps({'17': [FINAL]}))
+        ticket = self.issue()
+        with get_db() as conn:
+            conn.execute('ALTER TABLE wakeup_links DROP COLUMN export_scope')
+        init_db()
+        init_db()
+        page = self.client.post(READ, data={'ticket': ticket}, headers=ALL)
+        self.assertIn('高等数学', page.text)
+        self.assertNotIn('计算机网络', page.text)
+
     def test_expiration_replacement_and_updated_schedule(self):
         expired = self.issue()
         with patch('routes.wakeup_routes.time.time', return_value=time.time() + 301):
@@ -166,8 +249,34 @@ class WakeupRoutesTest(unittest.TestCase):
             conn.execute('DELETE FROM temporary_sessions')
         self.assertEqual(self.client.post(READ, data={'ticket': ticket}).status_code, 410)
 
+    def test_temporary_exam_cache_cannot_leak_across_sessions_or_outlive_login(self):
+        sid = 'b' * 32
+        folder = self.root / 'temporary' / sid
+        folder.mkdir(parents=True)
+        self.exams.write_text(json.dumps({'17': [FINAL]}))
+        (folder / 'exams.json').write_text(json.dumps({'17': [{**FINAL, '座位号': '59'}]}))
+        end = int(time.time()) + 60
+        with get_db() as conn:
+            conn.execute('INSERT INTO temporary_sessions VALUES (?,?,?,?)',
+                         ('browser-only', sid, 'student-a', end))
+        file = self.client.get(FILE, headers=EXAMS)
+        self.assertIn('座位 59', file.text)
+        self.assertNotIn('座位 07', file.text)
+        page = self.client.post(READ, data={'ticket': self.issue(EXAMS)})
+        self.assertIn('座位 59', page.text)
+        self.assertNotIn('座位 07', page.text)
+        # 只模拟导出过程中到期，不影响认证入口和其他模块的系统时钟。
+        with patch('routes.wakeup_routes.time') as clock:
+            clock.time.return_value = end
+            self.assertEqual(self.client.get(FILE, headers=EXAMS).status_code, 401)
+        ticket = self.issue(EXAMS)
+        with get_db() as conn:
+            conn.execute('DELETE FROM temporary_sessions')
+        self.assertEqual(self.client.post(READ, data={'ticket': ticket}).status_code, 410)
+
     def test_only_one_concurrent_reader(self):
-        ticket = self.issue()
+        self.exams.write_text(json.dumps({'17': [FINAL]}))
+        ticket = self.issue(ALL)
         barrier = Barrier(6)
 
         def consume(_):

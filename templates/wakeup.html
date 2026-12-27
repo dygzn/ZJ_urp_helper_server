@@ -24,16 +24,29 @@
             URP 教务助手
         </header>
         {% if rows %}
+        {% set exam_count = rows|selectattr('is_exam')|list|length %}
+        {% set exams_only = exam_count == rows|length %}
         <div class="preview-title">
-            <h1>本学期个人课表</h1>
-            <span>共 {{ rows|length }} 条安排</span>
+            <h1>{{ '本学期考试安排' if exams_only else '本学期个人课表' }}</h1>
+            <span>
+                {% if exams_only %}共 {{ exam_count }} 场考试
+                {% elif exam_count %}{{ rows|length - exam_count }} 条上课安排 · {{ exam_count }} 场考试
+                {% else %}共 {{ rows|length }} 条安排{% endif %}
+            </span>
         </div>
         <div class="next-step">
             <strong>核对后点 WakeUp 右下角「导入」</strong>
+            {% if exams_only %}
+            <p>建议新建课表，避免覆盖已有课程。请核对开学日期。</p>
+            {% else %}
             <p>导入后请检查开学日期和每节课的作息。</p>
+            {% endif %}
+            {% if exam_count %}
+            <p>考试只排在当周，节次仅用于定位。请以标题中的考试时间为准。</p>
+            {% endif %}
         </div>
         <p>链接已使用，请勿刷新。<span>识别失败可回网站下载 CSV。</span></p>
-        <div class="sheet" tabindex="0" role="region" aria-label="本学期课程">
+        <div class="sheet" tabindex="0" role="region" aria-label="本学期导入内容">
             {# 旧 URP 解析器按完整 class 值和中文表头定位。每行提供完整字段，不合并单元格。 #}
             <table class="displayTag" id="user">
                 <thead><tr>
@@ -43,7 +56,8 @@
                 </tr></thead>
                 <tbody>
                     {% for row in rows %}
-                    <tr class="{{ loop.cycle('odd', 'even') }}" data-time="周{{ '一二三四五六日'[row.day - 1] }} · 第 {{ row.start }}{% if row.start != row.end %}–{{ row.end }}{% endif %} 节">
+                    <tr class="{{ loop.cycle('odd', 'even') }}" {% if row.is_exam %}data-exam{% endif %}
+                        data-time="周{{ '一二三四五六日'[row.day - 1] }} · {% if row.is_exam %}对应{% endif %}第 {{ row.start }}{% if row.start != row.end %}–{{ row.end }}{% endif %} 节">
                         <td>{{ row.name }}</td><td>{{ row.teacher }}</td>
                         <td>{{ row.urp_weeks }}</td><td>{{ row.day }}</td>
                         <td>{{ row.start }}</td><td>{{ row.end - row.start + 1 }}</td>
@@ -64,14 +78,14 @@
         <noscript>请启用 JavaScript，或回到网站下载 CSV 文件。</noscript>
         <aside>
             <h2>在其他浏览器打开了链接？</h2>
-            <p>在 WakeUp 选择<span>「从教务导入」</span>→<span>「URP 系统」</span>，把原链接粘贴到顶部地址栏。</p>
+            <p>在 WakeUp 选择<span>「从教务导入」</span>→<span>「URP 系统」</span>，把顶部地址栏里的原网址替换为从教务助手复制的链接。</p>
         </aside>
         {% else %}
         <h1>链接已失效</h1>
         <p>链接可能已使用或过期，也可能是账号或课表发生了变化。</p>
         <aside>
             <h2>重新导入课表</h2>
-            <p>回到教务助手的「日程表」，在周课表中点「导入 WakeUp」重新生成链接，或下载 CSV 文件。手机端请先点右上角「更多」。</p>
+            <p>回到教务助手的「日程表」，点「导入 WakeUp」重新生成链接，或下载 CSV 文件。手机端请先点右上角「更多」。</p>
         </aside>
         {% endif %}
     </main>

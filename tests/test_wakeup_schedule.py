@@ -4,7 +4,8 @@ import io
 import unittest
 from copy import deepcopy
 
-from services.wakeup_schedule import build_wakeup_rows, wakeup_csv
+from services.urp_service import campus_period_times
+from services.wakeup_schedule import build_wakeup_exam_rows, build_wakeup_rows, wakeup_csv
 
 
 COURSE = {
@@ -79,3 +80,60 @@ class WakeupScheduleTests(unittest.TestCase):
         self.assertEqual(rows[0]['name'], '=1+2')
         self.assertEqual(list(csv.reader(io.StringIO(wakeup_csv(rows).decode())))[1],
                          ["'=1+2", '2', '3', '4', "'+1", "'@A B", '1'])
+
+
+EXAM = {'course': '高等数学', 'exam_name': '期末考试', 'week': 17, 'day': 2,
+        'time': '08:30-10:00', 'location': '东区101', 'seat': '12'}
+
+
+class WakeupExamTests(unittest.TestCase):
+    def test_single_week_keeps_actual_clock_location_and_seat(self):
+        exams = [{**EXAM, 'username': 'private', 'remark': 'private'}]
+        before = deepcopy(exams)
+        rows, skipped = build_wakeup_exam_rows(exams, campus_period_times(False))
+        self.assertEqual(exams, before)
+        self.assertEqual(skipped, 0)
+        self.assertEqual(rows, [{
+            'name': '【考试】08:30-10:00 高等数学', 'day': 2, 'start': 1, 'end': 2,
+            'teacher': '期末考试', 'location': '东区101 · 座位 12',
+            'week_text': '17', 'urp_weeks': '17周', 'is_exam': True,
+        }])
+        self.assertEqual(list(csv.reader(io.StringIO(wakeup_csv(rows).decode())))[1], [
+            '【考试】08:30-10:00 高等数学', '2', '1', '2', '期末考试', '东区101 · 座位 12', '17',
+        ])
+
+    def test_campus_schedule_and_strict_intersection(self):
+        exams = [EXAM, {**EXAM, 'time': '10:00-10:15'}, {**EXAM, 'time': '09:05-09:15'}]
+        regular, skipped = build_wakeup_exam_rows(exams, campus_period_times(False))
+        self.assertEqual((len(regular), skipped, regular[0]['end']), (1, 2, 2))
+        freshman, skipped = build_wakeup_exam_rows(exams, campus_period_times(True))
+        self.assertEqual(skipped, 0)
+        self.assertEqual([(r['start'], r['end']) for r in freshman], [(1, 3), (2, 2), (3, 3)])
+
+    def test_chinese_fields_normalization_and_distinct_sessions(self):
+        chinese = {'课程': '英语', '考试名': '英语', '考试周次': '第25周', '考试星期': '星期日',
+                   '考试时间': '１９：５５ 至 ２０：４０', '校区': '东区', '教学楼': 'A楼', '教室': '301'}
+        equivalent = {'course': '英语', 'week': '25', 'day': '7', 'time': '19:55～20:40',
+                      'campus': '东区', 'building': 'A楼', 'room': '301'}
+        exams = [chinese, equivalent, EXAM, {**EXAM, 'week': 19}, {**EXAM, 'time': '8：35—10：00'}]
+        rows, skipped = build_wakeup_exam_rows(exams, campus_period_times(False))
+        self.assertEqual((len(rows), skipped), (4, 0))
+        self.assertEqual([r['week_text'] for r in rows], ['17', '17', '19', '25'])
+        self.assertEqual(rows[1]['name'], '【考试】08:35-10:00 高等数学')
+        self.assertEqual((rows[-1]['day'], rows[-1]['start'], rows[-1]['end']), (7, 10, 10))
+        self.assertEqual((rows[-1]['teacher'], rows[-1]['location']), ('无', '东区A楼301'))
+        self.assertEqual(build_wakeup_exam_rows(list(reversed(exams)), campus_period_times(False)), (rows, 0))
+
+    def test_no_invented_time_or_day_and_no_unrelated_fields(self):
+        invalid = [
+            {'week': 26}, {'week': 0}, {'day': ''}, {'day': 8}, {'time': '待定'},
+            {'time': '9:10'}, {'time': '10:00-09:00'}, {'time': '09:00-09:00'},
+            {'time': '8:60-10:00'}, {'time': '09:00-24:20'}, {'time': '12:00-13:30'},
+            {'time': '8:00-10:00 (待定)'}, {'time': '18:00-18:25'},
+        ]
+        exams = [{**EXAM, **item} for item in invalid] + [None, True, 'abc']
+        self.assertEqual(build_wakeup_exam_rows(exams, campus_period_times(False)), ([], len(exams)))
+        rows, skipped = build_wakeup_exam_rows([{'exam_name': '重修考试', 'day': 1, 'week': 3,
+                                                  'time': '8:00-9:00'}], campus_period_times(False))
+        self.assertEqual((rows[0]['location'], rows[0]['teacher'], skipped), ('无', '无', 0))
+        self.assertEqual(rows[0]['name'], '【考试】08:00-09:00 重修考试')

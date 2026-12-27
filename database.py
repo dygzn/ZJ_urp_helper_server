@@ -1021,8 +1021,11 @@ def init_db(config_override=None, *, admin_username=None):
             device_id VARCHAR(128) PRIMARY KEY,
             token_hash CHAR(64) NOT NULL UNIQUE,
             snapshot_hash CHAR(64) NOT NULL,
-            expires_at BIGINT NOT NULL
+            expires_at BIGINT NOT NULL,
+            export_scope VARCHAR(8) NOT NULL DEFAULT 'courses'
         )''' + suffix)
+        if 'export_scope' not in _table_columns(conn, 'wakeup_links', db_config['type']):
+            _exec_ignore(conn, "ALTER TABLE wakeup_links ADD COLUMN export_scope VARCHAR(8) NOT NULL DEFAULT 'courses'")
         _exec_ignore(conn, 'CREATE INDEX idx_wakeup_expiry ON wakeup_links(expires_at)')
         from services.personal_schedule_service import create_personal_tables
         create_personal_tables(conn, db_config['type'])

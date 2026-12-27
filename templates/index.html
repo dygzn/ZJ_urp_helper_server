@@ -440,7 +440,7 @@
                         <button type="button" id="schedule-tools-toggle" class="schedule-tools-toggle" aria-expanded="false" aria-controls="schedule-tools-list" aria-label="更多日程工具">更多</button>
                         <div id="schedule-tools-list" class="schedule-links" role="group" aria-label="日程工具">
                             <span id="schedule-hint">点课程看详情</span>
-                            <button data-schedule-action="wakeup" type="button" aria-haspopup="dialog" aria-controls="wakeup-modal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M7 11H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2h-2"/></svg><span>导入 WakeUp<small>本学期课程 · 链接或 CSV</small></span></button>
+                            <button data-schedule-action="wakeup" type="button" aria-haspopup="dialog" aria-controls="wakeup-modal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M7 11H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2h-2"/></svg><span>导入 WakeUp<small>课程和考试 · 链接或 CSV</small></span></button>
                             <button data-schedule-action="export" type="button" onclick="openCalendarExport('all')" aria-label="导出日历（课程、自习和考试）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-calendar"/></svg><span>导出<span class="calendar-target">日历</span><small>课程、自习和考试 · .ics 文件</small></span></button>
                             <button data-schedule-action="history" type="button" onclick="showHistoricalSchedule()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-clock"/></svg><span>历年课表<small>按学期查询往年课程</small></span></button>
                         </div>
@@ -1261,11 +1261,17 @@
             <div class="wakeup-heading">
                 <div>
                     <h2 id="wakeup-title">导入 WakeUp</h2>
-                    <p id="wakeup-summary">仅含本学期课程<span id="wakeup-count"></span></p>
+                    <p id="wakeup-summary">本学期<span id="wakeup-count"></span></p>
                 </div>
                 <button class="modal-close" type="button">关闭</button>
             </div>
             <div class="wakeup-body">
+                <div class="wakeup-scope" role="group" aria-label="导入范围">
+                    <label><input type="radio" name="wakeup-scope" value="courses" checked>仅课程</label>
+                    <label><input type="radio" name="wakeup-scope" value="all">课程和考试</label>
+                    <label><input type="radio" name="wakeup-scope" value="exams">仅考试</label>
+                </div>
+                <p id="wakeup-exam-hint" hidden><strong hidden>请在 WakeUp 新建课表，以免覆盖已有课程。</strong>考试仅在当周显示，按作息排入节次，含考场和座位。请以标题中的时间为准。</p>
                 <section class="wakeup-transfer" aria-labelledby="wakeup-link-title">
                     <div class="wakeup-meta">
                         <h3 id="wakeup-link-title">一次性链接</h3>
@@ -1274,27 +1280,18 @@
                             <span id="wakeup-time" role="timer"></span><span>最长 5 分钟</span>
                         </span>
                     </div>
+                    <p id="wakeup-instructions" class="wakeup-instructions">在 WakeUp 选「从教务导入」→<span>「URP 系统」</span>，把<strong>顶部地址栏</strong>里的原网址替换为这里复制的链接。</p>
                     <input id="wakeup-url" class="wakeup-link" type="text" aria-labelledby="wakeup-link-title" aria-describedby="wakeup-time" readonly autocomplete="off" spellcheck="false" dir="ltr" hidden>
                     <div class="wakeup-actions">
-                        <button id="wakeup-generate" class="btn-primary" type="button" aria-describedby="wakeup-help">
+                        <button id="wakeup-generate" class="btn-primary" type="button" aria-describedby="wakeup-instructions wakeup-help">
                             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></svg>
                             <span>生成并复制链接</span>
                         </button>
                         <button id="wakeup-renew" class="btn-secondary" type="button" title="重新生成后，旧链接将失效" hidden>重新生成</button>
                     </div>
                     <p id="wakeup-status" role="status"></p>
+                    <p id="wakeup-notice" class="wakeup-notice" role="status"></p>
                     <p id="wakeup-help">显示一次或重新生成后失效，请勿转发。</p>
-                </section>
-                <section class="wakeup-guide" aria-labelledby="wakeup-guide-title">
-                    <h3 id="wakeup-guide-title">在 WakeUp 中继续</h3>
-                    <ol role="list">
-                        <li>
-                            <strong>从教务导入</strong> <span aria-hidden="true">→</span> <strong>URP 系统</strong>
-                            <p>选择名称中不带“新”字的入口</p>
-                        </li>
-                        <li>在顶部地址栏粘贴链接并打开</li>
-                        <li>点<strong>「显示课表」</strong>，核对后点<strong>「导入」</strong></li>
-                    </ol>
                 </section>
                 <div class="wakeup-csv">
                     <div>

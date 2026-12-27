@@ -92,7 +92,7 @@ function mountScheduleTools(board) {
     resources.listen(compact, 'change', () => {
         close();
         const opener = state.uiModalState.returnFocus;
-        if (compact.matches && board.dataset.view !== 'exams' && links.contains(opener)) {
+        if (compact.matches && links.contains(opener)) {
             state.uiModalState.returnFocus = toggle;
         } else if (!compact.matches && opener === toggle && lastAction) {
             state.uiModalState.returnFocus = lastAction;

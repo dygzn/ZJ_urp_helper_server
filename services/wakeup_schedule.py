@@ -1,13 +1,15 @@
-"""把本学期按周的教务课表整理为 WakeUp 网页和 CSV 共用的上课安排。"""
+"""把本学期的教务课表和考试整理为 WakeUp 网页和 CSV 共用的安排。"""
 import csv
 import io
 import re
+import unicodedata
 from collections import defaultdict
 
 
 _NUMERALS = {ch: i for i, ch in enumerate('一二三四五六七八九十', 1)}
 _MAX_WEEK = 25
 _MAX_PERIOD = 10  # 两校区现行作息均为十节
+_EXAM_RANGE = re.compile(r'([01]?\d|2[0-3]):([0-5]\d)\s*[-—–~至]\s*([01]?\d|2[0-3]):([0-5]\d)')
 
 
 def _text(value):
@@ -24,6 +26,11 @@ def _number(text):
 
 def _period(value):
     return _number(_text(value).removeprefix('第').removesuffix('节').strip())
+
+
+def _weekday(value):
+    day = re.sub(r'^(?:星期|周|礼拜)\s*', '', _text(value))
+    return 7 if day in ('日', '天') else _number(day)
 
 
 def _week_text(weeks, *, urp=False):
@@ -59,8 +66,7 @@ def build_wakeup_rows(schedule: dict) -> list[dict]:
             ):
                 continue
             name = _text(course.get('课程名'))
-            weekday = re.sub(r'^(?:星期|周|礼拜)\s*', '', _text(course.get('星期')))
-            day = 7 if weekday in ('日', '天') else _number(weekday)
+            day = _weekday(course.get('星期'))
             start = _period(course.get('节次'))
             end = start + _period(course.get('节数', 1)) - 1
             if not name or not 1 <= day <= 7 or not 1 <= start <= end <= _MAX_PERIOD:
@@ -80,6 +86,51 @@ def build_wakeup_rows(schedule: dict) -> list[dict]:
             'urp_weeks': _week_text(weeks, urp=True) + '周',
         })
     return rows
+
+
+def build_wakeup_exam_rows(exams: list, period_times: dict) -> tuple[list[dict], int]:
+    """考试仅占用当周相交的节次。课表无法表达分钟，原始起止时间写在标题中。"""
+    rows = {}
+    skipped = 0
+    for exam in exams:
+        if not isinstance(exam, dict):
+            skipped += 1
+            continue
+
+        def field(en, zh):
+            return _text(exam.get(en)) or _text(exam.get(zh))
+
+        week = _number(field('week', '考试周次').removeprefix('第').removesuffix('周').strip())
+        day = _weekday(field('day', '考试星期'))
+        clock = _EXAM_RANGE.fullmatch(unicodedata.normalize('NFKC', field('time', '考试时间')))
+        if not clock or not 1 <= week <= _MAX_WEEK or not 1 <= day <= 7:
+            skipped += 1
+            continue
+        h1, m1, h2, m2 = map(int, clock.groups())
+        start, end = (h1, m1), (h2, m2)
+        # 与日程表周视图一致，仅边界相接的课时不算相交。
+        periods = [i for i, (begin, finish) in period_times.items() if start < finish and end > begin]
+        if end <= start or not periods:
+            skipped += 1
+            continue
+
+        session = field('exam_name', '考试名')
+        subject = field('course', '课程') or session or '未命名考试'
+        name = f'【考试】{h1:02d}:{m1:02d}-{h2:02d}:{m2:02d} {subject}'
+        teacher = session if session and session != subject else '无'
+        location = field('location', '位置') or (
+            field('campus', '校区') + field('building', '教学楼') + field('room', '教室')
+        )
+        seat = field('seat', '座位号')
+        if seat and seat not in ('无', '-', '--'):
+            location = ' · '.join(filter(None, (location, f'座位 {seat}')))
+        location = location or '无'
+        rows[week, day, start, end, name, teacher, location] = {
+            'name': name, 'day': day, 'start': min(periods), 'end': max(periods),
+            'teacher': teacher, 'location': location, 'week_text': str(week),
+            'urp_weeks': f'{week}周', 'is_exam': True,
+        }
+    return [rows[key] for key in sorted(rows)], skipped
 
 
 def _csv_text(value):
