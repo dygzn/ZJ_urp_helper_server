@@ -58,6 +58,7 @@ class StudyRoutes(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         folder = Path(tmp.name)
         raw = folder / 'users' / 'demo'
+        self.raw = raw
         raw.mkdir(parents=True)
         courses = [{'校区': '东校区', '教学楼': 'A', '教室': room, '星期': 1, '节次': start, '节数': 2}
                    for room, start in [('201', 7), ('202', 1), ('305', 1)]]
@@ -78,6 +79,51 @@ class StudyRoutes(unittest.TestCase):
 
     def post(self, payload):
         return self.client.post('/api/classrooms/study', json=payload)
+
+    def test_once_uses_period_and_reports_occupied_rooms(self):
+        from json import dumps
+        exam = dict(校区='东校区', 教学楼='A', 教室='２０１', 考试星期='1', 考试时间='09：00至09：55',
+                    课程='不可公开的考试名称', 座位号='9876')
+        other = self.raw.parent / 'other'
+        other.mkdir()
+        (other / 'exams.json').write_text(dumps({'1': [exam, dict(exam, 教室='202')],
+                                                '2': [dict(exam, 教室='501')]}))
+        (other / 'schedule.json').write_text(dumps({'1': [
+            dict(校区='东校区', 教学楼='B', 教室='201', 星期=2, 节次=1)]}))
+
+        def query(period, date='2026-03-02'):
+            result = self.client.get('/api/classrooms', query_string=dict(mode='once', date=date, period=period))
+            self.assertEqual(result.status_code, 200)
+            self.assertIn('no-store', result.headers['Cache-Control'])
+            data = result.json['data']
+            self.assertEqual(data['period'], period)
+            self.assertEqual(data['periods'][0], [500, 545])
+            self.assertEqual(len(data['periods']), 10)
+            self.assertNotIn('segments', data)
+            self.assertNotIn('不可公开', str(data))
+            self.assertNotIn('9876', str(data))
+            return {r['name']: (r['course'], r['exam'], r['covered']) for r in data['rooms']}
+
+        first = query(1)
+        self.assertEqual(first['东校区 A 201'], (False, True, True))
+        self.assertEqual(first['东校区 A 202'], (True, True, True))
+        self.assertEqual(first['东校区 A 305'], (True, False, True))
+        self.assertEqual(first['东校区 B 201'], (False, False, True))
+        self.assertEqual(query(2)['东校区 A 201'], (False, True, True))
+        self.assertEqual(query(3)['东校区 A 201'], (False, False, True))
+        second_week = query(1, '2026-03-09')
+        self.assertEqual(second_week['东校区 A 501'], (False, True, False))
+        self.assertEqual(second_week['东校区 A 201'], (False, False, False))
+        catalog = self.client.get('/api/classrooms?mode=once').json['data']
+        self.assertEqual({room['name'] for room in catalog['rooms']}, set(first))
+        self.assertEqual(set(catalog['rooms'][0]), {'name', 'campus', 'building'})
+        self.assertEqual(catalog['campus_periods']['高淳'][0], [480, 525])
+        self.assertEqual(catalog['campus_periods']['仙林'][0], [500, 545])
+
+    def test_once_rejects_ranges_and_bad_dates(self):
+        for args in ('date=2026-03-02&start=1&end=2', 'date=2026-03-02&period=11',
+                     'period=1', 'date=2026-03-01&period=1', 'date=2026-03-02&period=0'):
+            self.assertEqual(self.client.get('/api/classrooms?mode=once&' + args).status_code, 400)
 
     def test_transfer_and_weekly_skip(self):
         prefs = dict(start=500, end=1065, campus='东校区', building='A')

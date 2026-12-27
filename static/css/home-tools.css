@@ -78,19 +78,114 @@
 .miniapp-notice .btn-secondary { padding-inline: 10px; }
 .miniapp-notice .miniapp-notice-dismiss { align-self: center; }
 
+.home-shortcut-icon :is(.nav-icon, .home-icon) {
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    stroke: currentColor;
+    color: var(--ui-accent);
+}
+@media (max-width: 1099px) {
+    /* 先看最近安排，再用快捷入口，长列表与会员状态接在后面。 */
+    .home-columns :is(.home-overview-stage, .home-tools) { display: contents; }
+    .home-columns .urgent-card { order: -2; }
+    .home-columns .home-pro-group { order: -1; }
+    .home-columns { reading-flow: grid-rows; }
+    .home-pro-group .home-feature-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 @media (max-width: 768px) {
-    :where(#page-home) .home-feature-card {
-        min-height: 56px;
-        padding: 12px;
-        gap: 4px 6px;
+    :where(body.urp-app) .home-columns { gap: 14px; }
+    .urgent-content :is(.event-card-current, .event-card-upcoming) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 6px;
+        padding-block: 14px;
     }
-    .home-feature-card strong { font-size: 14px; }
-    .home-feature-card small { display: none; }
+    :is(.event-card-current, .event-card-upcoming) .event-main { display: contents; }
+    :is(.event-card-current, .event-card-upcoming) .event-type { grid-area: 1 / 1; }
+    :is(.event-card-current, .event-card-upcoming) .event-countdown-box { grid-area: 1 / 2; }
+    .urgent-content :is(.event-card-current, .event-card-upcoming) .countdown { font-size: 18px; }
+    :is(.event-card-current, .event-card-upcoming) :is(.event-title, .event-facts, progress) { grid-column: 1 / -1; }
+    .event-card-current progress { margin-top: 5px; }
+    .home-pro-group .home-group-head { min-height: 0; margin: 0 0 8px; }
+    .home-pro-group .home-group-head:has(.home-group-link) { margin-block: -8px 4px; }
+    .home-pro-group.is-member-unlocked .home-group-head { margin-block: 0 8px; }
+    .home-pro-group .home-group-link { background: transparent; border: 0; padding-inline: 8px 0; }
+    .home-pro-group .home-feature-grid, .more-page .more-feature-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+    }
+    .home-feature-grid .home-feature-card, .more-page .more-feature-grid .more-feature {
+        display: flex;
+        position: relative;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 3px;
+        min-width: 0;
+        min-height: 74px;
+        font: inherit;
+        color: var(--ui-ink);
+        text-align: center;
+        cursor: pointer;
+    }
+    .home-feature-grid .home-feature-top, .more-feature-grid .more-feature-top {
+        display: flex;
+        position: static;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        margin: 0;
+        padding: 0;
+        gap: 6px;
+    }
+    :is(.home-feature-grid, .more-feature-grid) :is(.home-shortcut-icon, .nav-icon, .home-icon) {
+        display: inline-flex;
+        width: 21px;
+        height: 21px;
+        margin: 0;
+        color: var(--ui-accent);
+        background: transparent;
+    }
+    :is(.home-feature-grid, .more-feature-grid) .home-feature-badge {
+        background: transparent;
+        border: 0;
+        color: var(--ui-accent);
+        font-size: 11px;
+        line-height: 1.4;
+        padding: 0;
+    }
+    .more-page.is-member-unlocked .home-feature-badge { display: none; }
+    .home-feature-grid .home-feature-card strong, .more-feature-grid .more-feature strong {
+        font-size: 14px;
+        font-weight: 600;
+        line-height: 1.4;
+        overflow-wrap: anywhere;
+    }
+    .home-feature-grid .home-feature-card small, .more-feature-grid .more-feature :is(small, .more-arrow) { display: none; }
     :where(#page-home) .home-member-banner { padding: 12px; }
+    .more-page .more-heading { margin-bottom: 8px; }
+    .more-page .more-heading h2 { font-size: 20px; line-height: 1.4; }
+    .more-page .more-section { margin-top: 15px; }
+    .more-page .more-section h3 { font-size: 15px; line-height: 1.4; color: var(--ui-ink); margin-bottom: 7px; font-weight: 650; }
+    .more-page .more-account-card .more-account { padding: 10px 14px; gap: 10px; }
+    .more-page .more-member-strip { padding: 8px 14px; min-height: 52px; }
+    .more-page .more-list :is(.more-row, .announcement-trigger) { min-height: 46px; padding: 8px 14px; gap: 10px; }
+    .more-page .more-row-detail { text-align: right; }
+}
+@media (max-width: 768px) and (max-height: 640px) {
+    .home-feature-grid .home-feature-card, .more-page .more-feature-grid .more-feature {
+        min-height: 64px;
+        padding-block: 7px;
+        gap: 5px;
+    }
+    .home-columns .urgent-content .event-card { padding-block: 10px; gap: 4px; }
 }
 @media (max-width: 359px) {
-    .home-feature-card .home-feature-badge { grid-area: 2 / 2 / 3 / -1; }
     .home-member-banner .home-member-copy { flex-basis: 146px; }
+    .more-page .more-account-icon { display: none; }
+    .more-page .more-list :is(.more-row, .announcement-trigger) { padding-inline: 10px; gap: 8px; }
 }
 }
 

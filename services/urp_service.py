@@ -857,9 +857,13 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
 
 
 def get_schedule_period_times(username):
+    return campus_period_times(_is_freshman(username))
+
+
+def campus_period_times(gaochun):
     # 最新一届新生（另一校区）：45分钟/节，课间10分钟，大课间（2-3、6-7）15分钟
     # 上午 08:00 起，下午 13:30 起，晚上 18:30 起
-    if _is_freshman(username):
+    if gaochun:
         period_times = {
             1: ((8,  0),  (8, 45)),  2: ((8, 55),  (9, 40)),
             3: ((9, 55),  (10, 40)), 4: ((10, 50), (11, 35)),

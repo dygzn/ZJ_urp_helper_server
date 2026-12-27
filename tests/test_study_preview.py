@@ -25,6 +25,7 @@ class StudyPreviewTests(unittest.TestCase):
         for account in ['alice', 'bob', 'other']:
             (root / 'users' / account).mkdir(parents=True)
         own = root/'users'/'alice'
+        self.root = root
         self.course = dict(校区='东', 教学楼='A', 教室='201', 星期=1, 节次=3, 节数=2)
         (own/'schedule.json').write_text(json.dumps({'1': [self.course]}))
         (own/'exams.json').write_text(json.dumps({'1': [dict(考试星期='1', 课程='考试', 考试时间='13:00-14:00')]}))
@@ -50,6 +51,66 @@ class StudyPreviewTests(unittest.TestCase):
     def read(self, week=1, device='laptop'):
         return self.client.get('/api/study-plan', query_string=dict(week=week, first=self.first),
                                headers={'X-Device-ID': device}).json['data']
+
+    def find(self, **values):
+        payload = dict(account='alice', first=self.first, date=self.first, campus='仙林校区',
+                       start=850, end=1065, dorm='D1', origin='dorm')
+        payload.update(values)
+        with patch('datetime.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026,9,7,8,55,tzinfo=CHINA)
+            return self.client.post('/api/classrooms/find', json=payload, headers={'X-Device-ID':'phone'})
+
+    def test_finder_selected_room_persists_and_revalidates_after_updated_exam(self):
+        course = dict(self.course, 校区='仙林校区', 教学楼='教B', 星期=3)
+        (self.root/'users'/'other'/'schedule.json').write_text(json.dumps({
+            '1':[course,dict(course,教室='202'),dict(course,教学楼='国交楼'),dict(course,校区='高淳校区')]}))
+        result = self.find(weekly=True)
+        self.assertEqual(result.status_code, 200)
+        self.assertIn('no-store', result.headers['Cache-Control'])
+        days = result.json['data']['days']
+        self.assertEqual(len(days), 7)
+        self.assertNotIn('国交楼',str(days))
+        self.assertNotIn('高淳',str(days))
+        self.assertIsNone(self.find(campus='高淳校区').json['data']['days'][0]['choices'][0]['walk'])
+        second = next(c for c in days[0]['choices'] if c['segments'][0]['name'].endswith('202'))
+        self.assertGreater(second['walk'], 0)
+        segment = second['segments'][0]
+        self.assertEqual((segment['start'],segment['end']), (850,1065))
+        self.assertEqual(self.read()['revision'], 0)
+        slot = dict(day=1, campus='仙林校区', building='教B', room=segment['name'],
+                    start=segment['start'], end=segment['end'])
+        self.assertEqual(self.submit(True, slots=[slot]).status_code, 200)
+        self.assertEqual(self.read()['entries'][0]['name'], '仙林校区 教B 202')
+        self.assertEqual(self.read()['slots'], [slot])
+        (self.root/'users'/'alice'/'exams.json').write_text(json.dumps({'1': [
+            dict(校区='仙林校区',教学楼='B楼',教室='202',考试星期=1,考试时间='08:30–18:00')]}))
+        self.assertFalse(self.read()['entries'])
+        self.assertEqual(self.submit(True,revision=1,slots=[dict(slot,start=540)]).status_code,400)
+        another = dict(slot,day=2)
+        self.assertEqual(self.submit(True,revision=1,slots=[slot,another]).status_code,200)
+        self.assertEqual(self.read()['entries'][0]['day'],2)
+        self.assertEqual(self.read()['skipped'][0]['day'],1)
+        self.assertEqual(self.submit(True,revision=1,slots=[]).status_code,409)
+
+    def test_finder_checks_elapsed_part_of_today(self):
+        # 查询时为 08:55，08:20 至 08:30 的考试仍须排除这间教室。
+        course = dict(self.course, 校区='仙林校区', 教学楼='教B', 星期=3)
+        other = self.root/'users'/'other'
+        (other/'schedule.json').write_text(json.dumps({'1':[course,dict(course,教室='202')]}))
+        (other/'exams.json').write_text(json.dumps({'1':[dict(course,考试星期=1,考试时间='08:20-08:30')]}))
+        result = self.find(start=500, end=715, minimum=1, transfer=True)
+        choices = result.json['data']['days'][0]['choices']
+        self.assertEqual([item['segments'] for item in choices],
+                         [[dict(name='仙林校区 教B 202',building='教B',start=500,end=715)]])
+
+    def test_finder_invalid_options_and_identity(self):
+        for changes in [dict(weekly=1),dict(dorm='D0'),dict(start=1065),dict(maxFloor=2,floor=2),
+                        dict(preferences=['unknown']),dict(buildings='A'),dict(date='2026-09-06'),
+                        dict(start=359),dict(origin='unknown'),dict(end=1381)]:
+            self.assertEqual(self.find(**changes).status_code,400)
+        self.assertEqual(self.find(account='bob').status_code,409)
+        self.assertEqual(self.find(first='2026-09-14').status_code,409)
+        self.assertFalse(self.client.post('/api/classrooms/find',json={}).json['success'])
 
     def test_preview_only_and_free_gaps(self):
         preview = self.submit().json['data']

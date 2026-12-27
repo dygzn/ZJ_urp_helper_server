@@ -80,6 +80,23 @@ class ClassroomTests(unittest.TestCase):
                 build.assert_called_once()
             self.assertEqual(results[0]['updated_at'], '2026-03-06 04:00:00')
 
+    def test_exam_index_filters_private_stale_and_excluded_rooms(self):
+        exam = dict(campus='仙林校区', building='教2', room='201', week=1, day=1,
+                    time='08:45-09:15', course='不公开的课程', seat='特殊座位')
+        old = self.write('old', [dict(exam, room='111')], 'exams.json')
+        self.config['semester_cache_reset_at_ns'] = old.stat().st_mtime_ns + 1
+        self.write('student', {'1': [course(星期=2), course('301', 教学楼='国 交 楼'),
+                                      course('国交楼401', 教学楼='')]})
+        self.write('.temporary/temp', [dict(exam, room='222')], 'exams.json')
+        self.write('another', [exam, exam, dict(exam, room='333', time='25:00-26:00'),
+                               dict(exam, building='国交楼'), None], 'exams.json')
+        self.assertEqual(self.query()['rooms'], [])
+        snapshot = json.loads(self.cache.read_text())
+        self.assertEqual(list(snapshot['locations']), ['仙林校区 教2 201'])
+        self.assertEqual(snapshot['exams'], {'仙林校区 教2 201': {'1-1': [[525, 555]]}})
+        for private in ('another', '不公开的课程', '特殊座位', '国交楼'):
+            self.assertNotIn(private, str(snapshot))
+
     def test_empty_cache_retries_after_five_minutes(self):
         with patch.object(service, 'datetime') as clock:
             clock.now.return_value = datetime(2026, 3, 6, 8, tzinfo=service.CHINA)

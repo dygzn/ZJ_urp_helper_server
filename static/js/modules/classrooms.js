@@ -2,7 +2,8 @@ import { pageResources } from './lifecycle.js';
 import { state } from './store.js';
 import { switchPage, focusCurrentPage } from './router.js';
 import { mountStudyRange } from './study-range.js';
-import { requestStudy, fetchStudyPlan, saveStudyPlan, previewStudyPlan, legacyStudySlots } from './study-plan.js';
+import { mountStudyFinder } from './study-finder.js';
+import { requestClassrooms, fetchStudyPlan, saveStudyPlan, previewStudyPlan, legacyStudySlots } from './study-plan.js';
 
 const weekdays = '一二三四五六日';
 const clock = n => [Math.floor(n / 60), n % 60].map(x => String(x).padStart(2, '0')).join(':');
@@ -14,22 +15,27 @@ function element(tag, text) {
     return node;
 }
 
-export function mountClassrooms(page, { editStudy = null } = {}) {
+export function mountClassrooms(page, { editStudy = null, findStudy = false } = {}) {
     const scope = pageResources('classrooms').capture();
     const $ = selector => page.querySelector(selector);
     const all = selector => Array.from(page.querySelectorAll(selector));
     const date = $('#study-date'), campus = $('#study-campus'), building = $('#study-building');
-    const status = $('.study-status'), description = $('.study-description'), route = $('.study-route');
-    const filter = $('.study-filter'), search = filter.querySelector('input');
+    const status = $('.study-status'), description = $('.study-description');
+    const dialog = $('.study-close').closest('dialog'), trigger = $('.study-query'), caution = $('.study-caution');
+    const period = $('#study-period'), search = $('#study-room'), options = $('#study-room-options');
     const list = $('.study-alternatives'), more = $('.study-more'), error = $('.study-error');
     const submit = $('.study-submit'), saved = $('.study-saved'), feedback = $('.study-feedback');
     const range = mountStudyRange($('.study-time'), scope, changed);
     const account = state.currentUsername;
-    let weekly = false, config, request, timer, result, limit;
+    let weekly = false, config, request, matches = [], limit;
     const cancel = $('.study-cancel'), refresh = $('.study-refresh');
     const week = $('.study-week-select'), generate = $('.study-generate'), apply = $('.study-apply');
     const discard = $('.study-discard'), view = $('.study-view'), notice = $('.study-plan-note');
     let original, plan, editing, pending = false, dirty = false;
+    const finder = mountStudyFinder(page, scope, () => {
+        setMode('plan');
+        $('.study-plan-back').focus();
+    });
 
     function syncControls() {
         const locked = pending || !!editing;
@@ -43,7 +49,8 @@ export function mountClassrooms(page, { editStudy = null } = {}) {
         for (const control of [$('.study-time'), $('.study-controls > .study-place')]) {
             control.toggleAttribute('inert', dirty && !editing);
         }
-        generate.textContent = original?.confirmed ? '重新规划并预览' : '一键生成自习计划';
+        $('.study-plan-back').disabled = locked || dirty;
+        generate.textContent = original?.confirmed ? '重新规划并预览' : '按整周空档生成计划';
         cancel.hidden = apply.hidden = !editing;
         discard.hidden = !dirty || !!editing;
         submit.disabled = locked || !dirty;
@@ -58,20 +65,22 @@ export function mountClassrooms(page, { editStudy = null } = {}) {
             '自动查找七天内可自习的时段，避开课程、考试和短课间。';
     }
 
-    function setMode(active) {
+    function setMode(mode) {
         if (pending || editing || dirty) return;
-        weekly = active;
-        all('[data-mode]').forEach(el => el.setAttribute('aria-pressed', String((el.dataset.mode === 'weekly') === weekly)));
+        weekly = mode === 'plan';
+        $('.finder').hidden = mode !== 'weekly';
+        $('.study-layout').hidden = mode === 'weekly';
+        $('.study-plan-back').hidden = !weekly;
+        $('.classroom-panel').classList.toggle('study-once', !weekly);
+        all('[data-mode]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.mode === (weekly ? 'weekly' : mode))));
         all('[data-weekly]').forEach(el => { el.hidden = !weekly; });
         all('[data-once]').forEach(el => { el.hidden = weekly; });
         feedback.textContent = error.textContent = '';
         if (weekly) {
-            request?.abort();
-            scope.clearTimeout(timer);
             week.value = String(editStudy?.week || Math.min(25, Math.max(1, 1 + Math.floor(
                 (Date.parse(date.value || config.date) - Date.parse(config.first)) / 604800000))));
             refreshPlan();
-        } else if (config) query();
+        } else if (config && mode === 'once') updateOptions();
     }
 
     function renderPlans() {
@@ -194,7 +203,12 @@ export function mountClassrooms(page, { editStudy = null } = {}) {
 
     async function preview() {
         if (!plan || $('.study-range-error').textContent) return;
-        const options = editing ? {slots:plan.slots.map(s => s === editing.slot ? {...s,...selection()} : s)}
+        const options = editing ? {slots:plan.slots.map(s => {
+            if (s !== editing.slot) return s;
+            const next = {...s,...selection()};
+            if (s.campus !== next.campus || s.building !== next.building) delete next.room;
+            return next;
+        })}
             : {...selection(), replace:!!original.confirmed};
         await perform(async () => {
             const data = await previewStudyPlan(scope, original, options);
@@ -212,6 +226,7 @@ export function mountClassrooms(page, { editStudy = null } = {}) {
 
     function init(data) {
         config = data;
+        finder.init(data);
         const dayLabel = n => new Date(Date.parse(data.first) + n * 86400000).toISOString().slice(5,10).replace('-', '/');
         week.replaceChildren(...Array.from({length:25}, (_, i) =>
             new Option('第 ' + (i+1) + ' 周　' + dayLabel(i*7) + ' 至 ' + dayLabel(i*7+6), i+1)));
@@ -219,105 +234,164 @@ export function mountClassrooms(page, { editStudy = null } = {}) {
         date.max = data.last;
         date.value = data.date;
         range.setPeriods(data.periods);
-        range.set(data.start, data.end);
+        const index = data.period - 1;
+        const pairEnd = Math.min(index + 1 - index % 2, data.periods.length - 1);
+        range.set(data.periods[index][0], data.periods[pairEnd][1]);
+        period.replaceChildren(...data.periods.map(([a, b], i) =>
+            new Option('第 ' + (i + 1) + ' 节　' + clock(a) + ' – ' + clock(b), i + 1)));
+        period.value = String(data.period);
+        search.value = '';
         campus.replaceChildren(new Option('全部校区', ''), ...data.campuses.map(name => new Option(name, name)));
         buildings();
+        updateOptions();
+        showWeek();
         all('[data-offset]').forEach(b => {
             const day = new Date(Date.parse(data.today) + Number(b.dataset.offset) * 86400000).toISOString().slice(0, 10);
             b.dataset.date = day;
             b.disabled = day < data.first || day > data.last;
         });
         all('[data-mode]').forEach(b => { b.disabled = false; });
-        $('.study-controls').removeAttribute('inert');
     }
 
-    function alternatives() {
-        const key = normalize(search.value);
-        const matches = result.rooms.filter((room, index) => (index || key) && normalize(room.name).includes(key));
-        list.replaceChildren();
-        if (!matches.length && key) list.append(element('li', '全程可用的教室中没有匹配项。'));
-        for (const room of matches.slice(0, limit)) {
+    function roomLabel(room) {
+        if (room.exam) return room.course ? '有考试、有课' : '有考试';
+        if (room.course) return '有课';
+        return room.covered ? '未查到安排' : '暂无数据';
+    }
+
+    function showWeek() {
+        if (!config) return;
+        const offset = (Date.parse(date.value) - Date.parse(config.first)) / 86400000;
+        $('.study-week').textContent = date.checkValidity()
+            ? '第 ' + (Math.floor(offset / 7) + 1) + ' 周 · 周' + weekdays[offset % 7] : '';
+    }
+
+    function atLocation(room) {
+        return (!campus.value || room.campus === campus.value) && (!building.value || room.building === building.value);
+    }
+
+    function updateOptions() {
+        if (weekly || !config) return;
+        options.replaceChildren(...config.rooms.filter(atLocation).map(room => new Option(room.name, room.name)));
+    }
+
+    function labelFor(room, tag) {
+        const label = element(tag, roomLabel(room));
+        if (room.exam || room.course) label.className = room.exam ? 'study-exam' : 'study-course';
+        return label;
+    }
+
+    function showMore() {
+        const batch = matches.slice(limit, limit + 12);
+        for (const room of batch) {
             const row = element('li', '');
-            row.append(element('strong', room.name), element('small', room.next ? clock(room.next) + ' 有课' : '后续未见排课'));
+            row.append(element('strong', room.name), labelFor(room, 'small'));
             list.append(row);
         }
+        limit += batch.length;
         more.hidden = matches.length <= limit;
     }
 
-    function clear(message) {
-        status.textContent = message;
-        description.textContent = '';
-        route.replaceChildren();
-        list.replaceChildren();
-        filter.hidden = more.hidden = true;
-        $('.study-week').textContent = '';
-        result = null;
+    function renderRooms(data) {
+        const key = normalize(search.value);
+        const rooms = data.rooms.filter(atLocation);
+        const exact = rooms.find(room => normalize(room.name) === key);
+        matches = exact ? [exact] : rooms.filter(room => normalize(room.name).includes(key));
+        if (!matches.length) {
+            status.textContent = data.total ? '没有匹配的教室，请检查楼名或房号。' : '本学期暂无教室数据';
+            return;
+        }
+        caution.hidden = false;
+        if (matches.length === 1) {
+            const room = matches[0];
+            status.replaceChildren(room.name, labelFor(room, 'span'));
+            if (!room.covered && !room.exam && !room.course) {
+                caution.textContent = '缺少本周排课记录，无法判断是否空闲。';
+            }
+        } else {
+            status.textContent = '共 ' + matches.length + ' 间教室';
+            limit = 0;
+            showMore();
+        }
     }
 
-    function render(data) {
-        result = data;
-        limit = 8;
-        search.value = '';
-        $('.study-week').textContent = '第 ' + data.week + ' 周 · 周' + weekdays[data.day - 1];
-        $('.study-meta').textContent = '已收录 ' + data.total + ' 间教室 · 汇总于 ' + data.updated_at;
-        const moving = data.segments.length > 1;
-        status.textContent = data.rooms.length ? data.rooms.length + ' 间教室全程未见排课' :
-            moving ? '换 ' + (data.segments.length - 1) + ' 次教室可覆盖全程' : '未找到连续自习方案';
-        description.textContent = data.total ? data.reason : '本学期尚未收录可用的教室数据。';
-        if (data.conflict) {
-            const warning = element('p', '此时段与本人的课程或考试冲突。');
-            warning.className = 'study-warning';
-            route.append(warning);
-        }
-        for (const part of data.segments) {
-            const line = element('div', '');
-            line.className = 'study-stop';
-            line.append(element('span', interval(part)), element('strong', part.name));
-            route.append(line);
-        }
-        if (moving) route.append(element('small', '按房号估算远近，未预留步行时间。建议提前收拾，按现场情况换教室。'));
-        else if (data.rooms[0]?.next) route.append(element('small', '该教室下一节课从 ' + clock(data.rooms[0].next) + ' 开始。'));
-        filter.hidden = data.rooms.length < 2;
-        alternatives();
+    function closeResults() {
+        request?.abort();
+        dialog.close();
+        trigger.focus({preventScroll:true});
     }
 
     async function query() {
-        scope.clearTimeout(timer);
-        request?.abort();
-        if (weekly) return;
-        if ($('.study-range-error').textContent) return;
-        if (config && !date.checkValidity()) { clear('请选择本学期内的日期'); return; }
+        if (!config) return loadOptions();
+        if (weekly || dialog.open || !date.reportValidity()) return;
         const controller = new AbortController();
         request = controller;
-        const payload = config ? {date: date.value, ...range.get(), campus: campus.value, building: building.value} : {};
-        clear('正在匹配教室…');
         error.textContent = '';
+        status.textContent = '正在查询教室…';
+        description.textContent = date.value + ' · ' + period.selectedOptions[0].text;
+        list.replaceChildren();
+        more.hidden = caution.hidden = true;
+        caution.textContent = '仅按已收录的课程和考试判断，请以现场为准。';
+        dialog.showModal();
+        dialog.querySelector('.study-results').scrollTop = 0;
         try {
-            const data = await requestStudy(scope, payload, controller.signal);
+            const data = await requestClassrooms(scope, {date:date.value, period:period.value}, controller.signal);
             if (!scope.isActive() || controller.signal.aborted) return;
-            if (!config || config.first !== data.first) init(data);
-            render(data);
-            if (editStudy) setMode(true);
+            showMeta(data);
+            renderRooms(data);
         } catch (err) {
             if (!scope.isActive() || controller.signal.aborted) return;
-            clear('未能查询教室');
-            error.textContent = err.message || '请稍后重试。';
-            $('.study-controls').removeAttribute('inert');
+            status.textContent = err.message || '未能查询教室，请稍后重试。';
+        }
+    }
+
+    function showMeta(data) {
+        $('.study-meta').textContent = '已收录 ' + data.total + ' 间教室 · 汇总于 ' + data.updated_at;
+    }
+
+    function setFinderLoading(loading) {
+        $('.finder').inert = loading;
+        $('.finder-submit').textContent = loading ? '正在加载教室…' : '一键找自习教室';
+    }
+
+    async function loadOptions() {
+        $('.study-controls').setAttribute('inert', '');
+        trigger.textContent = '正在加载教室…';
+        if (findStudy) {
+            setMode('weekly');
+            setFinderLoading(true);
+        }
+        error.textContent = '';
+        try {
+            const data = await requestClassrooms(scope, {});
+            if (!scope.isActive()) return;
+            init(data);
+            showMeta(data);
+            trigger.textContent = '查询教室';
+            if (editStudy) setMode('plan');
+        } catch (err) {
+            if (!scope.isActive()) return;
+            if (findStudy) setMode('once');
+            trigger.textContent = '重新加载教室';
+            error.textContent = err.message || '加载失败，请稍后重试。';
+        } finally {
+            if (scope.isActive() && findStudy) setFinderLoading(false);
+            if (scope.isActive() && !pending) $('.study-controls').removeAttribute('inert');
         }
     }
 
     function changed() {
         feedback.textContent = error.textContent = '';
-        if (weekly || !config || $('.study-range-error').textContent) return;
-        request?.abort();
-        scope.clearTimeout(timer);
-        clear('正在匹配教室…');
-        timer = scope.setTimeout(query, 180);
+        if (!weekly) showWeek();
     }
 
     all('[data-mode]').forEach(b => {
         b.disabled = true;
-        scope.listen(b, 'click', () => setMode(b.dataset.mode === 'weekly'));
+        scope.listen(b, 'click', () => setMode(b.dataset.mode));
+    });
+    scope.listen($('.study-plan-back'), 'click', () => {
+        setMode('weekly');
+        $('.finder-manage').focus();
     });
     all('[data-offset]').forEach(b => scope.listen(b, 'click', () => { date.value = b.dataset.date; changed(); }));
     scope.listen(week, 'change', refreshPlan);
@@ -352,26 +426,32 @@ export function mountClassrooms(page, { editStudy = null } = {}) {
     });
     scope.listen($('.study-view'), 'click', () => { switchPage('schedule', {scheduleWeek:Number(week.value)}); focusCurrentPage('schedule'); });
     scope.listen(date, 'change', changed);
-    scope.listen(campus, 'change', () => { buildings(); changed(); });
-    scope.listen(building, 'change', changed);
-    scope.listen(search, 'input', () => { if (result) { limit = 8; alternatives(); } });
-    scope.listen(more, 'click', () => { limit += 12; alternatives(); });
+    scope.listen(period, 'change', changed);
+    scope.listen(campus, 'change', () => { buildings(); search.value = ''; updateOptions(); });
+    scope.listen(building, 'change', () => { search.value = ''; updateOptions(); });
+    scope.listen(search, 'keydown', event => {
+        if (event.key !== 'Enter' || event.isComposing) return;
+        event.preventDefault();
+        query();
+    });
+    scope.listen(more, 'click', showMore);
     scope.listen(submit, 'click', () => {
         if (!dirty || editing) return;
         perform(async () => ({data:await saveStudyPlan(scope, original, plan.slots),
             dirty:false, message:'已保存到教务账号，可在其他设备查看。'}));
     });
-    scope.listen($('.study-query'), 'click', () => {
-        query();
-        if (window.matchMedia('(max-width: 840px)').matches) status.scrollIntoView({block:'center'});
-    });
+    scope.listen(trigger, 'click', query);
+    scope.listen($('.study-close'), 'click', closeResults);
+    scope.listen(dialog, 'cancel', event => { event.preventDefault(); closeResults(); });
+    scope.listen(dialog, 'click', event => { if (event.target === dialog) closeResults(); });
+    scope.addCleanup(() => { if (dialog.open) dialog.close(); });
+    if (findStudy) scope.addCleanup(() => setFinderLoading(false));
     $('.study-controls > .study-place').removeAttribute('inert');
     $('.study-time').removeAttribute('inert');
-    $('.study-controls').setAttribute('inert', '');
     $('.study-meta').textContent = '';
     saved.replaceChildren();
     cancel.hidden = true;
     submit.hidden = true;
-    setMode(false);
-    return query();
+    setMode('once');
+    return loadOptions();
 }

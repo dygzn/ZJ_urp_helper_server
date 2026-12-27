@@ -104,6 +104,25 @@ class StudyTests(unittest.TestCase):
         self.assertFalse(rooms.query_classrooms(self.config, 1, 1, 4, 4)['rooms'])
         self.assertNotIn('2600', self.cache.read_text())
 
+    def test_once_and_weekly_share_exam_exclusions_and_respect_exact_boundaries(self):
+        self.write([course('201', day=2), course('202', day=2), course('203', building='国交楼')])
+        self.write([course('301', first=2, length=1)], student='2600')
+        exam = dict(校区='东校区', 教学楼='A', 教室='201', 考试星期=1, 考试时间='09:05–10:00')
+        (self.folder / '2500' / 'exams.json').write_text(json.dumps({'1': [exam]}))
+        ctx = self.context()
+        self.assertEqual(ctx.buildings, {'东校区': ['A']})
+        def status(start, end):
+            return {room['name']:room for room in ctx.room_statuses(1, 1, start, end)}
+        self.assertFalse(status(500, 545)['东校区 A 201']['exam'])
+        self.assertTrue(status(500, 545)['东校区 A 301']['course'])
+        self.assertTrue(status(555, 600)['东校区 A 201']['exam'])
+        self.assertFalse(status(600, 615)['东校区 A 201']['exam'])
+        self.assertEqual([r['name'] for r in ctx.plan(1, 1, 555, 600)['rooms']], ['东校区 A 202'])
+        self.exams.append(dict(week=1, day=1, campus='东校区', building='A', room='202', time='09:15-10:15'))
+        updated = self.context()
+        self.assertTrue(next(r for r in updated.room_statuses(1, 1, 555, 600) if r['name'].endswith('202'))['exam'])
+        self.assertFalse(status(555, 600)['东校区 A 202']['exam'])
+
     def test_personal_anchors_and_overlapping_exam(self):
         self.write([course('401', day=2), course('403', day=2), course('101', day=2)])
         self.personal['1'] = [course('403'), course('402', first=7)]
@@ -123,3 +142,95 @@ class StudyTests(unittest.TestCase):
         self.cache.parent.mkdir()
         self.cache.write_text(json.dumps({'key': ['old', '2026-09-07'], 'occupancy': {'假教室': {}}}))
         self.assertEqual(self.context().plan(1, 2, 500, 960)['rooms'][0]['name'], '东校区 A 301')
+
+    def find(self, days=(1,), **changes):
+        from services.study_finder import find_rooms
+        options = dict(campus='仙林校区', buildings=[], start=500, end=715, floor=0, maxFloor=0,
+                       origin='auto', dorm='', preferences=[])
+        options.update(changes)
+        return find_rooms(self.context(), 1, days, options)
+
+    def test_finder_campus_specific_distances_and_floor_filters(self):
+        self.write([course(room, building=b, campus=campus, day=3)
+                    for room, b in [('201', '教学楼A'), ('201', '教B'), ('201', 'C楼'), ('401', 'C楼')]
+                    for campus in ['仙林校区', '高淳校区']])
+        xianlin = self.find(dorm='C3', origin='dorm', maxFloor=2)[0]['choices']
+        self.assertEqual(len(xianlin), 3)
+        self.assertEqual(xianlin[0]['segments'][0]['building'], 'C楼')
+        self.assertTrue(all(c['floor'] == 2 and c['distance'] % 50 == 0 and c['walk'] > 0 for c in xianlin))
+        self.assertGreater(self.find(dorm='D5')[0]['choices'][0]['distance'],
+                           self.find(dorm='D1')[0]['choices'][0]['distance'])
+        self.assertEqual(self.find(dorm='D')[0], self.find(dorm='D9')[0])
+        self.assertEqual(len(self.find(buildings=['B', 'A'], floor=2)[0]['choices']), 2)
+        self.assertFalse(self.find(floor=3)[0]['choices'])
+        ga = self.find(campus='高淳校区', dorm='A1', origin='dorm')[0]
+        self.assertEqual(ga, self.find(campus='高淳校区', dorm='D5', preferences=['return', 'dorm', 'walk'])[0])
+        self.assertTrue(all(c['walk'] is None and c['distance'] is None for c in ga['choices']))
+
+    def test_finder_requires_one_room_for_whole_period_even_with_legacy_preferences(self):
+        self.write([course('201', first=3, building='B', campus='仙林校区'),
+                    course('202', building='B', campus='仙林校区')])
+        self.assertFalse(self.find()[0]['choices'])
+        self.assertFalse(self.find(minimum=30, transfer=True, notBefore={1:610})[0]['choices'])
+
+    def test_full_afternoon_excludes_partial_classes_and_exams_with_exact_boundaries(self):
+        self.write([course('201', first=5, length=1, campus='仙林校区'),
+                    course('202', first=8, length=1, campus='仙林校区')] +
+                   [course(str(i), day=2, campus='仙林校区') for i in range(203,208)])
+        exam = dict(校区='仙林校区', 教学楼='A', 考试星期=1)
+        times = ['14:09-14:11','17:44-17:50','15:50-16:05','13:00-14:10','17:45-18:45']
+        (self.folder/'2500'/'exams.json').write_text(json.dumps({'1':[
+            dict(exam,教室=str(203+i),考试时间=t) for i,t in enumerate(times)]}))
+        for options in [{}, dict(notBefore={1:970},minimum=1,transfer=True,preferences=['meals','long'])]:
+            result = self.find(start=850,end=1065,origin='dorm',dorm='D1',**options)[0]
+            self.assertEqual({c['segments'][0]['name'] for c in result['choices']},
+                             {'仙林校区 A 206','仙林校区 A 207'})
+            for choice in result['choices']:
+                self.assertEqual(len(choice['segments']),1)
+                self.assertEqual((choice['segments'][0]['start'],choice['segments'][0]['end']), (850,1065))
+        self.assertFalse(self.find(start=500,end=1240)[0]['choices'])
+        early = self.find(start=850,end=895)[0]['choices']
+        self.assertIn('仙林校区 A 202', {c['segments'][0]['name'] for c in early})
+
+    def test_finder_never_trims_for_personal_schedule_or_travel(self):
+        self.write([course('201', building=b, campus='仙林校区', day=3) for b in ['A', 'B', 'C', '国交楼']])
+        self.personal['1'] = [course('201', campus='仙林校区'), course('201', first=5, campus='仙林校区', building='C')]
+        other = dict(校区='仙林校区', 教学楼='B', 教室='201', 考试星期=1, 考试时间='10:00-14:10')
+        (self.folder / '2500' / 'exams.json').write_text(json.dumps({'1': [other]}))
+        self.exams.append(dict(week=1, day=1, time='12:00-13:00'))
+        result = self.find(start=600, end=850, preferences=['previous'])[0]
+        self.assertEqual(len(result['choices']), 2)
+        self.assertEqual(result['choices'][0]['segments'][0]['building'], 'A')
+        for choice in result['choices']:
+            segment = choice['segments'][0]
+            self.assertEqual((segment['start'],segment['end']), (600,850))
+        self.assertFalse(self.find(start=500, end=950)[0]['choices'])
+
+    def test_finder_respects_weekly_fixed_preference(self):
+        self.write([course(str(100+i), day=2, campus='仙林校区', first=1, length=4) for i in range(20)] +
+                   [course('501', day=3, campus='仙林校区')])
+        results = self.find(days=[1, 2], preferences=['fixed'])
+        self.assertEqual(len(results[0]['choices']), 21)
+        self.assertTrue(all(r['choices'][0]['segments'][0]['name'].endswith('501') for r in results))
+
+    def test_finder_merges_exam_aliases_without_guessing_numbered_buildings(self):
+        self.write([course('A-201', building='教A', campus='仙林校区', day=3),
+                    course('201', building='教1', campus='仙林校区', day=3)])
+        exam = dict(校区='仙林校区', 教学楼='教学楼A', 教室='-201', 考试星期=1, 考试时间='08:30-11:40')
+        (self.folder / '2500' / 'exams.json').write_text(json.dumps({'1': [exam]}))
+        ctx = self.context()
+        listed = list(ctx._rooms(1, 1, '仙林校区', '教A'))
+        self.assertTrue(next(r for r in ctx.room_statuses(1, 1, 500, 545) if r['building'] == '教A')['exam'])
+        self.assertEqual(listed[0][2], [(510, 700)])
+        saved = dict(day=1, campus='仙林校区', building='教A', room=listed[0][0], start=500, end=600)
+        self.assertFalse(study.resolve_study_week(ctx, 1, [saved])['entries'])
+        choices = self.find(dorm='C2')[0]['choices']
+        self.assertEqual([c['segments'][0]['building'] for c in choices], ['教1'])
+        self.assertIsNone(choices[0]['walk'])
+        self.assertIsNone(choices[0]['distance'])
+
+    def test_finder_excludes_all_partially_available_rooms(self):
+        self.write([course(str(100 + i), campus='仙林校区', building='教A') for i in range(20)] +
+                   [course('602', campus='仙林校区', building='教C', day=2)])
+        choices = self.find(origin='A', preferences=['walk', 'low'])[0]['choices']
+        self.assertEqual([c['segments'][0]['name'] for c in choices], ['仙林校区 教C 602'])

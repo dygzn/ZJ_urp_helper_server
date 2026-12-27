@@ -1,0 +1,72 @@
+<form class="finder" hidden novalidate>
+    <div class="finder-fields">
+        <div class="finder-grid">
+            <label>日期<select name="scope">
+                <option value="today">今天</option><option value="tomorrow">明天</option>
+                <option value="week">本周</option><option value="nextWeek">下周</option>
+                <option value="date">指定日期</option>
+            </select></label>
+            <label>校区<select name="campus"></select></label>
+            <label class="finder-wide" hidden>自习日期<input type="date" name="date"></label>
+            <label class="finder-wide">查询时段<select name="period">
+                <option value="all">全天</option><option value="am">上午</option>
+                <option value="pm">下午</option><option value="night">晚上</option>
+                <option value="custom">自定时间</option>
+                <optgroup label="按节次选择"></optgroup>
+            </select></label>
+            <label hidden>开始时间<input type="time" name="start" min="06:00" max="23:00"></label>
+            <label hidden>结束时间<input type="time" name="end" min="06:00" max="23:00"></label>
+            <label data-xianlin>从哪里出发<select name="origin">
+                <option value="auto">自动判断</option><option value="dorm">宿舍</option>
+                <option value="previous">上一节课</option>
+                <option value="A">教 A</option><option value="B">教 B</option><option value="C">教 C</option>
+            </select></label>
+            <label data-xianlin>宿舍楼<select name="dorm"></select></label>
+        </div>
+        <p class="finder-hint">仅显示全程无课、无考试记录的教室。</p>
+        <details class="finder-details">
+            <summary>教学楼、楼层和偏好<span class="finder-count"></span></summary>
+            <fieldset><legend>教学楼 · 可多选，留空不限</legend><div class="finder-choices finder-buildings"></div></fieldset>
+            <label>楼层<select name="floor"></select></label>
+            <fieldset><legend>自习偏好</legend>
+                <div class="finder-choices finder-preferences">
+                    {% for key, label in [('dorm','离宿舍近'),('previous','靠近上节课'),('next','靠近下节课'),('walk','少走路'),('return','方便回宿舍'),('low','少爬楼'),('fixed','尽量固定教室')] %}
+                    <label{% if key in ['dorm','previous','next','walk','return'] %} data-xianlin{% endif %}><input type="checkbox" name="preferences" value="{{ key }}">{{ label }}</label>
+                    {% endfor %}
+                </div>
+            </fieldset>
+            <label class="finder-check"><input type="checkbox" name="remember">在本机记住地点和偏好</label>
+        </details>
+    </div>
+    <div class="finder-bottom">
+        <p class="finder-error" role="alert"></p>
+        <div class="finder-buttons">
+            <button type="button" class="btn-secondary finder-manage">我的计划</button>
+            <button type="submit" class="btn-primary finder-submit" aria-haspopup="dialog">一键找自习教室</button>
+        </div>
+    </div>
+</form>
+<dialog class="study-dialog finder-dialog" aria-labelledby="finder-title">
+    <header class="study-dialog-heading">
+        <h3 id="finder-title">推荐教室</h3>
+        <button class="btn-secondary finder-close" type="button" autofocus>关闭</button>
+    </header>
+    <div class="finder-body" tabindex="0">
+        <div class="finder-line finder-tools" hidden>
+            <span class="finder-summary"></span>
+            <select class="finder-sort" aria-label="排序方式">
+                <option value="default">综合推荐</option><option value="walk">步行最短</option>
+                <option value="low">低楼层优先</option>
+            </select>
+        </div>
+        <div class="finder-results"></div>
+        <p class="finder-source"></p>
+    </div>
+    <footer class="finder-actions">
+        <p class="finder-message" role="status"></p>
+        <div class="finder-buttons">
+            <button type="button" class="btn-secondary finder-change">修改条件</button>
+            <button type="button" class="btn-primary finder-save" hidden>加入日程表</button>
+        </div>
+    </footer>
+</dialog>

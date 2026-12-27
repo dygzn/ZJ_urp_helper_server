@@ -1,4 +1,4 @@
-"""按教务账号和开学日期保存每周自习时段，不保存推算出的教室。"""
+"""按教务账号和开学日期保存自习时段，可选保留用户确认的教室。"""
 
 import json
 from datetime import datetime
@@ -40,9 +40,14 @@ def validate_slots(slots, limit=128):
             raise ValueError('请选择有效的星期。')
         if type(start) is not int or type(end) is not int or not 360 <= start < end <= 1380:
             raise ValueError('请选择 06:00 至 23:00 之间的时间，结束时间须晚于开始时间。')
-        checked.append(dict(day=day, start=start, end=end,
-                            campus=_location(item.get('campus', '')),
-                            building=_location(item.get('building', ''))))
+        slot = dict(day=day, start=start, end=end, campus=_location(item.get('campus', '')),
+                    building=_location(item.get('building', '')))
+        if 'room' in item:
+            room = item['room']
+            if not isinstance(room, str) or not room.strip() or len(room) > 182 or not room.isprintable():
+                raise ValueError('请选择有效教室。')
+            slot['room'] = room.strip()
+        checked.append(slot)
     checked.sort(key=lambda s: (s['day'], s['start']))
     for previous, current in zip(checked, checked[1:]):
         if previous['day'] == current['day'] and previous['end'] > current['start']:
@@ -62,8 +67,13 @@ def read_plan(username, config):
         return dict(first=key[1], revision=row['revision'], slots=data)
     weeks = {}
     for week, items in data['weeks'].items():
-        weeks[week] = [dict(day=d, start=a, end=b, campus=data['places'][loc][0],
-                            building=data['places'][loc][1]) for d, a, b, loc in items]
+        weeks[week] = []
+        for day, start, end, loc in items:
+            place = data['places'][loc]
+            slot = dict(day=day, start=start, end=end, campus=place[0], building=place[1])
+            if len(place) > 2:
+                slot['room'] = place[2]
+            weeks[week].append(slot)
     return dict(first=key[1], revision=row['revision'], slots=data['slots'], weeks=weeks)
 
 
@@ -73,9 +83,12 @@ def _serialize(slots, weeks):
     # 同一地点每学期只记一次，按周保存空列表也代表已确认的选择。
     places, packed = {}, {}
     for week, items in weeks.items():
-        packed[week] = [[s['day'], s['start'], s['end'],
-                         places.setdefault((s['campus'], s['building']), len(places))]
-                        for s in items]
+        packed[week] = []
+        for s in items:
+            place = (s['campus'], s['building'])
+            if 'room' in s:
+                place += (s['room'],)
+            packed[week].append([s['day'], s['start'], s['end'], places.setdefault(place, len(places))])
     encoded = json.dumps(dict(slots=slots, weeks=packed, places=list(places)),
                          ensure_ascii=False, separators=(',', ':'))
     if len(encoded.encode('utf-8')) > 65535:

@@ -21,8 +21,13 @@ async function sendStudy(scope, url, method, payload, signal) {
     return result.data;
 }
 
-export function requestStudy(scope, payload, signal) {
-    return sendStudy(scope, '/api/classrooms/study', 'POST', payload, signal);
+export function requestClassrooms(scope, selection, signal) {
+    const params = new URLSearchParams({mode:'once', ...selection});
+    return sendStudy(scope, '/api/classrooms?' + params, 'GET', null, signal);
+}
+
+export function findStudyRooms(scope, options, signal) {
+    return sendStudy(scope, '/api/classrooms/find', 'POST', {...options, account:state.currentUsername}, signal);
 }
 
 export function previewStudyPlan(scope, plan, options) {
@@ -36,10 +41,10 @@ export function saveStudyPlan(scope, plan, slots) {
     return sendStudy(scope, '/api/study-plan', 'PUT', {account: state.currentUsername, first, revision, week, slots});
 }
 
-export async function fetchStudyPlan(scope, first, week) {
+export async function fetchStudyPlan(scope, first, week, signal) {
     const params = new URLSearchParams({first, week: String(week)});
     const url = '/api/study-plan?' + params;
-    return sendStudy(scope, url, 'GET');
+    return sendStudy(scope, url, 'GET', null, signal);
 }
 
 // 旧版浏览器偏好只允许主动载入预览，读取课表绝不提交计划。

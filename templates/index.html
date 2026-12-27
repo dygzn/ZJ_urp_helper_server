@@ -14,6 +14,20 @@
 {% macro classroom_icon() -%}
 <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16M15 12h.01"/></svg>
 {%- endmacro %}
+{% macro room_shortcuts(more=false) -%}
+{% set card = 'more-feature' if more else 'home-feature-card' %}
+{% set top = 'more-feature-top' if more else 'home-feature-top' %}
+<button type="button" class="{{ card }}{% if more %} nav-item{% endif %}" {% if more %}data-page="classrooms"{% else %}onclick="openHomeShortcut('classrooms')"{% endif %}>
+    <span class="{{ top }}"><span class="home-shortcut-icon">{{ classroom_icon() }}</span></span>
+    <strong>空教室查询</strong>
+    <small>按节次查课程和考试</small>
+</button>
+<button type="button" class="{{ card }}" onclick="openHomeShortcut('classrooms', { findStudy: true })">
+    <span class="{{ top }}"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-pin"/></svg></span></span>
+    <strong>找自习教室</strong>
+    <small>筛选整段空闲的教室</small>
+</button>
+{%- endmacro %}
 {% macro chat_icon() -%}
 <svg class="nav-icon chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#message-square"/></svg>
 {%- endmacro %}
@@ -49,6 +63,7 @@
     <link rel="stylesheet" href="{{ static_versioned('css/ui-components.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/nova-workspace.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/study.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/study-finder.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/study-range.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/study-grid.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/home-tools.css') }}">
@@ -151,7 +166,7 @@
 
         <main id="workspace-main" class="content-wrapper" tabindex="-1">
             <div id="page-more" class="page more-page" aria-labelledby="more-page-heading">
-                <div class="more-heading"><h2 id="more-page-heading">更多</h2><p>实用教务工具、消息与账号设置</p></div>
+                <div class="more-heading"><h2 id="more-page-heading">更多</h2></div>
                 <section class="more-account-card" aria-label="账号与会员">
                     <div class="more-account">
                         <span class="more-account-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="5" />
@@ -177,17 +192,15 @@
                 <section class="more-section" aria-labelledby="more-study-heading">
                     <h3 id="more-study-heading">实用教务工具</h3>
                     <nav class="more-feature-grid" aria-label="实用教务工具">
+                        <a href="#" class="nav-item more-feature" data-page="exams"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M10.5 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v6" />
+  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
+  <path d="m14 20 2 2 4-4" /></svg></span><span><strong>考试安排</strong><small>查看考试时间、考场与座位</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
                         <a href="#" class="nav-item more-feature" data-page="course-selection"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#book-open-check"/></svg>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span><span><strong>网上选课</strong><small>在线选课与退课，按余量筛选</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
                         <a href="#" class="nav-item more-feature" data-page="lab"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2" />
   <path d="M6.453 15h11.094" />
   <path d="M8.5 2h7" /></svg>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span><span><strong>实验提交</strong><small>图片或 PDF，确认后提交</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
                         <a href="#" class="nav-item more-feature" data-page="evaluation"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /></svg>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span><span><strong>一键评教</strong><small>快速查询并完成课程评估</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
-                        <a href="#" class="nav-item more-feature" data-page="exams"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M10.5 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v6" />
-  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
-  <path d="m14 20 2 2 4-4" /></svg></span><span><strong>考试安排</strong><small>查看考试时间、考场与座位</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
-                    </nav>
-                    <nav class="more-list" aria-label="自习工具">
-                        <a href="#" class="nav-item more-row" data-page="classrooms">{{ classroom_icon() }}<span>空教室查询</span><span class="more-row-detail">找教室、排自习</span><span class="more-arrow" aria-hidden="true">›</span></a>
+                        {{ room_shortcuts(more=true) }}
                     </nav>
                 </section>
                 <section class="more-section" aria-labelledby="more-messages-heading">
@@ -291,6 +304,11 @@
                                 {% endif %}
                             </div>
                             <div class="home-feature-grid">
+                                <button type="button" class="home-feature-card" onclick="openHomeShortcut('grades')">
+                                    <span class="home-feature-top"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-grades"/></svg></span>{% if member_page_enabled | default(true) and grades_require_member | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span>
+                                    <strong>成绩与绩点</strong>
+                                    <small>查看成绩、补考与绩点</small>
+                                </button>
                                 <button type="button" class="home-feature-card" onclick="openHomeShortcut('course-selection')">
                                     <span class="home-feature-top"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-course-selection"/></svg></span>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span>
                                     <strong>网上选课</strong>
@@ -301,16 +319,12 @@
                                     <strong>实验提交</strong>
                                     <small>上传图片或 PDF 报告</small>
                                 </button>
-                                <button type="button" class="home-feature-card" onclick="openHomeShortcut('grades')">
-                                    <span class="home-feature-top"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-grades"/></svg></span>{% if member_page_enabled | default(true) and grades_require_member | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span>
-                                    <strong>成绩与绩点</strong>
-                                    <small>查看成绩、补考与绩点</small>
-                                </button>
                                 <button type="button" class="home-feature-card" onclick="openHomeShortcut('evaluation')">
                                     <span class="home-feature-top"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-evaluation"/></svg></span>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span>
                                     <strong>一键评教</strong>
                                     <small>查询并完成待评课程</small>
                                 </button>
+                                {{ room_shortcuts() }}
                             </div>
                         </section>
                         {% if member_page_enabled | default(true) %}
@@ -586,19 +600,21 @@
 
             <div id="page-classrooms" class="page">
                 <div class="page-access-gate" data-page-access-gate hidden></div>
-                <section class="classroom-panel">
+                <section class="classroom-panel study-once">
                     <header class="study-heading">
                         <h2>空教室查询</h2>
                         <div class="study-mode" role="group" aria-label="自习方式">
                             <button type="button" aria-pressed="true" data-mode="once">单次查询</button>
-                            <button type="button" aria-pressed="false" data-mode="weekly">每周自习</button>
+                            <button type="button" aria-pressed="false" data-mode="weekly">一键找自习教室</button>
                         </div>
                     </header>
+                    {% include 'study_finder.html' %}
+                    <button type="button" class="btn-secondary study-plan-back" hidden>返回一键找自习教室</button>
                     <div class="study-layout">
                         <div class="study-controls">
                             <div data-once>
                                 <div class="study-date-line">
-                                    <label for="study-date">自习日期</label>
+                                    <label for="study-date">查询日期</label>
                                     <span class="study-week"></span>
                                 </div>
                                 <div class="study-date-line">
@@ -611,12 +627,17 @@
                                 <label>计划周<select class="study-week-select"></select></label>
                                 <p class="study-edit-label"></p>
                             </div>
-                            <div class="study-time"></div>
+                            <label class="study-field" data-once>上课节次<select id="study-period"></select></label>
+                            <div class="study-time" data-weekly hidden></div>
                             <div class="study-place">
                                 <label>校区<select id="study-campus"></select></label>
                                 <label>教学楼<select id="study-building"></select></label>
                             </div>
-                            <button type="button" class="btn-primary study-query" data-once>查询空教室</button>
+                            <label class="study-field" data-once>教室
+                                <input id="study-room" type="search" list="study-room-options" placeholder="选择教室或输入房号" autocomplete="off">
+                                <datalist id="study-room-options"></datalist>
+                            </label>
+                            <button type="button" class="btn-primary study-query" aria-haspopup="dialog" data-once>查询教室</button>
                             <div data-weekly hidden>
                                 <button type="button" class="btn-primary study-generate">一键生成自习计划</button>
                                 <button type="button" class="btn-secondary study-import" hidden>预览本机旧计划</button>
@@ -625,16 +646,8 @@
                             <button type="button" class="btn-secondary study-cancel" hidden>取消</button>
                             <p class="study-error" role="alert"></p>
                         </div>
-                        <div class="study-results">
-                            <section data-once>
-                                <h3 class="study-status" role="status"></h3>
-                                <p class="study-description"></p>
-                                <div class="study-route"></div>
-                                <label class="study-filter" hidden>筛选教室<input type="search" placeholder="输入房号或楼名"></label>
-                                <ul class="study-alternatives"></ul>
-                                <button class="btn-secondary study-more" type="button" hidden>显示更多教室</button>
-                            </section>
-                            <section data-weekly hidden>
+                        <div class="study-results" data-weekly hidden>
+                            <section>
                                 <div class="study-plan-heading">
                                     <h3>自习计划预览</h3>
                                     <button type="button" class="btn-secondary study-refresh">刷新计划</button>
@@ -650,9 +663,22 @@
                             </section>
                         </div>
                     </div>
+                    <dialog class="study-dialog" aria-labelledby="study-dialog-title">
+                        <header class="study-dialog-heading">
+                            <h3 id="study-dialog-title">教室查询结果</h3>
+                            <button class="btn-secondary study-close" type="button" autofocus>关闭</button>
+                        </header>
+                        <div class="study-results" tabindex="0">
+                            <p class="study-description"></p>
+                            <h3 class="study-status" role="status"></h3>
+                            <ul class="study-alternatives"></ul>
+                            <button class="btn-secondary study-more" type="button" hidden>显示更多教室</button>
+                            <p class="study-caution" hidden>仅供参考，实际占用请以现场为准。</p>
+                        </div>
+                    </dialog>
                     <footer class="study-notes">
                         <span class="study-meta"></span>
-                        <p>仅按已收录的教务课表推算，未计入调课、临时占用和考场安排。请以现场为准。</p>
+                        <p>仅显示已收录的课程和考试。未查到安排的教室仍可能有调课、考试或临时占用，请以现场为准。</p>
                     </footer>
                 </section>
             </div>
@@ -1000,8 +1026,8 @@
     {% call login_info('login-privacy-modal', '隐私说明') %}
         <p>临时登录最多可用 10 分钟。服务器临时保留设备标识、学号、登录状态和查询数据，到期后清理。提前失效时需重新登录。</p>
         <p>长期登录会将账号关联到当前浏览器，教务密码加密保存在服务器上。解绑仅解除当前设备关联，不会删除账号和已保存的密码。</p>
-        <p>主动保存的自习时间、校区和教学楼偏好会按教务账号和学期保存在服务器，临时登录结束后仍保留。可在「空教室查询 → 每周自习」中调整或移除。</p>
-        <p>空教室查询会汇总服务器长期保存的原始课表中的教室和排课时段。汇总结果不含学号、姓名、课程名或教师信息，不使用临时登录的课表。</p>
+        <p>确认保存的自习时间和教室按教务账号和学期保存在服务器，临时登录结束后仍保留。可在「空教室查询 → 一键找自习教室 → 我的计划」中调整或移除。宿舍位置仅用于本次推荐，勾选记住偏好后在本机保存。</p>
+        <p>空教室查询会汇总服务器长期保存的原始课表和考试安排中的教室与占用时间。汇总结果不含学号、姓名、课程名、教师或座位号，不使用临时登录的数据。</p>
         <p>为了统计近 7 日活跃人数，服务器保存账号的哈希摘要和最近活跃日期，定期清理超过统计期的记录。登录页只展示汇总数字。</p>
     {% endcall %}
     {% call login_info('login-contact-modal', '联系开发者') %}

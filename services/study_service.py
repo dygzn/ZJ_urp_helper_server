@@ -5,7 +5,7 @@ from collections import defaultdict
 from datetime import datetime
 from functools import lru_cache
 
-from services.classroom_service import _index, course_slot, period_minutes, room_parts
+from services.classroom_service import _index, course_slot, exam_slots, period_minutes, room_identity, room_parts
 from services.personal_schedule_service import CHINA
 from services.urp_service import get_exams, is_calendar_cache_stale, read_raw_schedule
 
@@ -84,29 +84,23 @@ def _transfer(windows, locations, start, end, before, after):
 
 def _agenda(config, username, periods):
     entries = defaultdict(list)
+    exams = defaultdict(list)
+    has_courses = False
     for week, courses in read_raw_schedule(username, config).items():
         if not isinstance(courses, list) or not re.fullmatch(r'[1-9]|1[0-9]|2[0-5]', str(week)):
             continue
         for course in courses:
             slot = course_slot(course)
             if slot:
+                has_courses = True
                 day, first, last = slot
                 entries[int(week), day].append((periods[first - 1][0], periods[last - 1][1], room_parts(course)))
     if not is_calendar_cache_stale(username, 'exams', config):
-        for exam in get_exams(username):
-            if not isinstance(exam, dict):
-                continue
-            match = re.search(r'([01]?\d|2[0-3]):([0-5]\d)\s*[-–—~至]\s*([01]?\d|2[0-3]):([0-5]\d)',
-                              str(exam.get('time')))
-            if match:
-                h1, m1, h2, m2 = map(int, match.groups())
-                try:
-                    key = int(exam['week']), int(exam['day'])
-                except (KeyError, ValueError, TypeError, OverflowError):
-                    continue
-                if (h1, m1) < (h2, m2):
-                    entries[key].append((h1 * 60 + m1, h2 * 60 + m2, None))
-    return entries
+        for week, day, start, end, room in exam_slots(get_exams(username)):
+            entries[week, day].append((start, end, None))
+            if room:
+                exams[week, day, room_identity(room)].append((start, end))
+    return entries, exams, has_courses
 
 
 def _reason(room, before, after):
@@ -124,39 +118,63 @@ class StudyContext:
         self._breaks = [(a[1], b[0]) for a, b in zip(periods, periods[1:]) if 0 < b[0] - a[1] <= 15]
         self.updated_at = snapshot['updated_at']
         self.available_weeks = snapshot['available_weeks']
-        self._agenda = agenda
+        self._agenda, self._own_exams, self.has_courses = agenda
+        self._exams = snapshot['exams']
         self._locations = {name: tuple(parts) for name, parts in snapshot['locations'].items()}
         self._occupancy = snapshot['occupancy']
-        self.total = len(self._occupancy)
+        self.total = len(self._locations)
         self._clocks = snapshot['clocks']
         self._busy = {}
         self._coverage = defaultdict(set)
         buildings = defaultdict(set)
-        for name, days in self._occupancy.items():
-            campus, building, _ = self._locations[name]
+        for name, (campus, building, _) in self._locations.items():
             if building:
                 buildings[campus].add(building)
-            self._coverage[campus].update(int(slot.split('-')[0]) for slot in days)
+            self._coverage[campus].update(int(slot.split('-')[0]) for slot in self._occupancy.get(name, {}))
         self.campuses = sorted(campus for campus in self._coverage if campus)
         self.buildings = {campus: sorted(names) for campus, names in buildings.items()}
 
-    def _rooms(self, week, day, campus, building):
+    def _room_events(self, week, day, campus='', building=''):
         own = defaultdict(list)
         for a, b, room in self._agenda.get((week, day), []):
             if room:
-                own[room].append((a, b))
+                own[room_identity(room)].append((a, b))
         key = f'{week}-{day}'
-        for name, days in self._occupancy.items():
-            room = self._locations[name]
-            if ((campus and campus != room[0]) or (building and building != room[1])
-                    or week not in self._coverage[room[0]]):
+        for name, room in self._locations.items():
+            if (campus and campus != room[0]) or (building and building != room[1]):
                 continue
-            mask = days.get(key, 0)
+            mask = self._occupancy.get(name, {}).get(key, 0)
             if mask not in self._busy:
                 self._busy[mask] = _occupied(mask, self._clocks)
-            busy = self._busy[mask]
-            # 本人刚更新的教务课表可补充当天占用，但不增加候选房间。
-            yield name, room, _merge(busy + own[room]) if room in own else busy
+            # 只按掩码复用课程。考试和本人刚更新的记录必须按教室单独合并。
+            courses = self._busy[mask]
+            identity = room_identity(room)
+            if identity in own:
+                courses = _merge(courses + own[identity])
+            exams = self._exams.get(name, {}).get(key, [])
+            personal = self._own_exams.get((week, day, identity))
+            if personal:
+                exams = exams + personal
+            covered = name in self._occupancy and week in self._coverage[room[0]]
+            yield name, room, courses, exams, covered
+
+    def room_catalog(self):
+        return [dict(name=name, campus=room[0], building=room[1]) for name, room in self._locations.items()]
+
+    def room_statuses(self, week, day, start, end):
+        """仅判断所选节次的占用。只有考场记录的教室或周次不推断空闲。"""
+        def overlaps(spans):
+            return any(a < end and start < b for a, b in spans)
+
+        return [dict(name=name, campus=room[0], building=room[1], course=overlaps(courses),
+                     exam=overlaps(exams), covered=covered)
+                for name, room, courses, exams, covered in self._room_events(week, day)]
+
+    def _rooms(self, week, day, campus, building):
+        for name, room, courses, exams, covered in self._room_events(week, day, campus, building):
+            if covered:
+                busy = _merge(courses + [tuple(span) for span in exams]) if exams else courses
+                yield name, room, busy
 
     def generate(self, week, start, end, campus, building):
         """先扣除个人课程、考试与短课间，再求各校区教室空档的并集。"""
@@ -197,7 +215,7 @@ class StudyContext:
                 last = b
         return slots
 
-    def plan(self, week, day, start, end, campus='', building=''):
+    def plan(self, week, day, start, end, campus='', building='', selected_room=None):
         if not (1 <= week <= 25 and 1 <= day <= 7 and 0 <= start < end <= 1440):
             raise ValueError('自习日期或时间超出范围')
         agenda = self._agenda.get((week, day), [])
@@ -208,6 +226,13 @@ class StudyContext:
             return result
         if week not in self.available_weeks or (campus and week not in self._coverage.get(campus, ())):
             result['reason'] = '所选校区本周暂无排课记录' if campus else '本周暂无排课记录'
+            return result
+        if selected_room:
+            for name, _, busy in self._rooms(week, day, campus, building):
+                if name == selected_room and not any(a < end and start < b for a, b in busy):
+                    result['segments'] = [dict(name=name, start=start, end=end)]
+                    return result
+            result['reason'] = '所选教室已占用或缺少排课数据，请重新选教室'
             return result
         before = max(((b, room) for _, b, room in agenda if room and 0 <= start - b <= 120),
                      default=(None, None))[1]
@@ -256,7 +281,7 @@ def resolve_study_week(ctx, week, slots):
     entries, skipped = [], []
     for slot in slots:
         day, start, end = slot['day'], slot['start'], slot['end']
-        plan = ctx.plan(week, day, start, end, slot['campus'], slot['building'])
+        plan = ctx.plan(week, day, start, end, slot['campus'], slot['building'], slot.get('room'))
         if plan['conflict'] or not plan['segments']:
             reason = '与课程或考试冲突' if plan['conflict'] else plan['reason']
             skipped.append(dict(day=day, start=start, end=end, reason=reason))

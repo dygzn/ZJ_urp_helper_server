@@ -43,7 +43,8 @@ def api_urgent_event(user):
 def api_classrooms(user):
     from datetime import date, datetime, timedelta
     from services.classroom_service import query_classrooms
-    from services.urp_service import CHINA, _parse_semester_start, get_schedule_period_times
+    from services.study_service import study_context
+    from services.urp_service import CHINA, _parse_semester_start, campus_period_times, get_schedule_period_times
 
     config = get_config()
     semester = _parse_semester_start(config.get('semester_start'))
@@ -55,8 +56,14 @@ def api_classrooms(user):
     periods = get_schedule_period_times(user['username'])
     current = next((i for i, (_, stop) in periods.items() if stop > (now.hour, now.minute)), None)
     default_date = now.date() if current else now.date() + timedelta(days=1)
+    once = request.args.get('mode') == 'once'
     try:
-        if request.args:
+        if once and set(request.args) - {'mode', 'date', 'period'}:
+            raise ValueError
+        if once and ('date' in request.args or 'period' in request.args):
+            target = date.fromisoformat(request.args['date'])
+            start = end = int(request.args['period'])
+        elif request.args and not once:
             target = date.fromisoformat(request.args['date'])
             start = int(request.args['start'])
             end = int(request.args['end'])
@@ -66,10 +73,29 @@ def api_classrooms(user):
         if not (first <= target <= last and 1 <= start <= end <= 10):
             raise ValueError
     except (KeyError, ValueError):
+        if once:
+            return jsonify(success=False, message='请选择本学期内的日期和有效节次。'), 400
         return jsonify(success=False, message='请选择本学期内的日期和有效的起止节次。'), 400
 
     week = (target - first).days // 7 + 1
     try:
+        if once:
+            ctx = study_context(config, user['username'])
+            times = [[h * 60 + m for h, m in pair] for pair in periods.values()]
+            data = dict(date=target.isoformat(), week=week, day=target.isoweekday(),
+                        first=first.isoformat(), last=last.isoformat(), today=now.date().isoformat(),
+                        period=start, periods=times, campuses=ctx.campuses, buildings=ctx.buildings,
+                        total=ctx.total, updated_at=ctx.updated_at,
+                        default_campus='高淳' if times[0][0] == 480 else '仙林')
+            if 'period' in request.args:
+                data['rooms'] = ctx.room_statuses(week, target.isoweekday(), *times[start - 1])
+            else:
+                data['rooms'] = ctx.room_catalog()
+                data['campus_periods'] = {
+                    label: [[h * 60 + m for h, m in pair] for pair in campus_period_times(gaochun).values()]
+                    for label, gaochun in [('高淳', True), ('仙林', False)]
+                }
+            return jsonify(success=True, data=data, account=user['username']), 200, {'Cache-Control': 'no-store'}
         data = query_classrooms(config, week, target.isoweekday(), start, end)
     except Exception:
         logging.exception('空教室汇总读取失败')
@@ -78,6 +104,79 @@ def api_classrooms(user):
         **data, 'date': target.isoformat(), 'week': week, 'day': target.isoweekday(),
         'start': start, 'end': end, 'first': first.isoformat(), 'last': last.isoformat(),
     })
+
+
+@data_bp.post('/api/classrooms/find')
+@require_binding(auth_error=True)
+def api_find_study_rooms(user):
+    """只读推荐。客户端决定采用哪间教室，写入仍由计划接口复核。"""
+    from datetime import date, datetime, timedelta
+    from services.study_finder import find_rooms
+    from services.study_service import study_context
+    from services.urp_service import CHINA, _parse_semester_start
+
+    payload = request.get_json(silent=True)
+    config = get_config()
+    semester = _parse_semester_start(config.get('semester_start'))
+    if not semester:
+        return jsonify(success=False, message='学期开始日期未配置或无效，请联系管理员。'), 503
+    first = semester.date()
+    if not isinstance(payload, dict):
+        return jsonify(success=False, message='请检查筛选条件。'), 400
+    if payload.get('first') != first.isoformat() or payload.get('account') != user['username']:
+        return jsonify(success=False, message='账号或学期已更换，请重新进入空教室查询。'), 409
+    try:
+        target = date.fromisoformat(payload['date'])
+        weekly = payload.get('weekly', False)
+        if type(weekly) is not bool or not 0 <= (target - first).days < 175:
+            raise ValueError
+        options = _finder_options(payload)
+    except (KeyError, TypeError, ValueError):
+        return jsonify(success=False, message='请检查日期、查询时段和地点。'), 400
+    now = datetime.now(CHINA)
+    week = (target - first).days // 7 + 1
+    monday = first + timedelta(weeks=week - 1)
+    days = range(1, 8) if weekly else [target.isoweekday()]
+    days = [day for day in days if monday + timedelta(days=day - 1) >= now.date()]
+    if not days:
+        return jsonify(success=False, message='所选日期已过，请换一天。'), 400
+    try:
+        ctx = study_context(config, user['username'])
+        if options['campus'] not in ctx.campuses:
+            return jsonify(success=False, message='所选校区暂无教室数据。'), 400
+        results = find_rooms(ctx, week, days, options)
+    except Exception:
+        logging.exception('查找自习教室失败')
+        return jsonify(success=False, message='暂时无法查找自习教室，请稍后重试。'), 503
+    return jsonify(success=True, account=user['username'], data=dict(
+        days=results, week=week, monday=monday.isoformat(), updated_at=ctx.updated_at,
+        unchecked=not ctx.has_courses,
+    )), 200, {'Cache-Control': 'no-store'}
+
+
+def _finder_options(payload):
+    import re
+    start, end, campus, _ = _study_slot(payload)
+    floor, ceiling = payload.get('floor', 0), payload.get('maxFloor', 0)
+    origin, dorm = payload.get('origin', 'auto'), payload.get('dorm', '')
+    prefs, buildings = payload.get('preferences', []), payload.get('buildings', [])
+    allowed = {'previous', 'next', 'walk', 'low', 'long', 'meals', 'return', 'fixed', 'dorm'}
+    if (not campus
+            or any(type(n) is not int or not 0 <= n <= 99 for n in (floor, ceiling)) or (floor and ceiling)
+            or origin not in ('auto', 'dorm', 'previous', 'A', 'B', 'C')
+            or not isinstance(dorm, str) or (dorm and not re.fullmatch(r'[A-D](?:[1-9][0-9]?)?', dorm))
+            or not isinstance(prefs, list) or len(prefs) > len(allowed)
+            or any(not isinstance(p, str) or p not in allowed for p in prefs)
+            or not isinstance(buildings, list) or len(buildings) > 64
+            or any(not isinstance(b, str) or not 1 <= len(b) <= 60 for b in buildings)):
+        raise ValueError
+    if '仙林' not in campus or '高淳' in campus:
+        origin, dorm = 'auto', ''
+        prefs = [p for p in prefs if p not in ('previous', 'next', 'walk', 'return', 'dorm')]
+    # 旧页面的时长和饭点偏好不再改变查询区间。
+    prefs = [p for p in prefs if p not in ('long', 'meals')]
+    return dict(start=start, end=end, campus=campus, buildings=buildings,
+                origin=origin, dorm=dorm, floor=floor, maxFloor=ceiling, preferences=prefs)
 
 
 @data_bp.post('/api/study-plan/preview')
@@ -115,6 +214,7 @@ def api_study_plan(user):
                     raise PlanConflict('计划已在其他设备更新，请刷新计划。')
                 confirmed = str(week) in weeks or bool(plan['slots'])
                 slots = weeks.get(str(week), plan['slots'])
+                previous_slots = slots
                 ctx = None
                 if not reading:
                     if 'slots' in payload or saving:
@@ -130,9 +230,12 @@ def api_study_plan(user):
                     ctx = study_context(config, username)
                 details = resolve_study_week(ctx, week, slots)
                 if not reading and not confirmed and details['skipped']:
-                    item = details['skipped'][0]
-                    day = '一二三四五六日'[item['day'] - 1]
-                    raise ValueError(f"周{day}{item['reason']}，请调整自习时段。")
+                    # 旧安排后续被占用时保留跳过状态，不阻止另一天新增自习。
+                    changed = {(s['day'], s['start']) for s in slots if s not in previous_slots}
+                    for item in details['skipped']:
+                        if (item['day'], item['start']) in changed:
+                            day = '一二三四五六日'[item['day'] - 1]
+                            raise ValueError(f"周{day}{item['reason']}，请调整自习时段。")
                 if saving:
                     plan = save_plan(username, config, plan['first'], plan['revision'], slots, week=week)
                     confirmed = True

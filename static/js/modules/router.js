@@ -134,12 +134,12 @@ export function switchPage(pageName, params = {}) {
     });
 }
 
-export function openHomeShortcut(pageName) {
+export function openHomeShortcut(pageName, params = {}) {
     if (pageName === 'exams') {
         openScheduleExams();
         return;
     }
-    switchPage(pageName);
+    switchPage(pageName, params);
     focusCurrentPage(pageName);
 }
 
