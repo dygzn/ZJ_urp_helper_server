@@ -3,7 +3,7 @@ import { state } from './store.js';
 import { switchPage, focusCurrentPage } from './router.js';
 import { mountStudyRange } from './study-range.js';
 import { mountStudyFinder } from './study-finder.js';
-import { requestClassrooms, fetchStudyPlan, saveStudyPlan, previewStudyPlan, legacyStudySlots } from './study-plan.js';
+import { requestClassrooms, fetchStudyPlan, saveStudyPlan, previewStudyPlan, legacyStudySlots, remainingSlots, overlap } from './study-plan.js';
 
 const weekdays = '一二三四五六日';
 const clock = n => [Math.floor(n / 60), n % 60].map(x => String(x).padStart(2, '0')).join(':');
@@ -73,7 +73,7 @@ export function mountClassrooms(page, { editStudy = null, findStudy = false } = 
         }
         notice.textContent = dirty ? '确认保存后，本周安排才会同步到日程表和首页提醒。' :
             original?.confirmed ? '已同步到教务账号。重新规划只生成预览，确认后才会替换本周安排。' :
-            '生成时核对课程和考试安排，跳过短课间。';
+            '上课和考试时间会自动留出，其余空档安排自习，跳过短课间。';
     }
 
     function setMode(mode) {
@@ -216,17 +216,27 @@ export function mountClassrooms(page, { editStudy = null, findStudy = false } = 
 
     async function preview() {
         if (!plan || $('.study-range-error').textContent) return;
-        const options = editing ? {slots:plan.slots.map(s => {
-            if (s !== editing.slot) return s;
-            const next = {...s,...selection()};
-            if (s.campus !== next.campus || s.building !== next.building) delete next.room;
-            return next;
-        })}
-            : {...selection(), replace:!!original.confirmed};
+        let options = {...selection(), replace:!!original.confirmed};
+        let additions;
+        if (editing) {
+            const slot = editing.slot;
+            const next = {...slot, ...selection()};
+            if (slot.campus !== next.campus || slot.building !== next.building) delete next.room;
+            const other = plan.slots.filter(s => s !== slot);
+            additions = remainingSlots([next], other);
+            if (!additions.length) {
+                error.textContent = '这个时间已有自习安排，原时段已保留。';
+                return;
+            }
+            options = {slots:[...other, ...additions]};
+        }
         await perform(async () => {
             const data = await previewStudyPlan(scope, original, options);
-            if (!data.slots.length && !editing) throw new Error('没有可安排的时段，请更换时间范围或地点。');
-            return {data,dirty:true,message:'共 ' + data.slots.length + ' 段自习，可逐条调整或取消。'};
+            if (!data.slots.length || (additions && !data.entries.some(e => additions.some(s => overlap(e,s))))) {
+                throw new Error('这段时间没有可安排的空档，原计划已保留。');
+            }
+            const note = data.adjusted ? '已留出被占用的时间。' : '';
+            return {data,dirty:true,message:note + '共 ' + data.slots.length + ' 段自习，可逐条调整或取消。'};
         });
         if (dirty && !editing) $('.study-plan-heading').scrollIntoView({block:'start'});
     }
@@ -450,8 +460,12 @@ export function mountClassrooms(page, { editStudy = null, findStudy = false } = 
     scope.listen(more, 'click', showMore);
     scope.listen(submit, 'click', () => {
         if (!dirty || editing) return;
-        perform(async () => ({data:await saveStudyPlan(scope, original, plan.slots),
-            dirty:false, message:'已保存到教务账号，可在其他设备查看。'}));
+        perform(async () => {
+            const data = await saveStudyPlan(scope, original, plan.slots);
+            if (data.not_saved) throw new Error('有时段已无空档，原计划已保留，请重新核对。');
+            const message = data.adjusted ? '已避开被占用的时间，保存剩余自习安排。' : '已保存到当前教务账号。';
+            return {data, dirty:false, message};
+        });
     });
     scope.listen(trigger, 'click', query);
     scope.listen($('.study-close'), 'click', closeResults);

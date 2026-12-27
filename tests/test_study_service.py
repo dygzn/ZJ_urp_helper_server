@@ -193,15 +193,20 @@ class StudyTests(unittest.TestCase):
         early = self.find(start=850,end=895)[0]['choices']
         self.assertIn('仙林校区 A 202', {c['segments'][0]['name'] for c in early})
 
-    def test_finder_never_trims_for_personal_schedule_or_travel(self):
+    def test_finder_splits_at_personal_exams_and_courses_only(self):
         self.write([course('201', building=b, campus='仙林校区', day=3) for b in ['A', 'B', 'C', '国交楼']])
         self.personal['1'] = [course('201', campus='仙林校区'), course('201', first=5, campus='仙林校区', building='C')]
         other = dict(校区='仙林校区', 教学楼='B', 教室='201', 考试星期=1, 考试时间='10:00-14:10')
         (self.folder / '2500' / 'exams.json').write_text(json.dumps({'1': [other]}))
         self.exams.append(dict(week=1, day=1, time='12:00-13:00'))
-        result = self.find(start=600, end=850, preferences=['previous'])[0]
-        self.assertEqual(result['choices'], [])
-        self.assertIn('冲突', result['reason'])
+        gaps = self.find(start=500, end=950, preferences=['previous'])
+        self.assertEqual([(s['start'], s['end']) for s in gaps], [(600, 720), (780, 850)])
+        for item in gaps:
+            self.assertEqual({c['segments'][0]['building'] for c in item['choices']}, {'A', 'C'})
+            for choice in item['choices']:
+                segment, = choice['segments']
+                self.assertEqual((segment['start'], segment['end']), (item['start'], item['end']))
+        self.assertFalse(self.find(start=725, end=775)[0]['choices'])
         self.exams.clear()
         result = self.find(start=600, end=850, preferences=['previous'])[0]
         self.assertEqual(len(result['choices']), 2)
@@ -209,7 +214,16 @@ class StudyTests(unittest.TestCase):
         for choice in result['choices']:
             segment = choice['segments'][0]
             self.assertEqual((segment['start'],segment['end']), (600,850))
-        self.assertFalse(self.find(start=500, end=950)[0]['choices'])
+        self.assertEqual(self.find(start=500, end=950)[0], result)
+
+    def test_finder_keeps_each_free_gap_even_if_another_lacks_a_room(self):
+        self.write([course('201', first=3, campus='仙林校区')])
+        self.exams.append(dict(week=1, day=1, time='10:00-10:15'))
+        first, second = self.find()
+        self.assertEqual([(r['start'],r['end']) for r in (first,second)], [(500,600),(615,715)])
+        self.assertEqual(len(first['choices']),1)
+        self.assertFalse(second['choices'])
+        self.assertTrue(second['reason'])
 
     def test_finder_respects_weekly_fixed_preference(self):
         self.write([course(str(100+i), day=2, campus='仙林校区', first=1, length=4) for i in range(20)] +
@@ -228,7 +242,8 @@ class StudyTests(unittest.TestCase):
         self.assertTrue(next(r for r in ctx.room_statuses(1, 1, 500, 545) if r['building'] == '教A')['exam'])
         self.assertEqual(listed[0][2], [(510, 700)])
         saved = dict(day=1, campus='仙林校区', building='教A', room=listed[0][0], start=500, end=600)
-        self.assertFalse(study.resolve_study_week(ctx, 1, [saved])['entries'])
+        remaining = study.resolve_study_week(ctx, 1, [saved])['entries']
+        self.assertEqual([(s['start'],s['end']) for s in remaining], [(500,510)])
         choices = self.find(dorm='C2')[0]['choices']
         self.assertEqual([c['segments'][0]['building'] for c in choices], ['教1'])
         self.assertIsNone(choices[0]['walk'])

@@ -5,7 +5,7 @@ from functools import lru_cache
 from math import ceil, dist
 
 from services.classroom_service import teaching_block
-from services.study_service import _number, conflicts
+from services.study_service import _number
 
 
 # 仙林校区。根据高德同一缩放级别的楼栋标注和比例尺，手工记录相对坐标（东、南为正）。
@@ -116,18 +116,15 @@ def _choice(name, room, busy, start, end, prefs, previous, following, dorm, xian
                        floor=level, next=upcoming, busy=[list(pair) for pair in busy])
 
 
-def _daily(ctx, week, day, options):
+def _choices(ctx, week, day, start, end, options):
     campus, prefs = options['campus'], set(options['preferences'])
     xianlin = '仙林' in campus and '高淳' not in campus
-    start, end = options['start'], options['end']
     if week not in ctx._coverage.get(campus, ()):
         return [], '该校区本周暂无排课记录，请换一个教学周。'
     buildings = options['buildings']
     aliases = {teaching_block(b) for b in buildings} - {''}
     floor, ceiling = options['floor'], options.get('maxFloor', 0)
     agenda = ctx._agenda.get((week, day), [])
-    if conflicts(agenda, start, end):
-        return [], '该时段与本人课程或考试冲突，请更换时段。'
     previous = max((e for e in agenda if e[1] <= start), key=lambda e: e[1], default=None)
     following = min((e for e in agenda if e[0] >= end), key=lambda e: e[0], default=None)
     building = options['dorm']
@@ -149,7 +146,7 @@ def _daily(ctx, week, day, options):
         level = _floor(room)
         if (floor and level != floor) or (ceiling and (not level or level > ceiling)):
             continue
-        # 始终核对原始完整时段。个人行程和步行时间只能影响排序，不能缩短查询范围。
+        # 每间候选教室必须覆盖整个个人空档，步行时间只用于排序。
         if any(a < end and start < b for a, b in busy):
             continue
         candidates.append(_choice(name, room, busy, start, end, prefs, previous, following,
@@ -161,19 +158,26 @@ def _daily(ctx, week, day, options):
 
 
 def find_rooms(ctx, week, days, options):
-    """每间教室每天最多有一个完整时段。固定教室优先考虑可用天数。"""
+    """按本人空档列出教室。同一天可以有多个空档，固定教室优先考虑可用天数。"""
     results = []
     frequency = Counter()
     scores = Counter()
     for day in days:
-        candidates, reason = _daily(ctx, week, day, options)
-        choices = []
-        for score, choice in candidates:
-            name = choice['segments'][0]['name']
-            choices.append(choice)
-            frequency[name] += 1
-            scores[name] += score
-        results.append(dict(day=day, choices=choices, reason=reason))
+        spans = ctx.free_spans(week, day, options['start'], options['end'])
+        if not spans:
+            results.append(dict(day=day, choices=[], reason='这段时间已被课程、考试或短课间占用。'))
+            continue
+        day_rooms = set()
+        for start, end in spans:
+            candidates, reason = _choices(ctx, week, day, start, end, options)
+            choices = []
+            for score, choice in candidates:
+                name = choice['segments'][0]['name']
+                choices.append(choice)
+                day_rooms.add(name)
+                scores[name] += score
+            results.append(dict(day=day, start=start, end=end, choices=choices, reason=reason))
+        frequency.update(day_rooms)
 
     if 'fixed' in options['preferences'] and len(results) > 1:
         def priority(choice):

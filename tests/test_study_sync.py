@@ -96,7 +96,7 @@ class StudySyncTests(unittest.TestCase):
         ctx = study_context(self.config, 'alice')
         ctx.available_weeks = [1, 2, 3]
         ctx._coverage['东校区'].add(3)
-        ctx._agenda[2, 1] = [(500, 600, None)]
+        ctx._agenda[2, 1] = [(500, 1065, None)]
         with patch('services.study_service.study_context', return_value=ctx), \
              patch.object(urp_service, 'datetime', wraps=datetime) as clock:
             clock.now.return_value = datetime(2026,9,8,8,0,tzinfo=CHINA)

@@ -1,4 +1,4 @@
-import { findStudyRooms, fetchStudyPlan, saveStudyPlan } from './study-plan.js';
+import { findStudyRooms, fetchStudyPlan, saveStudyPlan, overlap, remainingSlots } from './study-plan.js';
 import { switchPage, focusCurrentPage } from './router.js';
 
 const clock = n => [Math.floor(n / 60), n % 60].map(x => String(x).padStart(2,'0')).join(':');
@@ -18,7 +18,6 @@ function shortRoom(name, campus, building) {
 }
 const weekday = n => '周' + '一二三四五六日'[n-1];
 const dateLabel = (monday, day) => new Date(Date.parse(monday) + (day-1)*86400000).toISOString().slice(5,10).replace('-', '/');
-const overlap = (a,b) => a.day === b.day && a.start < b.end && b.start < a.end;
 function el(tag, text, className) {
     const node = document.createElement(tag);
     if (text != null) node.textContent = text;
@@ -50,12 +49,12 @@ export function mountFinderResults(page, scope, trigger) {
     function roomList(item) {
         const list = el('div',null,'finder-rooms');
         list.setAttribute('role','radiogroup');
-        list.setAttribute('aria-label',weekday(item.day) + '可用教室');
+        list.setAttribute('aria-label',weekday(item.day) + ' ' + span(item) + ' 可用教室');
         for (const [index, choice] of item.ordered.entries()) {
             const label = el('label');
             const radio = el('input');
-            Object.assign(radio, {type:'radio', name:'room-' + item.day, value:index, checked:index === item.index});
-            radio.dataset.choose = item.day;
+            Object.assign(radio, {type:'radio', name:'room-' + item.id, value:index, checked:index === item.index});
+            radio.dataset.choose = item.id;
             label.append(radio,el('span',roomName(choice.segments[0])));
             list.append(label);
         }
@@ -71,15 +70,18 @@ export function mountFinderResults(page, scope, trigger) {
         const section = item.section;
         section.replaceChildren();
         const header = el('div',null,'finder-line');
-        header.append(el('strong',weekday(item.day) + '　' + dateLabel(data.monday,item.day)));
-        if (query.weekly && item.chosen) {
+        const heading = el('div');
+        if (query.weekly) heading.append(el('strong',weekday(item.day) + '　' + dateLabel(data.monday,item.day)));
+        if (item.adjusted) heading.append(el('div',span(item)));
+        header.append(heading);
+        if ((query.weekly || data.days.length > 1) && item.chosen) {
             const toggle = el('button',item.skip ? '恢复' : '跳过','btn-secondary');
             toggle.type = 'button';
-            toggle.dataset.skip = item.day;
+            toggle.dataset.skip = item.id;
             header.append(toggle);
         }
-        if (query.weekly) section.append(header);
-        if (item.skip) section.append(el('p','已跳过这一天。'));
+        if (query.weekly || item.adjusted) section.append(header);
+        if (item.skip) section.append(el('p',item.adjusted ? '已跳过这一段。' : '已跳过这一天。'));
         else if (!item.chosen) section.append(el('p', item.reason || '没有可选教室，请调整筛选条件。'));
         else if (!query.weekly) section.append(roomList(item));
         else if (item.ordered.length === 1) section.append(el('strong',roomName(item.chosen)));
@@ -107,14 +109,14 @@ export function mountFinderResults(page, scope, trigger) {
         phase = 'choices';
         change.textContent = '修改条件';
         save.textContent = query.weekly ? '预览自习安排' : '加入日程表';
-        const ordered = [...data.days].sort((a,b)=>Number(!!b.chosen)-Number(!!a.chosen));
+        const ordered = data.days.some(d => d.adjusted) ? data.days : [...data.days].sort((a,b)=>Number(!!b.chosen)-Number(!!a.chosen));
         results.replaceChildren(...ordered.map(item => item.section));
         tools.hidden = false;
         sort.hidden = !data.days.some(item=>item.ordered.length > 1);
         $('.finder-summary').textContent = query.weekly ? '第 ' + data.week + ' 周 · ' +
-            data.days.filter(d => d.choices.length).length + ' 天可安排' : query.date.slice(5).replace('-', '/') + ' · ' + weekday(data.days[0].day);
+            new Set(data.days.filter(d => d.choices.length).map(d => d.day)).size + ' 天可安排' : query.date.slice(5).replace('-', '/') + ' · ' + weekday(data.days[0].day);
         save.hidden = !data.days.some(d=>d.chosen && !d.skip);
-        source.textContent = '';
+        source.textContent = data.days.some(d => d.adjusted) ? '已避开课程和考试，按空档分别选教室。' : '';
         if (data.unchecked) say('未读取到个人课表，请核对上课时间。',true);
         body.scrollTop = 0;
     }
@@ -126,12 +128,12 @@ export function mountFinderResults(page, scope, trigger) {
         for (const [key,text] of [['start','开始'],['end','结束']]) {
             const label = el('label',text);
             const input = el('input');
-            Object.assign(input,{type:'time',value:clock(item.chosen[key]),min:clock(query.start),max:clock(query.end)});
-            Object.assign(input.dataset,{time:key,day:item.day});
+            Object.assign(input,{type:'time',value:clock(item.chosen[key]),min:clock(item.start),max:clock(item.end)});
+            Object.assign(input.dataset,{time:key,day:item.id});
             label.append(input);
             row.append(label);
         }
-        edit.append(el('p','可在 ' + span(query) + ' 内调整。'),row);
+        edit.append(el('p','可在 ' + span(item) + ' 内调整。'),row);
         return edit;
     }
 
@@ -139,14 +141,14 @@ export function mountFinderResults(page, scope, trigger) {
         const selected = data.days.filter(d => d.chosen && !d.skip).map(({day,chosen}) => ({
             day, start:chosen.start, end:chosen.end, campus:query.campus, building:chosen.building, room:chosen.name,
         }));
-        const keep = prior.slots.filter(slot=>!selected.some(s=>overlap(slot,s)));
-        const conflicts = prior.slots.filter(slot=>!keep.includes(slot));
+        const keep = remainingSlots(prior.slots, selected);
+        const conflicts = prior.slots.filter(slot=>selected.some(s=>overlap(slot,s)));
         draft = [...keep,...selected];
         const summary = $('.finder-review-summary');
         summary.replaceChildren(el('h4','第 ' + data.week + ' 周 · 新增 ' + selected.length + ' 段'),
             el('p','保留其他 ' + keep.length + ' 段自习安排。'));
         if (conflicts.length) {
-            summary.append(el('p','以下原安排与新时段重叠，确认后将整段替换。','finder-warning'));
+            summary.append(el('p','确认后仅替换以下自习与新安排重叠的部分。','finder-warning'));
             for (const slot of conflicts) {
                 const location = slot.room ? shortRoom(slot.room, slot.campus, slot.building) : slot.building;
                 summary.append(el('p',weekday(slot.day) + ' ' + span(slot) + ' ' + location));
@@ -198,11 +200,25 @@ export function mountFinderResults(page, scope, trigger) {
         saving = save.disabled = change.disabled = body.inert = true;
         say('正在保存…');
         try {
-            await saveStudyPlan(scope,prior,draft);
+            const saved = await saveStudyPlan(scope,prior,draft);
             if (current.signal.aborted || !scope.isActive()) return;
+            if (saved.not_saved) {
+                say('有时段已无空档，原计划未更改。请返回推荐或修改条件。',true);
+                return;
+            }
             phase = 'saved';
             results.querySelectorAll('.finder-info').forEach(edit=>edit.remove());
-            say('已保存到日程表。');
+            if (saved.adjusted) {
+                results.replaceChildren(el('h4','调整后的自习安排'));
+                for (const entry of saved.entries) {
+                    const line = el('div',null,'finder-review');
+                    line.append(el('strong',weekday(entry.day) + '　' + span(entry)),el('span',entry.name));
+                    results.append(line);
+                }
+                source.textContent = '';
+                body.scrollTop = 0;
+            }
+            say(saved.adjusted ? '已避开课程和考试，将剩余时段保存到日程表。' : '已保存到日程表。');
             change.textContent = '关闭';
             save.textContent = '查看日程表';
         } catch (err) {
@@ -216,17 +232,17 @@ export function mountFinderResults(page, scope, trigger) {
     }
 
     scope.listen(results,'click',event=>{
-        const day = Number(event.target.closest('[data-skip]')?.dataset.skip);
-        if (!day) return;
-        const item = data.days.find(d=>d.day===day);
+        const id = event.target.closest('[data-skip]')?.dataset.skip;
+        if (!id) return;
+        const item = data.days.find(d=>d.id===id);
         item.skip = !item.skip;
         renderDay(item);
         item.section.querySelector('[data-skip]').focus({preventScroll:true});
     });
     scope.listen(results,'change',event=>{
         const input = event.target;
-        const day = Number(input.dataset.choose || input.dataset.day);
-        const item = data.days.find(d=>d.day===day);
+        const id = input.dataset.choose || input.dataset.day;
+        const item = data.days.find(d=>d.id===id);
         if (!item) return;
         say('');
         if (input.dataset.choose) {
@@ -237,9 +253,9 @@ export function mountFinderResults(page, scope, trigger) {
         }
         const section = input.closest('.finder-review-day');
         const range = {...item.chosen,[input.dataset.time]:minute(input.value)};
-        if (!(range.start >= query.start && range.end <= query.end && range.end > range.start)) {
+        if (!(range.start >= item.start && range.end <= item.end && range.end > range.start)) {
             input.value = clock(item.chosen[input.dataset.time]);
-            say('请在查询时段内选择有效的起止时间。',true);
+            say('请在本段空档内选择有效的起止时间。',true);
             return;
         }
         item.chosen = range;
@@ -289,7 +305,13 @@ export function mountFinderResults(page, scope, trigger) {
             const response = await findStudyRooms(scope,query,current.signal);
             if (current.signal.aborted || !scope.isActive()) return;
             data = response;
-            for (const item of data.days) item.section = el('section',null,'finder-day');
+            for (const item of data.days) {
+                item.start ??= query.start;
+                item.end ??= query.end;
+                item.adjusted = item.start !== query.start || item.end !== query.end;
+                item.id = item.adjusted ? item.day + '-' + item.start : String(item.day);
+                item.section = el('section',null,'finder-day');
+            }
             sortDays();
             render();
         } catch (err) {

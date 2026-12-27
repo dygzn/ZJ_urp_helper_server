@@ -136,8 +136,9 @@ class StudyRoutes(unittest.TestCase):
         self.assertEqual(data['periods'][0], [500, 545])
         self.assertEqual(data['buildings'], {'东校区':['A']})
         weekly = self.post(dict(week=1, first='2026-03-02', slots=[dict(prefs, day=d) for d in [1, 2]]))
-        self.assertEqual(weekly.json['data']['entries'], [dict(s, day=1) for s in data['segments']])
-        self.assertEqual(weekly.json['data']['skipped'][0]['day'], 2)
+        rows = weekly.json['data']['entries']
+        self.assertEqual([r for r in rows if r['day']==1], [dict(s, day=1) for s in data['segments']])
+        self.assertEqual([(r['start'], r['end']) for r in rows if r['day']==2], [(500,965)])
         self.assertIn('no-store', weekly.headers['Cache-Control'])
 
     def test_invalid_or_unbound(self):

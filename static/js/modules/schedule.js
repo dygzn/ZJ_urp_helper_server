@@ -425,8 +425,8 @@ async function renderStudyWeek(panel, week, times, daysCourses, registerCourse) 
         && Number.isInteger(item.start) && Number.isInteger(item.end)
         && item.start >= 0 && item.end > item.start && item.end <= 1440
         && typeof item.name === 'string' && item.name.trim()
-        && !busy.get(item.day)?.some(([start, end]) => item.start < end && start < item.end)
-    ).sort((a, b) => a.day - b.day || a.start - b.start);
+    ).flatMap(item => splitStudyAroundSchool(item, busy.get(item.day), slots))
+        .sort((a, b) => a.day - b.day || a.start - b.start);
     for (const segment of ordered) {
         const { day, start, end, name } = segment;
         const rows = slots.flatMap(([from, to], index) => start < to && end > from ? [index + 1] : []);

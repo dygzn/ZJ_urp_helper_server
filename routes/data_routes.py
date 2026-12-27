@@ -221,22 +221,29 @@ def _plan_week(user, config, plan, week, *, payload=None, save=False):
         ctx = study_context(config, username, exams, courses)
         if generate:
             slots = ctx.generate(week, bounds['start'], bounds['end'], bounds['campus'], bounds['building'])
-        details = resolve_study_week(ctx, week, slots)
+        details = resolve_study_week(ctx, week, slots, preserve=previous)
     else:
         reason = '尚未核对本学期课表' if courses is None else '尚未核对最新考试'
         details = dict(week=week, entries=[], skipped=[
             dict(day=s['day'], start=s['start'], end=s['end'], reason=reason) for s in slots])
-    for item in details['skipped']:
-        if generate or any(s['day'] == item['day'] and s['start'] == item['start'] for s in changed):
-            day = '一二三四五六日'[item['day'] - 1]
-            raise ValueError(f"周{day}{item['reason']}，请调整自习时段。")
-    if save:
-        plan = save_plan(username, config, plan['first'], plan['revision'], slots, week=week,
-                         verified_exams=exams if checked and slots else None, verified_courses=courses)
+    # 所有候选都被占用时，不把本次请求误当成主动清空计划。
+    kept = details.pop('slots', slots)
+    # 预览后被完全占用的替代时段不能导致同日原有记录意外丢失。
+    removed_days = {s['day'] for s in previous if s not in slots}
+    lost_replacement = any(
+        item['day'] in removed_days and any(s['day'] == item['day'] and s['start'] == item['start'] for s in changed)
+        for item in details['skipped']
+    )
+    if save and slots and (not kept or lost_replacement):
+        details['not_saved'] = True
+        confirmed = False
+    elif save:
+        plan = save_plan(username, config, plan['first'], plan['revision'], kept, week=week,
+                         verified_exams=exams if checked and kept else None, verified_courses=courses)
         confirmed = True
     elif generate or payload is not None and 'slots' in payload:
         confirmed = False
-    plan.update(details, slots=slots, confirmed=confirmed, exams_verified=exams is not None,
+    plan.update(details, slots=kept, confirmed=confirmed, exams_verified=exams is not None,
                 schedule_verified=courses is not None)
     return plan
 
@@ -262,12 +269,9 @@ def api_study_plan(user):
             # 兼容旧版重复计划；不能覆盖已单独确认的周。
             exams = courses = None
             slots = validate_slots(payload.get('slots'), limit=21)
+            # 重复偏好按各周实际课程与考试分别拆分，某周有课不影响其他周。
             if slots:
                 exams, courses = plan_calendar(user, config)
-                ctx = study_context(config, username, exams, courses)
-                if any(ctx.conflicts(w, s['day'], s['start'], s['end'])
-                       for w in range(1, 26) for s in slots):
-                    raise ValueError('重复时段与课程或考试冲突，请按周调整。')
             plan = save_plan(username, config, payload.get('first'), payload.get('revision'), slots,
                              verified_exams=exams, verified_courses=courses)
         else:

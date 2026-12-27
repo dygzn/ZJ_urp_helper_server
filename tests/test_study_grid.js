@@ -111,15 +111,15 @@ test('study occupying the same grid row as an exam never covers the exam or edit
     assert.equal(context.cachedScheduleExams.length, 1);
 });
 
-test('overlapping studies never reach cards, overflow, day agenda or other room details', async () => {
+test('only free portions reach cards, overflow, day agenda and other room details', async () => {
     const {draw,context,days,column,outside,body,panel} = setup(() => [
         {day:1,start:599,end:601,name:'冲突教室 A'},
         {day:2,start:515,end:520,name:'冲突教室 B'},
         {day:2,start:520,end:525,name:'空教室 C'},
         {day:3,start:728,end:749,name:'冲突教室 D'},
         {day:4,start:601,end:610,name:'冲突教室 E'},
-        {day:5,start:740,end:785,name:'冲突教室 F'},
-        {day:6,start:750,end:820,name:'冲突教室 G'},
+        {day:5,start:740,end:785,name:'午间教室 F'},
+        {day:6,start:750,end:820,name:'讲座教室 G'},
     ]);
     context.cachedSchedule[1].push(
         {课程名:'午间课',星期:5,start_at:'2026-09-11T12:19:00+08:00',end_at:'2026-09-11T12:40:00+08:00'},
@@ -137,7 +137,9 @@ test('overlapping studies never reach cards, overflow, day agenda or other room 
     assert.match(outside.innerHTML,/空教室 C/);
     assert.doesNotMatch(column.innerHTML + outside.innerHTML,/冲突教室/);
     const studies = [...context.currentScheduleMap].filter(([,v]) => v.kind === 'study');
-    assert.deepEqual(studies.map(([,v]) => v.location),['空教室 C']);
+    assert.deepEqual(studies.map(([,v]) => [v.location,v.start,v.end]),[
+        ['空教室 C',520,525], ['午间教室 F',760,785], ['讲座教室 G',750,815],
+    ]);
     context.showCourseDetail({dataset: {day:'2', courseId:studies[0][0]}, closest: () => panel});
     assert.doesNotMatch(body.innerHTML,/冲突教室/);
 });
@@ -152,4 +154,23 @@ test('a replaced exam list invalidates a study response even within one week', a
     await new Promise(resolve => setImmediate(resolve));
     assert.doesNotMatch(column.innerHTML + outside.innerHTML,/旧安排/);
     assert.ok(![...context.currentScheduleMap.values()].some(c => c.kind === 'study'));
+});
+
+test('a study spanning classes and exams keeps the free minutes on each side', async () => {
+    const source = {day:1,start:480,end:840,name:'教二 301'};
+    const {draw,context,days,column,outside} = setup(() => [source]);
+    context.cachedScheduleExams = [
+        {week:1,day:1,time:'12:10-12:40',course:'英语'},
+        {week:1,day:1,time:'10:15-11:15',course:'物理'},
+    ];
+    await draw(1);
+    const studies = [...context.currentScheduleMap.values()].filter(v => v.kind === 'study');
+    assert.deepEqual(studies.map(v => [v.start,v.end]),[[480,500],[675,730],[760,840]]);
+    assert.match(days.innerHTML,/数学/);
+    assert.match(days.innerHTML,/物理考试/);
+    assert.equal(column.innerHTML,''); // 11:15 仍在考试占用的网格行，空余分钟在网格下方展示。
+    assert.match(outside.innerHTML,/11:15–12:10/);
+    assert.match(outside.innerHTML,/12:40–14:00/);
+    assert.equal(source.start,480);
+    assert.equal(source.end,840);
 });

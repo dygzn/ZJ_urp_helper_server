@@ -28,7 +28,7 @@ const user = 'study-offline';
         page.setDefaultTimeout(5000);
         const errors = [];
         page.on('pageerror', e => errors.push(e.message));
-        let revision = 0, preferences = [], examsVerified = true, scheduleVerified = true;
+        let revision = 0, preferences = [], examsVerified = true, scheduleVerified = true, splitDay = false;
         const examError = '考试安排未能更新，无法保证避开考试。请稍后重试。';
         const handler = route => {
             const request = route.request();
@@ -88,6 +88,13 @@ const user = 'study-offline';
                     day, choices: day===2?[]:[choice(201,8),choice(202,5),
                         choice('B-203',9),...Array.from({length:6},(_,i)=>choice(204+i,10))],reason:'没有可用教室',
                 }));
+                if (splitDay) {
+                    const pieces = [[850,900],[960,1065]].map(([start,end])=>({
+                        day:1,start,end,choices:days[0].choices.map(choice=>({...choice,
+                            segments:[{...choice.segments[0],start,end}]}))
+                    }));
+                    days.splice(0,1,...pieces);
+                }
                 reply.data = {week:1,days,monday:first,updated_at:'2026-09-07 04:00:00'};
             }
             if (p === '/api/classrooms') {
@@ -271,6 +278,27 @@ const user = 'study-offline';
         await page.keyboard.press('Escape');
         await finder.waitFor({state:'hidden'});
         assert.ok(await page.locator('.finder-submit').evaluate(el=>el===document.activeElement));
+        splitDay = true;
+        await page.click('.finder-submit');
+        await finder.locator('[data-skip="1-850"]').waitFor();
+        assert.match(await finder.innerText(),/14:10–15:00/);
+        assert.match(await finder.innerText(),/16:00–17:45/);
+        await finder.locator('[data-choose="1-960"][value="1"]').check();
+        await finder.locator('[data-skip="1-850"]').click();
+        await finder.locator('[data-skip="1-850"]').click();
+        await shot('two-gaps');
+        await page.click('.finder-save');
+        await page.getByRole('heading',{name:'确认自习安排'}).waitFor();
+        assert.equal(await finder.locator('.finder-review').count(),2);
+        assert.equal(revision,0);
+        await page.click('.finder-save');
+        await finder.locator('.finder-message').filter({hasText:'已保存到日程表'}).waitFor();
+        assert.deepEqual(preferences.map(s=>[s.day,s.start,s.end]), [[1,850,900],[1,960,1065]]);
+        assert.notEqual(preferences[0].room,preferences[1].room);
+        revision=0;
+        preferences=[];
+        splitDay=false;
+        await page.click('.finder-close');
         await page.click('#mobile-nav-schedule');
         await page.click('#mobile-nav-more');
         await page.click('[data-page=classrooms]:visible');

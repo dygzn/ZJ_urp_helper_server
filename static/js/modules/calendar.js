@@ -6,6 +6,7 @@ import { PERIOD_TIMES_DEFAULT, PERIOD_TIMES_FRESHMAN } from './schedule.js';
 const resources = pageResources('calendar');
 // 自习与教务缓存分离，只跟随本次导出弹窗。
 let exportStudyEntries = [];
+let studyExamSnapshot = [];
 
 export function currentSemesterStartValue() {
     if (!(state.semesterStart instanceof Date) || Number.isNaN(state.semesterStart.getTime())) return '';
@@ -85,6 +86,8 @@ export async function openCalendarExport(kind) {
         if (examPayload) state.cachedExams = examStale ? null : examSource;
 
         exportStudyEntries = useStudy ? studyEntries : [];
+        // 仅导出课表时也保留同一响应内的考试占用，考试本身不写入该文件。
+        studyExamSnapshot = useStudy && !schedulePayload.data.exams_cache_stale ? schedulePayload.data.exams || [] : [];
         state.calendarExportKind = kind;
         state.calendarExportData = source;
         state.calendarExportAccount = account;
@@ -120,6 +123,7 @@ export async function openCalendarExport(kind) {
 export function closeCalendarExport() {
     closeUiModal(document.getElementById('calendar-export-modal'));
     exportStudyEntries = [];
+    studyExamSnapshot = [];
     state.calendarExportKind = null;
     state.calendarExportData = null;
     state.calendarExportAccount = '';
@@ -128,6 +132,7 @@ export function closeCalendarExport() {
 export function unmountCalendar() {
     resources.dispose();
     exportStudyEntries = [];
+    studyExamSnapshot = [];
     state.calendarExportKind = null;
     state.calendarExportData = null;
     state.calendarExportAccount = '';
@@ -156,17 +161,15 @@ export function downloadCalendarExport(event) {
     const examList = kind === 'all' ? data.exams : kind === 'exams' ? data : [];
     const courses = buildScheduleCalendarEvents(schedule, start, periodTimes);
     const exams = buildExamCalendarEvents(examList, start);
-    const study = buildStudyCalendarEvents(exportStudyEntries, start);
-    // 考试和课表分开请求，若版本不同，导出时始终保留教务安排。
-    const school = [...courses.events, ...exams.events];
-    const before = (a, b) => a.date + a.start < (b.endDate || b.date) + b.end;
-    const available = study.events.filter(item => !school.some(event => before(item,event) && before(event,item)));
+    // 两个接口的返回版本可能不同，课程和考试保持原样，自习仅保留实际空档。
+    const school = [...courses.events, ...exams.events, ...buildExamCalendarEvents(studyExamSnapshot, start).events];
+    const study = buildStudyCalendarEvents(exportStudyEntries, start, school, periodTimes);
     const result = {
-        events: [...courses.events, ...available, ...exams.events]
+        events: [...courses.events, ...study.events, ...exams.events]
             .sort((a, b) => `${a.date}${a.start}${a.summary}`.localeCompare(`${b.date}${b.start}${b.summary}`)),
         skipped: courses.skipped + study.skipped + exams.skipped,
     };
-    const name = available.length
+    const name = study.events.length
         ? [courses.events.length && '课表', '自习', exams.events.length && '考试'].filter(Boolean).join('、')
         : courses.events.length && exams.events.length ? '课表与考试' : courses.events.length ? '课程表' : '考试安排';
     if (!result.events.length) {
@@ -185,7 +188,6 @@ export function downloadCalendarExport(event) {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     closeCalendarExport();
     const skipped = result.skipped ? `，另有 ${result.skipped} 条时间不完整的记录未导出` : '';
-    const conflicts = study.events.length - available.length;
-    const omitted = conflicts ? `，已跳过 ${conflicts} 段与课表或考试冲突的自习` : '';
-    showUiToast(`已生成 ${result.events.length} 条日程${skipped}${omitted}`, 'success');
+    const adjusted = study.adjusted ? '，自习已避开课程、考试和短课间' : '';
+    showUiToast(`已生成 ${result.events.length} 条日程${skipped}${adjusted}`, 'success');
 }

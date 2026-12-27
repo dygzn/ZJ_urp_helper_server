@@ -27,7 +27,7 @@ test('study export preserves exact transfer times and stable IDs without allowin
     assert.ok(ics.includes('LOCATION:教楼\\,101\\;\\nBEGIN:VEVENT'));
 });
 
-function calendarPage({ hasSchedule = true, hasExam = true, stale = false, examWeek = 3 } = {}) {
+function calendarPage({ hasSchedule = true, hasExam = true, stale = false, examWeek = 3, scheduleExams = [] } = {}) {
     const nodes = {};
     const requests = [];
     const files = [];
@@ -45,7 +45,7 @@ function calendarPage({ hasSchedule = true, hasExam = true, stale = false, examW
         fetch: async (path, {headers}) => {
             requests.push([path, headers['X-Include-Study']]);
             const reply = path === '/api/schedule' ? { data: {
-                semester_start: monday, cache_stale: stale, study_entries: entries,
+                semester_start: monday, cache_stale: stale, study_entries: entries, exams:scheduleExams,
                 schedule: hasSchedule ? {1: [{课程名:'数学', 星期:1, 节次:1, 节数:1}]} : {},
             }} : { semester_start: monday, exams: hasExam ?
                 [{week: examWeek, day: 1, course: '英语', time: '09:00-10:00', seat: 'A2'}] : [] };
@@ -103,11 +103,37 @@ test('changing account after opening the modal blocks a stale study export', asy
     assert.match(page.nodes['calendar-export-error'].textContent,/账号已切换/);
 });
 
-test('combined export keeps an updated exam and omits only overlapping study', async () => {
+test('combined export keeps an updated exam and splits study into distinct dated events', async () => {
     const page = calendarPage({examWeek:2});
     const ics = await page.download('all');
     assert.match(ics, /SUMMARY:数学/);
     assert.match(ics, /SUMMARY:英语考试/);
-    assert.doesNotMatch(ics, /LOCATION:A 201/);
+    assert.equal((ics.match(/SUMMARY:自习/g) || []).length,3);
+    assert.match(ics, /DTSTART:20260914T002000Z\r\nDTEND:20260914T010000Z\r\nSUMMARY:自习\r\nLOCATION:A 201/);
+    assert.match(ics, /DTSTART:20260914T020000Z\r\nDTEND:20260914T075000Z\r\nSUMMARY:自习\r\nLOCATION:A 201/);
+    assert.equal(new Set(ics.match(/^UID:.+$/gm)).size,5);
     assert.match(ics, /LOCATION:A 202/);
+});
+
+test('cross-day courses, overlapping exams and short breaks never produce extra study', () => {
+    const periods = [{start:'08:20',end:'09:05'},{start:'09:15',end:'10:00'}];
+    const busy = [
+        {date:'2026-09-14',start:'11:05',end:'11:45'},
+        {date:'2026-09-13',endDate:'2026-09-14',start:'23:30',end:'09:10'},
+        {date:'2026-09-14',start:'10:00',end:'11:00'},
+        {date:'2026-09-14',start:'10:45',end:'11:10'},
+    ];
+    const slots = [entries[0], {...entries[0],start:550,end:555}];
+    const {events} = calendar.buildStudyCalendarEvents(slots, monday, busy, periods);
+    assert.deepEqual(events.map(e => [e.start,e.end]),[['09:10','10:00'],['11:45','15:50']]);
+    assert.ok(events.every(e => e.description.includes(e.start+'–'+e.end)));
+});
+
+test('a schedule-only export uses the embedded exam list without adding exam events', async () => {
+    const page = calendarPage({scheduleExams:[{week:2,day:1,course:'数学',time:'09：30至10：00'}]});
+    const ics = await page.download('schedule');
+    assert.doesNotMatch(ics,/SUMMARY:数学考试/);
+    assert.match(ics,/DTEND:20260914T013000Z\r\nSUMMARY:自习/);
+    assert.match(ics,/DTSTART:20260914T020000Z\r\nDTEND:20260914T075000Z\r\nSUMMARY:自习/);
+    assert.equal(page.requests.length,1);
 });

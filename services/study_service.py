@@ -126,8 +126,16 @@ def _agenda(config, username, verified=None, courses=None):
     return entries, exams, bool(courses)
 
 
-def conflicts(agenda, start, end):
-    return any(a < end and start < b for a, b in _merge((a, b) for a, b, _ in agenda))
+def _gaps(start, end, occupied):
+    cursor = start
+    for a, b in occupied:
+        if a >= end:
+            break
+        if cursor < a:
+            yield cursor, a
+        cursor = max(cursor, b)
+    if cursor < end:
+        yield cursor, end
 
 
 def _reason(room, before, after):
@@ -155,9 +163,6 @@ class StudyContext:
         self._coverage = {campus: set(weeks) for campus, weeks in snapshot['coverage'].items()}
         self.campuses = list(snapshot['campuses'])
         self.buildings = {campus: list(names) for campus, names in snapshot['buildings'].items()}
-
-    def conflicts(self, week, day, start, end):
-        return conflicts(self._agenda.get((week, day), ()), start, end)
 
     def _room_events(self, week, day, campus='', building=''):
         own = defaultdict(list)
@@ -201,57 +206,70 @@ class StudyContext:
                 busy = _merge(courses + [tuple(span) for span in exams]) if exams else courses
                 yield name, room, busy
 
-    def generate(self, week, start, end, campus, building):
-        """先扣除个人课程、考试与短课间，再求各校区教室空档的并集。"""
-        slots = []
-        for day in range(1, 8):
-            agenda = self._agenda.get((week, day), [])
-            occupied = _merge((a, b) for a, b, _ in agenda)
-            zones = defaultdict(set)
-            for name, room, busy in self._rooms(week, day, campus, building):
-                zone = (room[0], '') if room[0] else ('', room[1] or name)
-                cursor = start
-                for a, b in sorted(occupied + busy):
-                    if a >= end:
-                        break
-                    if cursor < a:
-                        zones[zone].add((cursor, a))
-                    cursor = max(cursor, b)
-                if cursor < end:
-                    zones[zone].add((cursor, end))
+    def free_spans(self, week, day, start, end):
+        """从请求范围扣除本人课程、考试和短课间，保留所有剩余区间。"""
+        agenda = self._agenda.get((week, day), ())
+        occupied = _merge((a, b) for a, b, _ in agenda)
+        return [(a, b) for a, b in _gaps(start, end, occupied)
+                if not any(x <= a and b <= y for x, y in self._breaks)]
 
-            # 仅在同一校区内合并连续窗口，不能把没有任何教室可用的空缺填平。
-            spans = []
-            for windows in zones.values():
-                merged = []
-                for a, b in sorted(windows):
-                    if merged and a <= merged[-1][1]:
-                        merged[-1] = (merged[-1][0], max(b, merged[-1][1]))
-                    else:
-                        merged.append((a, b))
-                spans.extend(merged)
-            last = start
-            for a, b in sorted(set(spans), key=lambda pair: (pair[0], -pair[1])):
-                # 不同校区可用窗口有重叠时，只保留尚未排入的部分，分别显示地点。
-                a = max(a, last)
-                if a >= b or any(x <= a and b <= y for x, y in self._breaks):
-                    continue
-                slots.append(dict(day=day, start=a, end=b, campus=campus, building=building))
+    def available_spans(self, week, day, start, end, campus, building, selected_room=None):
+        """在个人空档内取实际可用教室的并集，换室仍由 plan 选择路线。"""
+        free = self.free_spans(week, day, start, end)
+        if not free:
+            return []
+        zones = defaultdict(set)
+        for name, room, busy in self._rooms(week, day, campus, building):
+            if selected_room and selected_room != name:
+                continue
+            zone = (room[0], '') if room[0] else ('', room[1] or name)
+            for a, b in free:
+                zones[zone].update(_gaps(a, b, busy))
+
+        spans = []
+        for windows in zones.values():
+            merged = []
+            for a, b in sorted(windows):
+                if merged and a <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(b, merged[-1][1]))
+                else:
+                    merged.append((a, b))
+            spans.extend(merged)
+        last = start
+        usable = []
+        for a, b in sorted(set(spans), key=lambda pair: (pair[0], -pair[1])):
+            a = max(a, last)
+            if a < b and not any(x <= a and b <= y for x, y in self._breaks):
+                usable.append((a, b))
                 last = b
-        return slots
+        return usable
+
+    def generate(self, week, start, end, campus, building):
+        return [dict(day=day, start=a, end=b, campus=campus, building=building)
+                for day in range(1, 8)
+                for a, b in self.available_spans(week, day, start, end, campus, building)]
 
     def plan(self, week, day, start, end, campus='', building='', selected_room=None):
         if not (1 <= week <= 25 and 1 <= day <= 7 and 0 <= start < end <= 1440):
             raise ValueError('自习日期或时间超出范围')
+        free = self.free_spans(week, day, start, end)
+        if not free:
+            short_break = any(a <= start and end <= b for a, b in self._breaks)
+            reason = '所选时间仅包含短课间' if short_break else '与本人课程或考试冲突，无可用空档'
+            return dict(segments=[], rooms=[], conflict=not short_break, reason=reason)
+        if free == [(start, end)]:
+            return self._whole(week, day, start, end, campus, building, selected_room)
+        segments = []
+        for a, b in self.available_spans(week, day, start, end, campus, building, selected_room):
+            part = self._whole(week, day, a, b, campus, building, selected_room)
+            segments.extend(part['segments'])
+        return dict(segments=segments, rooms=[], conflict=True,
+                    reason='已避开课程和考试' if segments else '剩余空档没有可用教室')
+
+    def _whole(self, week, day, start, end, campus, building, selected_room):
+        """为已排除个人占用的一段连续空档匹配教室。"""
         agenda = self._agenda.get((week, day), [])
-        conflict = conflicts(agenda, start, end)
-        result = dict(segments=[], rooms=[], conflict=conflict, reason='')
-        if conflict:
-            result['reason'] = '与本人课程或考试冲突'
-            return result
-        if any(a <= start and end <= b for a, b in self._breaks):
-            result['reason'] = '所选时间仅包含短课间，请延长自习时段'
-            return result
+        result = dict(segments=[], rooms=[], conflict=False, reason='')
         if week not in self.available_weeks or (campus and week not in self._coverage.get(campus, ())):
             result['reason'] = '所选校区本周暂无排课记录' if campus else '本周暂无排课记录'
             return result
@@ -330,18 +348,26 @@ def study_context(config, username, verified=None, courses=None):
     return StudyContext(_index(config, datetime.now(CHINA)), _agenda(config, username, verified, courses), periods)
 
 
-def resolve_study_week(ctx, week, slots):
-    """预览、日程表、首页和日历导出共用同一套冲突判定。"""
-    entries, skipped = [], []
+def resolve_study_week(ctx, week, slots, *, preserve=()):
+    """每个连续空档单独找教室。用户在同一空档内换教室仍算一次自习。"""
+    entries, skipped, usable = [], [], []
     for slot in slots:
         day, start, end = slot['day'], slot['start'], slot['end']
-        plan = ctx.plan(week, day, start, end, slot['campus'], slot['building'], slot.get('room'))
-        if plan['conflict'] or not plan['segments']:
-            reason = '与课程或考试冲突' if plan['conflict'] else plan['reason']
+        place = slot['campus'], slot['building'], slot.get('room')
+        matched = []
+        for a, b in ctx.available_spans(week, day, start, end, *place):
+            parts = ctx.plan(week, day, a, b, *place)['segments']
+            if parts:
+                matched.append((a, b, parts))
+        if not matched:
+            reason = '没有可用教室' if ctx.free_spans(week, day, start, end) else '课程、考试或短课间已占满该时段'
             skipped.append(dict(day=day, start=start, end=end, reason=reason))
-        else:
-            entries.extend(dict(segment, day=day, week=week) for segment in plan['segments'])
-    return {'entries': entries, 'week': week, 'skipped': skipped}
+            if slot in preserve:
+                usable.append(slot)
+        for a, b, parts in matched:
+            usable.append(dict(slot, start=a, end=b))
+            entries.extend(dict(part, day=day, week=week) for part in parts)
+    return dict(entries=entries, week=week, skipped=skipped, slots=usable, adjusted=usable != slots)
 
 
 def saved_study_entries(username, config, first_week, last_week, *, next_after=None):

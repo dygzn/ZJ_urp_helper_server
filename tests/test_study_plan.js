@@ -73,3 +73,13 @@ test('unverified calendars never publish a study card or change saved preference
     assert.equal((await app.loadStudyWeek(1,first,scope)).length,0);
     assert.equal(writes.length,0);
 });
+
+test('extending a study past another preserves both sides and the original room', () => {
+    const {app} = setup();
+    const before = {...slot,room:'B201',start:500,end:900};
+    const occupied = {...slot,room:'B202',start:620,end:700};
+    const result = app.remainingSlots([before],[occupied,{...slot,day:4}]);
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), [{...before,end:620},{...before,start:700}]);
+    assert.equal(before.end,900);
+    assert.equal(occupied.start,620);
+});

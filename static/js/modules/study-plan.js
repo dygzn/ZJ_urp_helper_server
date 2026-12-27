@@ -23,6 +23,18 @@ async function sendStudy(scope, url, method, payload, signal) {
     return result.data;
 }
 
+export const overlap = (a,b) => a.day === b.day && a.start < b.end && b.start < a.end;
+// 对原自习只扣去本次选择的分钟，保留未重叠部分及原教室。
+export function remainingSlots(original, selected) {
+    return selected.reduce((slots, added) => slots.flatMap(slot => {
+        if (!overlap(slot, added)) return [slot];
+        const parts = [];
+        if (slot.start < added.start) parts.push({...slot, end:added.start});
+        if (added.end < slot.end) parts.push({...slot, start:added.end});
+        return parts;
+    }), original);
+}
+
 export function requestClassrooms(scope, selection, signal) {
     const params = new URLSearchParams({mode:'once', ...selection});
     return sendStudy(scope, '/api/classrooms?' + params, 'GET', null, signal);

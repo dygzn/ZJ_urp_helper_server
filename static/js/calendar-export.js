@@ -62,7 +62,7 @@ function getCalendarPeriodTime(section, duration, periodTimes) {
 }
 
 function parseCalendarExamTime(value) {
-    const match = /^\s*(\d{1,2}:\d{2})\s*[-—–~～至]\s*(\d{1,2}:\d{2})\s*$/.exec(String(value || ''));
+    const match = /^\s*(\d{1,2}:\d{2})\s*[-—–~至]\s*(\d{1,2}:\d{2})\s*$/.exec(String(value || '').normalize('NFKC'));
     if (!match) return null;
     const startMinutes = parseCalendarClock(match[1]);
     const endMinutes = parseCalendarClock(match[2]);
@@ -123,10 +123,38 @@ function buildScheduleCalendarEvents(schedule, semesterStart, periodTimes) {
     return { events, skipped };
 }
 
+// 网格和导出共用北京时间分钟区间。连续教务安排间的短课间不用于自习。
+function splitStudyAroundSchool(entry, busy = [], periods = []) {
+    const occupied = [];
+    for (const [start, end] of busy.slice().sort((a, b) => a[0] - b[0])) {
+        const last = occupied.at(-1);
+        if (last && start <= last[1] + 15) last[1] = Math.max(last[1], end);
+        else occupied.push([start, end]);
+    }
+    const parts = [];
+    function add(start, end) {
+        if (start >= end) return;
+        if (periods.some((period, i) => {
+            const next = periods[i + 1]?.[0];
+            return next - period[1] <= 15 && period[1] <= start && end <= next;
+        })) return;
+        parts.push({...entry, start, end});
+    }
+    let cursor = entry.start;
+    for (const [start, end] of occupied) {
+        if (start >= entry.end) break;
+        add(cursor, start);
+        cursor = Math.max(cursor, end);
+    }
+    add(cursor, entry.end);
+    return parts;
+}
+
 // 自习按匹配时段逐段导出，避免把换教室、午休等时间强行对齐教学节次。
-function buildStudyCalendarEvents(entries, semesterStart) {
+function buildStudyCalendarEvents(entries, semesterStart, school = [], periodTimes = []) {
     const events = [];
-    let skipped = 0;
+    let skipped = 0, adjusted = 0;
+    const periods = periodTimes.map(t => [parseCalendarClock(t.start), parseCalendarClock(t.end)]);
     const clock = minutes => [Math.floor(minutes / 60), minutes % 60]
         .map(value => String(value).padStart(2, '0')).join(':');
     for (const entry of Array.isArray(entries) ? entries : []) {
@@ -137,13 +165,24 @@ function buildStudyCalendarEvents(entries, semesterStart) {
             skipped++;
             continue;
         }
-        events.push({
-            id: JSON.stringify(['study', date, start]),
-            date, start: clock(start), end: clock(end), summary: '自习', location: name.trim(),
-            description: `第${week}周 星期${day}，${clock(start)}–${clock(end)}。教室根据已收录课表推算，请以现场为准。`,
-        });
+        const busy = [];
+        for (const item of school) {
+            const lastDate = item.endDate || item.date;
+            if (item.date > date || lastDate < date) continue;
+            busy.push([item.date < date ? 0 : parseCalendarClock(item.start),
+                lastDate > date ? 1440 : parseCalendarClock(item.end)]);
+        }
+        const parts = splitStudyAroundSchool(entry, busy, periods);
+        if (parts.length !== 1 || parts[0].start !== start || parts[0].end !== end) adjusted++;
+        for (const part of parts) {
+            events.push({
+                id: JSON.stringify(['study', date, part.start]),
+                date, start: clock(part.start), end: clock(part.end), summary: '自习', location: name.trim(),
+                description: `第${week}周 星期${day}，${clock(part.start)}–${clock(part.end)}。教室根据已收录课表推算，请以现场为准。`,
+            });
+        }
     }
-    return { events, skipped };
+    return { events, skipped, adjusted };
 }
 
 function buildExamCalendarEvents(exams, semesterStart) {
@@ -254,6 +293,7 @@ if (typeof module !== 'undefined' && module.exports) {
         buildScheduleCalendarEvents,
         buildExamCalendarEvents,
         buildStudyCalendarEvents,
+        splitStudyAroundSchool,
         serializeCalendar,
     };
 }
