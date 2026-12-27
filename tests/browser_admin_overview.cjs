@@ -54,11 +54,13 @@ const results = {
 };
 
 async function check(browser, width, scheme, theme, full) {
-    const context = await browser.newContext({colorScheme:scheme,viewport:{width,height:900},reducedMotion:'reduce'});
+    const height = width === 320 ? 640 : width === 390 ? 844 : 900;
+    const context = await browser.newContext({colorScheme:scheme,viewport:{width,height},reducedMotion:'reduce',
+        isMobile: width <= 430, hasTouch: width <= 430});
     try {
         const page = await context.newPage();
         const errors = [], requests = [];
-        let offline = false;
+        let offline = false, stress = false;
         page.setDefaultTimeout(15000);
         page.on('pageerror',e=>errors.push(e.message));
         await page.addInitScript(theme=>{
@@ -76,6 +78,14 @@ async function check(browser, width, scheme, theme, full) {
             assert.equal(req.method(),'GET',key);
             requests.push(key);
             if(key==='activity/today') assert.equal(url.searchParams.get('history'),'1');
+            if(stress && key==='overview') {
+                const edge=structuredClone(summary);
+                edge.payments.today.amount='123456.78';
+                edge.payments.today.after_rewards='-12345.67';
+                edge.payments.daily[13].after_rewards='-3.00';
+                edge.payments.closed_week.after_rewards='289.00';
+                return route.fulfill({json:{success:true,data:edge}});
+            }
             if(offline && key==='overview') return route.fulfill({status:503,json:{success:false}});
             if(key==='urp-routing') return route.fulfill({status:503,json:{success:false}});
             return route.fulfill({json:{success:true,...(results[key] || {data:{items:[],has_more:false}})}});
@@ -83,12 +93,12 @@ async function check(browser, width, scheme, theme, full) {
         const shot=async name=>{
             if(!process.env.ADMIN_SHOTS) return;
             fs.mkdirSync(process.env.ADMIN_SHOTS,{recursive:true});
-            await page.screenshot({path:path.join(process.env.ADMIN_SHOTS,`${width}-${theme}-${scheme}-${name}.png`),fullPage:true,animations:'disabled'});
+            await page.screenshot({path:path.join(process.env.ADMIN_SHOTS,`${width}-${theme}-${scheme}-${name}.png`),fullPage:width > 900,animations:'disabled'});
         };
         const fit=async name=>{
             const overflow=await page.evaluate(()=>({
                 width:document.documentElement.scrollWidth-innerWidth,
-                texts:[...document.querySelectorAll('.tabs button,.admin-views button,.overview-metrics button,.overview-tasks button,.trend-column,.grade-report-table,.report-heading,.section-header')].filter(n=>n.offsetWidth && n.scrollWidth>n.clientWidth+2).map(n=>n.outerHTML.slice(0,80))
+                texts:[...document.querySelectorAll('.admin-main-nav button,.admin-views button,.today-stat,.overview-tasks button,.trend-legend,.grade-report-table,.report-heading,.section-header')].filter(n=>n.offsetWidth && n.scrollWidth>n.clientWidth+2).map(n=>n.outerHTML.slice(0,80))
             }));
             if(overflow.width>1 || overflow.texts.length) await shot('error-'+name);
             assert.deepEqual(overflow,{width:0,texts:[]},`${name} ${width} / ${theme} ${JSON.stringify(overflow)}`);
@@ -109,7 +119,7 @@ async function check(browser, width, scheme, theme, full) {
         await page.locator('#tab-users:not([aria-busy])').waitFor();
         assert.deepEqual(await page.locator('.tab-btn').evaluateAll(nodes=>nodes.map(b=>b.getAttribute('aria-label'))),
             ['概览','用户与会员','内容与互动','财务','系统设置']);
-        assert.equal(await page.locator('.tabs .tab-btn:visible').count(),5);
+        assert.equal(await page.locator('.admin-main-nav .tab-btn:visible').count(),5);
         assert.equal(await page.locator('#today-paid-amount').textContent(),'¥72.00');
         assert.equal(await page.locator('#today-active-count').textContent(),'412');
         assert.equal(await page.locator('#today-after-amount').textContent(),'¥63.80');
@@ -117,50 +127,101 @@ async function check(browser, width, scheme, theme, full) {
         assert.match(await page.locator('#users-list').innerText(),/多 27 人/);
         assert.deepEqual(requests.slice().sort(),['activity/today','auth','overview','users']);
         await fit('home'); await shot('home');
-        const primary = await page.locator('.overview-metrics button').evaluateAll(metrics =>
-            metrics.map(el=>({top:el.offsetTop,height:el.querySelector('strong').offsetHeight})));
-        assert.equal(new Set(primary.map(entry=>entry.top)).size, width <= 740 ? 2 : 1);
+        if(width <= 900){
+            const dock = await page.locator('#admin-nav').boundingBox();
+            assert.equal(Math.round(dock.y+dock.height), height, '底栏应贴合视口');
+            if (width===390) {
+                const queue=await page.locator('.overview-tasks').boundingBox();
+                assert.ok(queue.y+queue.height<=dock.y, '390px 首屏待办入口应完全可见');
+            }
+            await page.evaluate(()=>window.scrollTo(0,document.body.scrollHeight));
+            const tasks=await page.locator('.overview-tasks').boundingBox();
+            assert.ok(tasks.y+tasks.height<=dock.y+1,'末尾操作不能被导航遮挡');
+            if (width > 760) await shot('income');
+            await page.evaluate(()=>window.scrollTo(0,0));
+        }
+        const primary = await page.locator('.overview-metrics .today-stat').evaluateAll(metrics =>
+            metrics.map(el=>({top:el.offsetTop,height:el.querySelector('dd').offsetHeight})));
+        assert.equal(new Set(primary.map(entry=>entry.top)).size, width <= 760 ? 2 : 1);
         assert.ok(primary.every(entry=>entry.height < 47), '普通金额与账号数不应换行');
+        if(width<=760) {
+            assert.equal(await page.locator('.phone-series button[aria-pressed=true]').count(),1);
+            assert.equal(await page.locator('#income-detail').isVisible(),false);
+            await click('[data-revenue=after_rewards]');
+            assert.equal(await page.locator('#audience-detail').isVisible(),false);
+            await shot('income');
+            await page.setViewportSize({width:1160,height:900});
+            await page.locator('#audience-detail').waitFor();
+            assert.equal(await page.locator('.panel-head .desk-switch [aria-pressed=true]').count(),2);
+            await page.setViewportSize({width,height});
+            await page.locator('.phone-series').waitFor();
+            assert.equal(await page.locator('.phone-series [aria-pressed=true]').getAttribute('data-revenue'),'after_rewards');
+        }
+        const point=page.locator('#income-detail .plot-day').first();
+        await point.focus();
+        await point.press('ArrowRight');
+        await page.locator('#income-detail .plot-day:nth-child(2) .plot-tip').waitFor();
+        await shot('plot-tip');
+        await page.keyboard.press('Escape');
+        await page.locator('#income-detail .plot-day:nth-child(2) .plot-tip').waitFor({state:'hidden'});
         await click('[data-revenue=amount]');
         assert.match(await page.locator('#income-trend').innerText(),/多 ¥102.00/);
-        assert.match(await page.locator('#income-note').innerText(),/未扣返佣/);
+        assert.match(await page.locator('#income-note').textContent(),/未扣返佣/);
+        await click('[data-metric=growth]');
         await click('#users-list summary');await fit('daily');
         await click('#users-list summary');
         await click('[data-revenue=after_rewards]');
-        assert.match(await page.locator('#income-note').innerText(),/已扣记账返佣/);
+        assert.match(await page.locator('#income-note').textContent(),/已扣记账返佣/);
         await click('[data-metric=activity]');
         assert.match(await page.locator('#activity-history').innerHTML(), /未采集/);
         await fit('activity'); await shot('activity');
         assert.equal(requests.length,4);
         await open('accounts');await open('expiry');
         await page.locator('#tab-expiry:not([aria-busy])').waitFor();
-        await fit('expiry');
+        await fit('expiry');await shot('expiry');
         await page.locator('#expiry-view').selectOption('months');
         assert.match(await page.locator('#expiry-report').innerText(), /2027-01/);
         assert.match(await page.locator('#expiry-report').innerText(),/628/);
         await open('users');
         await page.locator('#tab-users:not([aria-busy])').waitFor();
         await click('[data-metric=growth]');
+        if (width === 1440) await click('[data-revenue=amount]');
         await click('[data-open-view=grades]');
         await page.locator('#tab-grades:not([aria-busy])').waitFor();
         await page.locator('#grade-sort').selectOption('rate');
         assert.match(await page.locator('.grade-report-table tbody tr').first().innerText(),/2025/);
-        await fit('grades'); await shot('grades');await back('grades');
+        await fit('grades'); await shot('grades');
+        if (width === 1440) {
+            await page.setViewportSize({width:390,height:844});
+            await page.waitForFunction(() => document.querySelector('.phone-series').children.length === 4);
+        }
+        await back('grades');
+        if (width === 1440) {
+            await page.setViewportSize({width,height});
+            await page.locator('#income-detail').waitFor();
+            await click('[data-open-view=payments]');
+            await page.setViewportSize({width:390,height:844});
+            await page.waitForFunction(() => document.querySelector('.phone-series').children.length === 4);
+            await back('payments');
+            await page.setViewportSize({width,height});
+            await page.locator('#audience-detail').waitFor();
+        }
         await click('[data-open-view=feedback]');
         await page.locator('.announcement-card').first().waitFor();
         assert.equal(await page.locator('#feedback-list .announcement-card').count(),1);
         await page.locator('#feedback-filter').selectOption('all');
         assert.match(await page.locator('#feedback-list .announcement-card').first().innerText(), /期末考试/);
-        await fit('feedback');await back('feedback');
+        await fit('feedback');await shot('feedback');await back('feedback');
         await click('[data-open-view=withdrawals]');
         await page.locator('#withdrawals-list tbody').waitFor();
         assert.equal(await page.locator('#withdrawals-list tbody tr').count(),1);
         await page.locator('#withdrawal-filter').selectOption('all');
         assert.equal(await page.locator('#withdrawals-list tbody tr').count(),2);
-        await fit('withdrawals');await back('withdrawals');
+        await fit('withdrawals');await shot('withdrawals');await back('withdrawals');
         await click('[data-open-view=chat]');
         assert.equal(await page.locator('#admin-chat-report-status').inputValue(),'pending');
         await fit('chat'); await back('chat');
+        await click('[data-revenue=after_rewards]');
         await click('[data-open-view=payments]');
         await click('[data-period=week]');
         assert.equal(await page.locator('[data-period][aria-pressed=true].active').getAttribute('data-period'), 'week');
@@ -177,26 +238,34 @@ async function check(browser, width, scheme, theme, full) {
             await click('#account-wechat button');
             await page.locator('.wechat-binding-card').waitFor();
             assert.equal(await page.locator('#wechat-username-filter').inputValue(),'25•••••18');
-            await fit('wechat');
+            await fit('wechat');await shot('wechat');
             await open('permissions');
             await page.locator('#grades-member-required:enabled').waitFor();
-            await fit('permissions');
+            await fit('permissions');await shot('permissions');
             await open('content'); await open('ad-stats');await page.locator('#ad-save:enabled').waitFor();
             await page.getByText('最近 14 天 · 关闭 1 次',{exact:true}).waitFor();
             await page.locator('#ad-title').fill('保留中的草稿');
-            await fit('ad');await open('announcements');await fit('announcements');
+            await fit('ad');await shot('ad');await open('announcements');await fit('announcements');
             await open('ad-stats');assert.equal(await page.locator('#ad-title').inputValue(),'保留中的草稿');
             await open('finance');await open('commission');await fit('commission');await open('forecast');await fit('forecast');
             await open('system');
-            for(const view of ['config','semester','service-status','advanced']) {await open(view);await fit(view);}
+            for(const view of ['config','semester','service-status','advanced']) {await open(view);await fit(view);await shot(view);}
             await page.locator('#tab-system-button').press('Home');
             await page.locator('#tab-users:not([aria-busy])').waitFor();
             assert.equal(await page.locator('.tab-btn[aria-selected=true]').getAttribute('data-tab'),'users');
+            stress=true;
+            await click('#tab-users .section-header .icon-btn');
+            await page.locator('#tab-users:not([aria-busy])').waitFor();
+            assert.equal(await page.locator('#today-after-amount').textContent(),'−¥12,345.67');
+            await fit('long-figures');
+            await shot('long-figures');
+            await page.locator('#income-trend .negative').waitFor({state:'attached'});
+            stress=false;
             offline=true;
             await click('#tab-users .section-header .icon-btn');await page.locator('#tab-users:not([aria-busy])').waitFor();
             assert.equal(await page.locator('#today-paid-amount').textContent(),'暂不可用');
             assert.equal(await page.locator('#today-active-count').textContent(),'412');
-            await fit('partial');
+            await fit('partial'); await shot('partial');
         }
         assert.deepEqual(errors,[]);
         console.log('PASS',width,scheme,theme,full?'all views':'overview');
@@ -207,7 +276,7 @@ async function check(browser, width, scheme, theme, full) {
     const browser = process.env.ADMIN_WEBKIT ? await webkit.launch({ executablePath: process.env.WEBKIT_EXECUTABLE }) : await chromium.launch({channel:'chrome',headless:true});
     try {
         for(const args of [[390,'light','workspace',true],[1440,'light','workspace',true],[320,'dark','glass',true],
-            [768,'dark','paper',false],[900,'light','garden',false],[1024,'dark','clay',false]]){
+            [768,'dark','paper',false],[900,'light','garden',false],[901,'light','workspace',false],[1024,'dark','clay',false],[1100,'light','workspace',true]]){
             await check(browser,...args);
         }
     } finally {await browser.close();}

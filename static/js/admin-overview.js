@@ -1,7 +1,14 @@
 // 各区块独立读取。图表切换、年级排序与流水时间切换复用本次快照。
 const AdminOverview = (() => {
     const byId = id => document.getElementById(id);
-    const set = (id, value) => { byId(id).textContent = value; };
+    function set(id, value) {
+        const node = byId(id);
+        node.textContent = value;
+        if (node.matches?.('.today-stat dd:first-of-type')) {
+            node.classList.toggle('long-figure', String(value).length > 8);
+            node.classList.toggle('unknown-figure', !/\d/.test(value));
+        }
+    }
     const format = value => value == null ? '未提供' : Number(value).toLocaleString('zh-CN');
     // 后端使用两位小数的字符串，保留大额合计的每一分。
     function money(value) {
@@ -14,6 +21,13 @@ const AdminOverview = (() => {
         `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl>`;
     const time = stamp => stamp ? stamp.slice(0, 16).replace('T', ' ') : '';
     const dateLabel = date => date.slice(5).replace('-', '/');
+    function periodLabel(from, stamp) {
+        const end = time(stamp);
+        const sameYear = from.slice(0,4) === end.slice(0,4);
+        const startLabel = sameYear ? dateLabel(from) : from;
+        const endLabel = sameYear ? dateLabel(end) : end;
+        return (from === end.slice(0,10) ? '今日 00:00 至 ' + end.slice(11) : startLabel + ' 至 ' + endLabel) + ' · 北京时间';
+    }
     const dateFor = (date, ago) => new Date(Date.parse(date + 'T00:00:00Z') - ago * 86400000).toISOString().slice(0, 10);
     const nowBeijing = () => new Date(Date.now() + clockOffset + 8 * 3600000);
     const busy = new Map();
@@ -61,33 +75,80 @@ const AdminOverview = (() => {
         return job;
     }
 
-    // 比较截至昨日的两个完整自然周段。金额保留到分，仅柱形比例使用浮点数。
-    function bars(series, renderValue, paired = true) {
+    // 数轴始终包含零。金额只在绘图定位时转为浮点，显示和比较保留到分。
+    function scaleFor(series, currency) {
         const values = series.flatMap(d => [Number(d.count) || 0, Number(d.prior) || 0]);
-        const high = Math.max(0, ...values), low = Math.min(0, ...values);
-        const span = (high - low) || 1;
-        const base = -low / span * 100;
-        function bar(value, cls) {
-            if (value == null) return '<i class="trend-missing"></i>';
-            const height = Math.abs(value) * 100 / span;
-            const bottom = value < 0 ? base - height : base;
-            return `<i class="${cls}${value < 0 ? ' negative' : ''}" style="height:${height.toFixed(3)}%;bottom:${bottom.toFixed(3)}%"></i>`;
+        const high = Math.max(0, ...values);
+        const low = Math.min(0, ...values);
+        const target = Math.max((high - low) / 3, currency ? 0.01 : 1);
+        const magnitude = 10 ** Math.floor(Math.log10(target));
+        const step = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map(n => n * magnitude)
+            .find(n => n >= target && (currency || Number.isInteger(n)));
+        const bottom = Math.floor(low / step);
+        const top = high || low ? Math.ceil(high / step) : 3;
+        const position = n => 100 * (top - n / step) / (top - bottom);
+        const ticks = Array.from({length: top - bottom + 1}, (_, i) => (top - i) * step);
+        return {position, ticks};
+    }
+
+    function axisLabel(n) {
+        const magnitude = Math.abs(n);
+        if (magnitude >= 1e8) return +((n / 1e8).toFixed(2)) + '亿';
+        if (magnitude >= 1e4) return +((n / 1e4).toFixed(2)) + '万';
+        return String(+n.toFixed(2));
+    }
+
+    function trendPlot(series, value, {currency = false, paired = true} = {}) {
+        const {position, ticks} = scaleFor(series, currency);
+        const zero = position(0);
+        const grid = ticks.map(tick => `<div class="axis-line${tick === 0 ? ' zero' : ''}" style="top:${position(tick)}%">
+            <span>${axisLabel(tick)}</span></div>`).join('');
+        function bar(n, cls) {
+            if (n == null) return '<i class="uncounted"></i>';
+            const y = position(Number(n));
+            return `<i class="${cls}" style="top:${y}%;height:${zero-y}%"></i>`;
         }
-        const label = value => value.replace('¥','').replace(' 人','').replace(/\.00$/, '');
-        const columns = series.map(d => {
+        // 线图与各日的指针目标使用同一组坐标，窄屏下圆点、文字和描边保持原尺寸。
+        function linePlot() {
+            const coords = key => series.map((d,i) =>
+                `${(i+0.5)*100/series.length},${position(Number(d[key]))}`).join(' ');
+            const current = coords('count');
+            const offset = 50 / series.length;
+            return `<svg class="income-lines" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <defs><linearGradient id="income-fill" x1="0" x2="0" y1="0" y2="1">
+                    <stop offset="0" stop-color="currentColor" stop-opacity=".14"/>
+                    <stop offset="1" stop-color="currentColor" stop-opacity=".01"/>
+                </linearGradient></defs>
+                <polygon fill="url(#income-fill)" points="${offset},${zero} ${current} ${100-offset},${zero}"/>
+                <polyline class="line-previous" vector-effect="non-scaling-stroke" points="${coords('prior')}"/>
+                <polyline class="line-current" vector-effect="non-scaling-stroke" points="${current}"/>
+            </svg>`;
+        }
+        const calendarTicks = [0,4,9,13];
+        const points = series.map((d,i) => {
             const date = escapeHtml(dateLabel(d.date));
-            const value = d.count == null ? '缺' : renderValue(d.count);
-            const detail = paired ? '，前一周同日 ' + renderValue(d.prior) : '';
-            return `<div class="trend-column" role="img" aria-label="${date} ${d.count == null ? '未采集' : value}${detail}">
-                <div class="trend-bars" style="--baseline:${base.toFixed(3)}%">
-                    ${paired ? bar(d.prior,'trend-prior') : ''}${bar(d.count,'trend-current')}
-                </div>
-                <span class="trend-value" aria-hidden="true">${label(value)}</span>
-                <span class="trend-date" aria-hidden="true"><span>${date.slice(0,3)}</span>${date.slice(3)}</span>
-            </div>`;
-        });
-        const compact = series.some(d => d.count != null && label(renderValue(d.count)).length > 5);
-        return `<div class="trend-chart ${paired ? 'trend-compare' : 'trend-daily'}${compact ? ' compact-values' : ''}">${columns.join('')}</div>`;
+            const previousDate = paired ? dateLabel(dateFor(d.date,7)) : '';
+            const actual = d.count == null ? '未采集' : value(d.count);
+            const previous = paired ? value(d.prior) : '';
+            const aria = date + ' ' + actual + (paired ? '，' + previousDate + ' ' + previous : '');
+            const graphics = currency ?
+                `<i class="line-point${Number(d.count) < 0 ? ' negative' : ''}" style="top:${position(Number(d.count))}%"></i>` :
+                (paired ? bar(d.prior,'bar-previous') : '') + bar(d.count,'bar-current');
+            const edge = i < series.length * .33 ? ' near-start' : i+1 > series.length * .67 ? ' near-end' : '';
+            return `<button type="button" class="plot-day${edge}" aria-label="${aria}" tabindex="${i ? -1 : 0}">
+                <span class="plot-marks" aria-hidden="true">${graphics}</span>
+                <span class="plot-date" aria-hidden="true">${paired || calendarTicks.includes(i) ? date : ''}</span>
+                <span class="plot-tip" aria-hidden="true">
+                    <span>${date}<b>${actual}</b></span>
+                    ${paired ? `<span>${previousDate}<b>${previous}</b></span>` : ''}
+                </span>
+            </button>`;
+        }).join('');
+        return `<div class="trend-plot ${paired ? 'paired' : 'activity-plot'} ${currency ? 'money-chart' : 'people-chart'}" role="group" aria-label="按日查看${currency ? '金额，单位元' : '人数'}">
+            <div class="plot-area"><div aria-hidden="true">${grid}</div>${currency ? linePlot() : ''}
+                <div class="plot-columns">${points}</div>
+            </div>
+        </div>`;
     }
 
     function compareWeeks(series, previous, current, currency = false) {
@@ -99,11 +160,20 @@ const AdminOverview = (() => {
         const difference = !delta ? '与前 7 天持平' : `较前 7 天${delta > 0 ? '多' : '少'} ${amount}`;
         const range = i => escapeHtml(dateLabel(series[i].date) + ' 至 ' + dateLabel(series[i+6].date));
         const pairs = series.slice(7).map((d,i) => ({...d, prior:series[i].count}));
-        return `<div class="trend-caption">
-            <strong>${difference}</strong>
-            <span class="trend-key prior">${range(0)} · ${value(previous)}</span>
-            <span class="trend-key">${range(7)} · ${value(current)}</span>
-        </div>${bars(pairs, value)}`;
+        const direction = delta > 0 ? 'up' : delta < 0 ? 'down' : 'flat';
+        const icon = delta ? `<svg class="desk-icon" aria-hidden="true"><use href="#admin-icon-trending-${direction}"/></svg>` : '';
+        return `<div class="trend-visual">
+            <div class="trend-totals">
+                <strong>${value(current)}</strong>
+                <span class="trend-change ${direction}">${icon}${difference}</span>
+                <span class="trend-cutoff">截至昨日</span>
+            </div>
+            <div class="trend-legend${currency ? ' line-legend' : ''}">
+                <span class="trend-key" aria-label="${range(7)} · ${value(current)}">${range(7)}</span>
+                <span class="trend-key prior">${range(0)} · ${value(previous)}</span>
+            </div>
+            ${trendPlot(pairs,value,{currency})}
+        </div>`;
     }
 
     function dailyDetail(series, formatValue, title = '逐日明细', context = '') {
@@ -130,6 +200,7 @@ const AdminOverview = (() => {
         byId('users-list').innerHTML = users.total ?
             compareWeeks(values.slice(-15,-1), previous, current) +
             dailyDetail(values.slice(-14), d => `新增 ${format(d.count)} 人 · 累计 ${format(d.total)} 人`, '逐日明细',
+                note('新增按全站首次绑定的学号去重，含归档。换绑不会重复计入。下表含今天，图表比较截至昨天的两个完整 7 天。') +
                 `<p class="growth-totals">含今日新增 <span>近 7 日 <b>${format(sum(days.slice(-7)))} 人</b></span>
                 <span>近 30 日 <b>${format(sum(days))} 人</b></span></p>`) +
             (missing > 0 ? note(`另有 ${format(missing)} 个账号缺少有效首绑日期，仅计入累计绑定。`) : '') :
@@ -140,8 +211,7 @@ const AdminOverview = (() => {
         const data = overview?.payments;
         const host = byId('income-trend');
         const after = revenue === 'after_rewards';
-        set('income-title', after ? '扣佣后金额趋势' : '支付流水趋势');
-        set('income-note', after ? '已扣记账返佣和奖励，未扣手续费等成本' : '按支付时间统计成功订单，未扣返佣及其他成本');
+        const explanation = after ? '已扣记账返佣和奖励，未扣手续费等成本。' : '按支付时间统计成功订单，未扣返佣及其他成本。';
         const previous = data?.previous_week?.[revenue], current = data?.closed_week?.[revenue];
         if (previous == null || current == null || data.undated_orders ||
                 data.daily?.length !== 14 || data.daily.some(d => d[revenue] == null)) {
@@ -150,7 +220,7 @@ const AdminOverview = (() => {
         }
         const series = data.daily.map(d => ({date:d.date, count:d[revenue]}));
         host.innerHTML = compareWeeks(series, previous, current, true) +
-            dailyDetail(series, d => money(d.count), '逐日金额（元）');
+            dailyDetail(series, d => money(d.count), '逐日明细', `<p id="income-note" class="report-note">${explanation}</p>`);
     }
 
     function renderGrades() {
@@ -203,7 +273,9 @@ const AdminOverview = (() => {
         set('today-activity-status', `${data.date} · 跨端去重后共 ${format(data.active_users)} 人`);
         const history = data.daily;
         byId('activity-history').innerHTML = history?.some(d => d.count != null) ?
-            '<h3>每日活跃 · 截至昨日的 14 天</h3>' + bars(history, n => format(n) + ' 人', false) + dailyDetail(history, d => format(d.count)+' 人') :
+            '<h3>每日活跃 · 截至昨日的 14 天</h3>' + trendPlot(history, n => format(n) + ' 人', {paired:false}) +
+            (history.some(d => d.count == null) ? note('斜纹表示未采集，未按零人计算。') : '') +
+            dailyDetail(history, d => format(d.count)+' 人') :
             note(history ? '暂无完整自然日的活跃记录。' : '历史统计暂不可用。');
     }
 
@@ -221,9 +293,9 @@ const AdminOverview = (() => {
         }
         const from = period === 'week' ? dateFor(overview.date, 6) :
             period === 'month' ? overview.date.slice(0, 8) + '01' : overview.date;
-        const entries = [['支付成功',format(data.orders)+' 笔'],['付费账号',format(data.payers)],
-            ['其中首次付费',format(data.first_payers)], ['此前已付费',format(data.repeat_payers)],
-            ...(data.unknown_payers ? [['付费历史不明',format(data.unknown_payers)]] : []),
+        const entries = [['支付成功',format(data.orders)+' 笔'],['付费账号',format(data.payers)+' 人'],
+            ['其中首次付费',format(data.first_payers)+' 人'], ['此前已付费',format(data.repeat_payers)+' 人'],
+            ...(data.unknown_payers ? [['付费历史不明',format(data.unknown_payers)+' 人']] : []),
             ['订单均价',data.orders ? money(data.average) : '无订单']];
         const payments = overview.payments;
         const warnings = [];
@@ -231,13 +303,26 @@ const AdminOverview = (() => {
         if (payments.undated_commissions) warnings.push(`${payments.undated_commissions} 笔返佣缺少记账时间。`);
         if (payments.undated_rewards) warnings.push(`${payments.undated_rewards} 笔奖励缺少记账时间。`);
         if (data.after_rewards == null) warnings.push('部分收支的时间或金额无法核对，暂不计算扣佣后金额。');
-        host.innerHTML = note(`${from} 零点至 ${time(overview.generated_at)}（北京时间）`) +
-            `<div class="paid-metrics">${[['支付流水',data.amount],['订单返佣',data.commission],
-                ['里程碑奖励',data.rewards],['扣佣后金额',data.after_rewards]]
-                .map(([label,value]) => `<div>${label}<strong>${money(value)}</strong></div>`).join('')}</div>` +
-            warnings.map(note).join('') +
-            note('支付按成功付款时间归期，返佣和里程碑奖励按记账时间扣除。提现不重复扣减，金额未扣支付手续费和运营成本。') +
-            rows(entries) + note('付款人数按学号去重。首次付费后在同一区间再次购买，仍只计入首次付费。');
+        host.innerHTML = `<p class="ledger-period">${escapeHtml(periodLabel(from,overview.generated_at))}</p>
+            <div class="ledger-columns">
+                <section class="ledger-amounts">
+                    <h4>扣佣后金额</h4>
+                    <strong class="amount-total">${money(data.after_rewards)}</strong>
+                    ${rows([['支付流水', money(data.amount)], ['订单返佣', expense(data.commission)], ['里程碑奖励', expense(data.rewards)]])}
+                </section>
+                <section class="ledger-orders">
+                    <h4>付款与订单</h4>${rows(entries)}
+                </section>
+            </div>
+            ${warnings.map(note).join('')}
+            <details class="trend-list"><summary>收支计算口径</summary>
+                ${note('流水按支付成功时间统计。返佣和里程碑奖励按记账时间扣除，提现不重复扣减，金额未扣支付手续费和运营成本。')}
+                ${note('付款人数按学号去重。首次付费后在同一区间再次购买，仍只计入首次付费。')}
+            </details>`;
+    }
+
+    function expense(value) {
+        return value != null && Number(value) > 0 ? '−' + money(value) : money(value);
     }
 
     function renderOverview(data) {
@@ -391,25 +476,93 @@ const AdminOverview = (() => {
         select('data-period', value);
         renderPayments();
     }
+    // 两张桌面图在手机上共用一排指标按钮。跨断点只移动原按钮，保留读数和键盘焦点。
+    function bindTrendLayout(workspace) {
+        const narrow = window.matchMedia('(max-width: 760px)');
+        const mobile = workspace.querySelector('.phone-series');
+        const usersPanel = byId('audience-detail');
+        const incomePanel = byId('income-detail');
+        const userOptions = usersPanel.querySelector('.desk-switch');
+        const incomeOptions = incomePanel.querySelector('.desk-switch');
+        const controls = [...workspace.querySelectorAll('[data-metric],[data-revenue]')];
+        let metric = 'growth', showingIncome = false;
+
+        function sync() {
+            usersPanel.hidden = narrow.matches && showingIncome;
+            incomePanel.hidden = narrow.matches && !showingIncome;
+            select('data-metric', usersPanel.hidden ? null : metric);
+            select('data-revenue', incomePanel.hidden ? null : revenue);
+            usersPanel.querySelectorAll('[data-detail]').forEach(el => { el.hidden = el.dataset.detail !== metric; });
+        }
+
+        function layout() {
+            const focused = document.activeElement;
+            if (controls.includes(focused)) showingIncome = Boolean(focused.dataset.revenue);
+            if (focused?.closest('.overview-details')) showingIncome = incomePanel.contains(focused);
+            mobile.hidden = !narrow.matches;
+            for (const button of controls) {
+                const desktop = button.dataset.metric ? userOptions : incomeOptions;
+                const target = narrow.matches ? mobile : desktop;
+                if (button.parentElement !== target) target.append(button);
+            }
+            if (narrow.matches) mobile.append(mobile.querySelector('[data-revenue=after_rewards]'));
+            sync();
+            if (controls.includes(focused)) focused.focus({preventScroll:true});
+        }
+
+        layout();
+        narrow.addEventListener('change', layout);
+        workspace.addEventListener('click', event => {
+            // 桌面两个图都可直达详情。若在详情中缩窄窗口，返回时应显示原入口所在的图。
+            const card = event.target.closest('.overview-details');
+            if (card) showingIncome = card === incomePanel;
+            const button = event.target.closest('[data-metric],[data-revenue]');
+            if (!button) return;
+            showingIncome = Boolean(button.dataset.revenue);
+            if (showingIncome) {
+                revenue = button.dataset.revenue;
+                renderIncome();
+            } else {
+                metric = button.dataset.metric;
+            }
+            sync();
+        });
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
+        const workspace = byId('workspace-main');
+        bindTrendLayout(workspace);
+        workspace.addEventListener('keydown', event => {
+            const day = event.target.closest('.plot-day');
+            if (!day) return;
+            const days = [...day.parentElement.children];
+            const at = days.indexOf(day);
+            const to = {ArrowRight:at+1, ArrowLeft:at-1, Home:0, End:days.length-1}[event.key];
+            if (event.key === 'Escape') {
+                day.classList.add('dismissed');
+            } else if (to !== undefined) {
+                event.preventDefault();
+                days[Math.max(0,Math.min(to,days.length-1))].focus({preventScroll:true});
+            }
+        });
+        workspace.addEventListener('focusin', event => {
+            const day = event.target.closest('.plot-day');
+            if (!day) return;
+            day.classList.remove('dismissed');
+            for (const item of day.parentElement.children) item.tabIndex = item === day ? 0 : -1;
+        });
+        workspace.addEventListener('click', event => {
+            const day = event.target.closest('.plot-day');
+            if (day) {
+                day.classList.remove('dismissed');
+                day.focus({preventScroll:true});
+            }
+        });
         byId('grade-sort').addEventListener('change', renderGrades);
         byId('workspace-main').addEventListener('click', event => {
             const button = event.target.closest('button');
             if (!button) return;
-            const {metric, revenue: selectedRevenue, period} = button.dataset;
-            if (metric) {
-                select('data-metric', metric);
-                document.querySelectorAll('[data-detail]').forEach(panel => { panel.hidden = panel.dataset.detail !== metric; });
-            }
-            if (selectedRevenue) {
-                revenue = selectedRevenue;
-                select('data-revenue', revenue);
-                renderIncome();
-            }
-            if ((selectedRevenue || metric) && window.matchMedia('(max-width: 900px)').matches) {
-                const detail = byId(button.getAttribute('aria-controls'));
-                detail.scrollIntoView({block:'nearest'});
-            }
+            const {period} = button.dataset;
             if (period) selectPeriod(period);
         });
     });

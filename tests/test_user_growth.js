@@ -46,7 +46,7 @@ function page(respond=stats) {
     scripts.forEach(source=>vm.runInContext(source,browser));
     vm.runInContext("adminSession={headers:{'X-Admin-Key':'test'}};",browser);
     // 复用真正的事件分发语义，让概览和教务线路各自的 visibilitychange 都得到调用。
-    events.DOMContentLoaded.at(-1)();
+    // 这些测试仅验证快照请求、计时器和生成的统计，布局事件由浏览器用例覆盖。
     return {node,requests,timers,load:()=>browser.loadUsers(),html:()=>node('users-list').innerHTML,
         visibility(value){browser.document.visibilityState=value;events.visibilitychange.forEach(f=>f());},
         async advance(ms){
@@ -64,7 +64,7 @@ test('按北京时间统计首绑，7/30 日含今日，周对比排除未结束
     assert.match(s.html(),/10\/18 至 10\/24 · 3 人/);
     assert.match(s.html(),/10\/11 至 10\/17 · 0 人/);
     assert.doesNotMatch(s.html().split('<details')[0],/10\/25/);
-    assert.equal(s.html().match(/role="img"/g).length,7);
+    assert.equal(s.html().match(/class="plot-day/g).length,7);
     assert.equal(s.html().match(/<dt>/g).length,14);
     assert.equal(s.requests.length,3);
 });
@@ -174,7 +174,7 @@ test('扣佣后保留负值、分位精度与方向，缺失金额不可当零',
     assert.equal(s.node('today-after-amount').textContent,'−¥0.05');
     assert.equal(s.node('today-paid-amount').textContent,'¥12,345,678,901,234,567,890.01');
     assert.match(s.node('income-trend').innerHTML,/较前 7 天少 ¥0\.15/);
-    assert.match(s.node('income-trend').innerHTML,/trend-current negative/);
+    assert.match(s.node('income-trend').innerHTML,/line-point negative/);
     payments.today.after_rewards=null;
     payments.daily[0].after_rewards=null;
     await s.load();

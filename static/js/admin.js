@@ -120,7 +120,7 @@ document.addEventListener('keydown', adminHandleKeydown);
 
 // ==================== 页面初始化 ====================
 document.addEventListener('DOMContentLoaded', function() {
-    document.querySelector('.tabs')?.addEventListener('keydown', event => {
+    document.getElementById('admin-nav').addEventListener('keydown', event => {
         if (!event.target.classList.contains('tab-btn')) return;
         const buttons = Array.from(event.currentTarget.querySelectorAll('.tab-btn'));
         const index = buttons.indexOf(event.target);
@@ -136,8 +136,7 @@ document.addEventListener('DOMContentLoaded', function() {
         next.focus();
         next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
-    const main = document.getElementById('workspace-main');
-    main.addEventListener('click', event => {
+    document.getElementById('admin-panel').addEventListener('click', event => {
         const button = event.target.closest('button');
         if (!button) return;
         if (button.dataset.tab) switchTab(button.dataset.tab);
@@ -152,11 +151,11 @@ document.addEventListener('DOMContentLoaded', function() {
     });
     document.getElementById('feedback-filter').addEventListener('change', renderFeedbackList);
     document.getElementById('withdrawal-filter').addEventListener('change', renderWithdrawals);
-    const narrow = window.matchMedia('(max-width: 900px)');
-    const setOrientation = () => document.getElementById('admin-nav').setAttribute(
-        'aria-orientation', narrow.matches ? 'horizontal' : 'vertical');
-    narrow.addEventListener?.('change', setOrientation);
-    setOrientation();
+    const appearance = document.querySelector('.appearance-trigger-admin');
+    if (appearance) {
+        appearance.setAttribute('aria-label', '外观');
+        appearance.innerHTML = '<svg class="desk-icon" aria-hidden="true"><use href="#admin-icon-palette"></use></svg><span>外观</span>';
+    }
     initializeUrpRoutingForm();
     restoreAdminLogin();
 });
@@ -211,7 +210,7 @@ function enterAdmin(headers, result) {
     document.getElementById('admin-key').value = '';
     document.getElementById('admin-login').style.display = 'none';
     document.getElementById('admin-panel').style.display = 'block';
-    document.querySelector('.logout-btn').textContent = key ? '退出' : '返回首页';
+    document.querySelector('.logout-btn span').textContent = key ? '退出' : '返回首页';
     switchTab('users');
 }
 
@@ -327,6 +326,7 @@ function switchTab(name, trigger = null) {
     }
     if (next !== 'chat') AdminChat.unmount();
     if (trigger || page === destination) overviewTrigger = trigger;
+    if (next !== adminView) window.scrollTo({ top: 0, behavior: 'instant' });
     adminView = next;
     adminUi.syncTabAriaState(document.querySelectorAll('.tab-btn'), document.querySelectorAll('.tab-content'), tab);
     document.querySelectorAll('.admin-view').forEach(item => {
@@ -2859,11 +2859,10 @@ function renderFeedbackList() {
 
 function displayAdminFeedbacks(feedbacks) {
     const listDiv = document.getElementById('feedback-list');
-    const element = (tag, className = '', text = null, css = '') => {
+    const element = (tag, className = '', text = null) => {
         const node = document.createElement(tag);
         node.className = className;
         if (text !== null) node.textContent = text;
-        if (css) node.style.cssText = css;
         return node;
     };
     const cards = feedbacks.map(fb => {
@@ -2873,25 +2872,16 @@ function displayAdminFeedbacks(feedbacks) {
             `announcement-status ${fb.visibility === 'public' ? 'active' : 'inactive'}`,
             fb.visibility === 'public' ? '公开' : '私密'));
         const content = element('div', 'announcement-content');
-        content.append(element('strong', '', '1楼', 'color:var(--accent);font-size:12px;'),
-            element('div', '', fb.content ?? '', 'margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere;'));
-        if (fb.needs_reply === true) header.prepend(element('span', 'feedback-pending', '待跟进'));
+        content.append(element('strong', 'reply-floor', '1楼'), element('div', 'reply-text', fb.content ?? ''));
+        if (fb.needs_reply === true) header.append(element('span', 'feedback-pending', '待跟进'));
         card.append(header, content);
         (fb.replies || []).forEach((reply, index) => {
-            const isAdmin = reply.username === '管理员';
-            const row = element('div', '', null,
-                'margin-top:8px;padding:10px;background:var(--bg-secondary);border-radius:8px;'
-                + (isAdmin ? 'border-left:2px solid var(--success);' : ''));
-            const heading = element('div', '', null,
-                'display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:8px;');
-            const author = element('span');
-            author.append(element('strong', '', `${index + 2}楼 `, 'color:var(--accent);font-size:12px;'),
-                element('span', '', reply.username ?? '',
-                    `font-size:12px;font-weight:600;color:${isAdmin ? 'var(--success)' : 'var(--text-primary)'};overflow-wrap:anywhere;`));
-            heading.append(author, element('span', '', new Date(reply.create_time).toLocaleString('zh-CN'),
-                'font-size:11px;color:var(--text-tertiary);'));
-            row.append(heading, element('div', '', reply.content ?? '',
-                'font-size:13px;color:var(--text-secondary);line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;'));
+            const row = element('div', 'thread-reply' + (reply.username === '管理员' ? ' admin-reply' : ''));
+            const heading = element('div', 'reply-meta');
+            heading.append(element('span', 'reply-floor', `${index + 2}楼`),
+                element('strong', 'reply-author', reply.username ?? ''),
+                element('span', 'reply-time', new Date(reply.create_time).toLocaleString('zh-CN')));
+            row.append(heading, element('div', 'reply-text', reply.content ?? ''));
             card.append(row);
         });
         const footer = element('div', 'announcement-footer');
@@ -2912,7 +2902,7 @@ function displayAdminFeedbacks(feedbacks) {
 function showFeedbackReplyModal(feedbackId, content) {
     currentReplyFeedbackId = feedbackId;
     const original = document.createElement('p');
-    original.style.cssText = 'color:var(--text-secondary);font-size:13px;padding:10px;background:var(--bg-secondary);border-radius:8px;margin-bottom:12px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;';
+    original.className = 'reply-text';
     original.textContent = content;
     document.getElementById('feedback-reply-original').replaceChildren(original);
     document.getElementById('feedback-reply-content').value = '';
@@ -3052,9 +3042,10 @@ function renderMemberExpiry() {
         <div class="expiry-metrics">${metrics.map(([name, value]) =>
             `<div>${name}<strong>${value}</strong></div>`).join('')}</div>
         ${active ? `<div class="expiry-bars">${bars}</div>` : '<p>暂无有效会员</p>'}
+        <details class="trend-list"><summary>到期统计口径</summary>
         <div class="config-desc">占比按有效会员计算。30 天内含 7 天内到期人数。${note}。</div>
         ${unbound ? `<div class="config-desc">有效会员中有 ${unbound} 人无历史绑定记录，未计入按绑定账号统计的净增及年级分布。</div>` : ''}
-        <div class="config-desc">截至 ${time}（北京时间）· 按会员表每人统计一次，不含已撤销记录${invalid ? ` · 到期时间异常 ${invalid} 人，已排除` : ''}</div>`;
+        <div class="config-desc">截至 ${time}（北京时间）· 按会员表每人统计一次，不含已撤销记录${invalid ? ` · 到期时间异常 ${invalid} 人，已排除` : ''}</div></details>`;
 }
 
 async function loadAdminMembers(usernameArg = '') {
@@ -3110,7 +3101,7 @@ function renderAdminMemberDetail(data) {
 
     const typeMap = { basic: '基础会员', advanced: '支持版' };
     const member = data.membership;
-    let statusHtml = '<span class="member-status-expired">\u975e\u4f1a\u5458</span>';
+    let statusHtml = '<span class="member-status-none">\u975e\u4f1a\u5458</span>';
     let memberRows = `
         <div class="withdraw-history-item"><span>\u5b66\u53f7</span><strong>${escapeHtml(data.username)}</strong></div>
         <div class="withdraw-history-item"><span>\u7528\u6237\u7ed1\u5b9a</span><strong>${data.user_exists ? '\u5df2\u7ed1\u5b9a' : '未在账号主表找到'}</strong></div>`;
@@ -3339,12 +3330,12 @@ function renderWithdrawals() {
             </td>
             <td data-label="状态"><span class="admin-status-pill ${statusClass[w.status] || ''}">${escapeHtml(statusMap[w.status] || w.status)}</span></td>
             <td data-label="时间">
-                <div>${escapeHtml(w.create_time ? w.create_time.slice(0, 16) : '')}</div>
-                ${w.review_time ? `<div class="commission-muted">审核 ${escapeHtml(w.review_time.slice(0, 16))}</div>` : ''}
+                <div>${escapeHtml(w.create_time ? w.create_time.slice(0, 16).replace('T', ' ') : '')}</div>
+                ${w.review_time ? `<div class="commission-muted">审核 ${escapeHtml(w.review_time.slice(0, 16).replace('T', ' '))}</div>` : ''}
             </td>
             <td data-label="操作">${w.status === 'pending' ? `
-                <button class="btn-sm btn-success" type="button" onclick="approveWithdrawal(${Number(w.id)})">通过</button>
-                <button class="btn-sm btn-danger" type="button" onclick="rejectWithdrawal(${Number(w.id)})">拒绝</button>
+                <div class="withdraw-review-actions"><button class="btn-sm btn-success" type="button" onclick="approveWithdrawal(${Number(w.id)})">通过</button>
+                <button class="btn-sm btn-danger" type="button" onclick="rejectWithdrawal(${Number(w.id)})">拒绝</button></div>
             ` : '-'}</td>
         </tr>`;
     }

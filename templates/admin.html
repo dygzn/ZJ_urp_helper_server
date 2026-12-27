@@ -19,11 +19,32 @@
     <link rel="stylesheet" href="{{ static_versioned('css/natural-themes.css') }}">
 </head>
 <body class="urp-admin">
+    <!-- Lucide 1.61.0 · ISC · static/icons/LUCIDE-LICENSE -->
+    <svg class="admin-icons" aria-hidden="true" width="0" height="0">
+        <symbol id="admin-icon-palette" viewBox="0 0 24 24"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z" /><circle cx="13.5" cy="6.5" r=".5" fill="currentColor" /><circle cx="17.5" cy="10.5" r=".5" fill="currentColor" /><circle cx="6.5" cy="12.5" r=".5" fill="currentColor" /><circle cx="8.5" cy="7.5" r=".5" fill="currentColor" /></symbol>
+        <symbol id="admin-icon-log-out" viewBox="0 0 24 24"><path d="m16 17 5-5-5-5" /><path d="M21 12H9" /><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /></symbol>
+        <symbol id="admin-icon-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></symbol>
+        <symbol id="admin-icon-arrow-up-right" viewBox="0 0 24 24"><path d="M7 7h10v10" /><path d="M7 17 17 7" /></symbol>
+        <symbol id="admin-icon-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6" /></symbol>
+        <symbol id="admin-icon-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7" /><path d="M19 12H5" /></symbol>
+        <symbol id="admin-icon-layout-dashboard" viewBox="0 0 24 24"><rect width="7" height="9" x="3" y="3" rx="1" /><rect width="7" height="5" x="14" y="3" rx="1" /><rect width="7" height="9" x="14" y="12" rx="1" /><rect width="7" height="5" x="3" y="16" rx="1" /></symbol>
+        <symbol id="admin-icon-users-round" viewBox="0 0 24 24"><path d="M18 21a8 8 0 0 0-16 0" /><circle cx="10" cy="8" r="5" /><path d="M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3" /></symbol>
+        <symbol id="admin-icon-messages-square" viewBox="0 0 24 24"><path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" /><path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1" /></symbol>
+        <symbol id="admin-icon-wallet" viewBox="0 0 24 24"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1" /><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4" /></symbol>
+        <symbol id="admin-icon-settings-2" viewBox="0 0 24 24"><path d="M14 17H5" /><path d="M19 7h-9" /><circle cx="17" cy="17" r="3" /><circle cx="7" cy="7" r="3" /></symbol>
+        <symbol id="admin-icon-receipt-text" viewBox="0 0 24 24"><path d="M13 16H8" /><path d="M14 8H8" /><path d="M16 12H8" /><path d="M4 3a1 1 0 0 1 1-1 1.3 1.3 0 0 1 .7.2l.933.6a1.3 1.3 0 0 0 1.4 0l.934-.6a1.3 1.3 0 0 1 1.4 0l.933.6a1.3 1.3 0 0 0 1.4 0l.933-.6a1.3 1.3 0 0 1 1.4 0l.934.6a1.3 1.3 0 0 0 1.4 0l.933-.6A1.3 1.3 0 0 1 19 2a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1 1.3 1.3 0 0 1-.7-.2l-.933-.6a1.3 1.3 0 0 0-1.4 0l-.934.6a1.3 1.3 0 0 1-1.4 0l-.933-.6a1.3 1.3 0 0 0-1.4 0l-.933.6a1.3 1.3 0 0 1-1.4 0l-.934-.6a1.3 1.3 0 0 0-1.4 0l-.933.6a1.3 1.3 0 0 1-.7.2 1 1 0 0 1-1-1z" /></symbol>
+        <symbol id="admin-icon-flag" viewBox="0 0 24 24"><path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528" /></symbol>
+        <symbol id="admin-icon-message-square-text" viewBox="0 0 24 24"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" /><path d="M7 11h10" /><path d="M7 15h6" /><path d="M7 7h8" /></symbol>
+        <symbol id="admin-icon-banknote" viewBox="0 0 24 24"><rect width="20" height="12" x="2" y="6" rx="2" /><circle cx="12" cy="12" r="2" /><path d="M6 12h.01M18 12h.01" /></symbol>
+        <symbol id="admin-icon-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" /></symbol>
+        <symbol id="admin-icon-trending-up" viewBox="0 0 24 24"><path d="M16 7h6v6" /><path d="m22 7-8.5 8.5-5-5L2 17" /></symbol>
+        <symbol id="admin-icon-trending-down" viewBox="0 0 24 24"><path d="M16 17h6v-6" /><path d="m22 17-8.5-8.5-5 5L2 7" /></symbol>
+    </svg>
     <a class="skip-link" href="#workspace-main">跳到主要内容</a>
     <div class="admin-container">
         <div id="admin-login" class="admin-login">
             <div class="login-box">
-                <div class="login-kicker"><span class="brand-mark" aria-hidden="true">U</span>URP 教务助手</div>
+                <div class="login-kicker"><span class="admin-mark" aria-hidden="true"></span>URP 教务助手</div>
                 <h1>管理后台</h1>
                 <p class="login-desc" id="admin-login-status" role="status">正在验证登录状态…</p>
                 <form id="admin-login-form" onsubmit="handleAdminLogin(event)" hidden>
@@ -36,81 +57,77 @@
         </div>
 
         <div id="admin-panel" class="admin-panel" style="display:none;">
-            <header class="admin-header">
-                <div class="admin-title">
-                    <span class="admin-kicker"><span class="brand-mark" aria-hidden="true">U</span>URP 教务助手</span>
-                    <h1>管理后台</h1>
-                </div>
-                <div class="admin-header-actions">
-                    <button class="logout-btn" type="button" onclick="adminLogout()">退出</button>
+            <header class="admin-masthead">
+                <div class="mast-inner">
+                    <div class="mast-brand"><span class="admin-mark" aria-hidden="true"></span><span class="mast-product">URP 教务助手</span><h1>管理后台</h1></div>
+                    <nav id="admin-nav" class="admin-main-nav" aria-orientation="horizontal" role="tablist" aria-label="管理栏目">
+                        <button id="tab-users-button" class="tab-btn active" type="button" role="tab" data-tab="users" aria-controls="tab-users" aria-label="概览" aria-selected="true" tabindex="0">
+                            <svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-layout-dashboard"></use></svg><span>概览</span>
+                        </button>
+                        <button id="tab-accounts-button" class="tab-btn" type="button" role="tab" data-tab="accounts" aria-controls="tab-accounts" aria-label="用户与会员" aria-selected="false" tabindex="-1">
+                            <svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-users-round"></use></svg><span class="nav-full">用户与会员</span><span class="nav-short">用户</span>
+                        </button>
+                        <button id="tab-content-button" class="tab-btn" type="button" role="tab" data-tab="content" aria-controls="tab-content" aria-label="内容与互动" aria-selected="false" tabindex="-1">
+                            <svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-messages-square"></use></svg><span class="nav-full">内容与互动</span><span class="nav-short">内容</span>
+                        </button>
+                        <button id="tab-finance-button" class="tab-btn" type="button" role="tab" data-tab="finance" aria-controls="tab-finance" aria-label="财务" aria-selected="false" tabindex="-1">
+                            <svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-wallet"></use></svg><span>财务</span>
+                        </button>
+                        <button id="tab-system-button" class="tab-btn" type="button" role="tab" data-tab="system" aria-controls="tab-system" aria-label="系统设置" aria-selected="false" tabindex="-1">
+                            <svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-settings-2"></use></svg><span class="nav-full">系统设置</span><span class="nav-short">设置</span>
+                        </button>
+                    </nav>
+                    <div class="admin-header-actions">
+                        <button class="logout-btn" type="button" onclick="adminLogout()"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-log-out"></use></svg><span>退出</span></button>
+                    </div>
                 </div>
             </header>
 
             <main id="workspace-main" class="admin-content" tabindex="-1">
-                <nav id="admin-nav" class="tabs" role="tablist" aria-label="管理栏目">
-                    <button id="tab-users-button" class="tab-btn active" type="button" role="tab" data-tab="users" aria-controls="tab-users" aria-label="概览" aria-selected="true" tabindex="0">
-                        <svg class="admin-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" /></svg><span>概览</span>
-                    </button>
-                    <button id="tab-accounts-button" class="tab-btn" type="button" role="tab" data-tab="accounts" aria-controls="tab-accounts" aria-label="用户与会员" aria-selected="false" tabindex="-1">
-                        <svg class="admin-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 21a8 8 0 0 0-16 0" />
-                    <circle cx="10" cy="8" r="5" />
-                    <path d="M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3" /></svg><span class="nav-full">用户与会员</span><span class="nav-short">用户</span>
-                    </button>
-                    <button id="tab-content-button" class="tab-btn" type="button" role="tab" data-tab="content" aria-controls="tab-content" aria-label="内容与互动" aria-selected="false" tabindex="-1">
-                        <svg class="admin-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></svg><span class="nav-full">内容与互动</span><span class="nav-short">内容</span>
-                    </button>
-                    <button id="tab-finance-button" class="tab-btn" type="button" role="tab" data-tab="finance" aria-controls="tab-finance" aria-label="财务" aria-selected="false" tabindex="-1">
-                        <svg class="admin-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1" />
-                    <path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4" /></svg><span>财务</span>
-                    </button>
-                    <button id="tab-system-button" class="tab-btn" type="button" role="tab" data-tab="system" aria-controls="tab-system" aria-label="系统设置" aria-selected="false" tabindex="-1">
-                        <svg class="admin-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 17H5" />
-                    <path d="M19 7h-9" />
-                    <circle cx="17" cy="17" r="3" />
-                    <circle cx="7" cy="7" r="3" /></svg><span class="nav-full">系统设置</span><span class="nav-short">设置</span>
-                    </button>
-                </nav>
-
                 <section id="tab-users" class="tab-content active" role="tabpanel" aria-labelledby="tab-users-button">
                     <div class="section-header">
-                        <h2>概览</h2>
+                        <h2>今日概览</h2>
                         <span id="users-stats-status" class="snapshot-time" role="status"></span>
-                        <button class="icon-btn" type="button" onclick="loadUsers()">刷新</button>
+                        <button class="icon-btn" type="button" onclick="loadUsers()"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-refresh-cw"></use></svg><span>刷新</span></button>
                     </div>
                     <button type="button" class="routing-alert" data-open-view="config" hidden></button>
-                    <div class="overview-metrics">
-                        <div role="group" aria-label="用户趋势指标">
-                            <button type="button" data-metric="growth" aria-pressed="true" aria-controls="growth-detail">
-                                <span>今日新增账号</span><strong id="today-new-count">…</strong><small id="all-user-count">加载中</small>
-                            </button>
-                            <button type="button" data-metric="activity" aria-pressed="false" aria-controls="tab-activity">
-                                <span>今日活跃账号</span><strong id="today-active-count">…</strong><small id="week-active-count">加载中</small>
-                            </button>
+                    <dl class="overview-metrics">
+                        <div class="today-stat">
+                            <dt><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-users-round"></use></svg>新增账号</dt>
+                            <dd id="today-new-count">…</dd>
+                            <dd class="stat-context" id="all-user-count">加载中</dd>
                         </div>
-                        <div role="group" aria-label="收益趋势指标">
-                            <button type="button" data-revenue="amount" aria-pressed="false" aria-controls="income-detail">
-                                <span>今日支付流水</span><strong id="today-paid-amount">…</strong><small id="today-paid-count">加载中</small>
-                            </button>
-                            <button type="button" data-revenue="after_rewards" aria-pressed="true" aria-controls="income-detail">
-                                <span>今日扣佣后</span><strong id="today-after-amount">…</strong><small id="month-after-amount">加载中</small>
-                            </button>
+                        <div class="today-stat">
+                            <dt><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-activity"></use></svg>活跃账号</dt>
+                            <dd id="today-active-count">…</dd>
+                            <dd class="stat-context" id="week-active-count">加载中</dd>
                         </div>
-                    </div>
-                    <aside class="overview-tasks" aria-label="待处理事项">
-                        <button type="button" data-open-view="feedback"><span>待跟进反馈</span><strong id="task-feedback">…</strong></button>
-                        <button type="button" data-open-view="withdrawals"><span>待审核提现</span><strong id="task-withdrawals">…</strong><small id="task-amount"></small></button>
-                        <button type="button" data-open-view="chat"><span>聊天室举报</span><strong id="task-reports">…</strong></button>
-                    </aside>
+                        <div class="today-stat">
+                            <dt><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-receipt-text"></use></svg>支付流水</dt>
+                            <dd id="today-paid-amount">…</dd>
+                            <dd class="stat-context" id="today-paid-count">加载中</dd>
+                        </div>
+                        <div class="today-stat">
+                            <dt><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-wallet"></use></svg>扣佣后金额</dt>
+                            <dd id="today-after-amount">…</dd>
+                            <dd class="stat-context" id="month-after-amount">加载中</dd>
+                        </div>
+                    </dl>
                     <div class="overview-body">
-                        <div class="overview-details">
-                            <section id="growth-detail" data-detail="growth" aria-label="新增账号趋势">
-                                <h3>新增账号趋势</h3>
-                                <div id="users-list" aria-live="polite">加载中…</div>
-                                <div class="report-foot"><span>全站首次绑定，按学号去重，含归档</span><button type="button" class="icon-btn" data-open-view="grades">年级分析</button></div>
-                            </section>
+                        <div class="desk-switch phone-series" role="group" aria-label="趋势指标" hidden></div>
+                        <section id="audience-detail" class="overview-details" aria-labelledby="user-trend-title">
+                            <div class="panel-head">
+                                <h3 id="user-trend-title">用户趋势</h3>
+                                <div class="desk-switch" role="group" aria-label="用户趋势指标">
+                                    <button type="button" data-metric="growth" aria-pressed="true" aria-controls="growth-detail">新增<span>账号</span></button>
+                                    <button type="button" data-metric="activity" aria-pressed="false" aria-controls="tab-activity">活跃<span>账号</span></button>
+                                </div>
+                            </div>
+                            <div class="chart-result" id="growth-detail" data-detail="growth">
+                                <div class="trend-output" id="users-list" aria-live="polite">加载中…</div>
+                                <button type="button" class="detail-link" data-open-view="grades">年级分析<svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-arrow-up-right"></use></svg></button>
+                            </div>
                             <section id="tab-activity" data-detail="activity" aria-label="活跃来源与趋势" hidden>
-                                <h3>今日活跃来源</h3>
-                                <p class="report-note">仅计已登录并发起服务端请求的账号，含临时登录。各端分别去重，人数有重叠。</p>
                                 <div class="activity-breakdown">
                                     <div>网站<strong id="today-active-web">…</strong></div>
                                     <div>小程序<strong id="today-active-miniprogram">…</strong></div>
@@ -119,23 +136,40 @@
                                 </div>
                                 <p id="today-activity-status" class="report-note" role="status"></p>
                                 <div id="activity-history"></div>
-                                <p class="report-note">今日计数在北京时间零点重置，服务器重启后重新累计。历史活跃按本机每日汇总，缺失日期不计为零。</p>
+                                <details class="trend-list"><summary>活跃统计口径</summary>
+                                    <p class="report-note">已登录并发起服务端请求的账号计为活跃，含临时登录。各端单独去重，同一人可能使用多个端。</p>
+                                    <p class="report-note">北京时间零点重置，服务器重启后今日人数重新累计。历史来自本机每日汇总，未采集日期留空。</p>
+                                </details>
                             </section>
-                        </div>
-                        <section id="income-detail" class="overview-details" aria-label="收益趋势">
-                            <h3 id="income-title">扣佣后金额趋势</h3>
-                            <div id="income-trend" aria-live="polite">加载中…</div>
-                            <div class="report-foot"><span id="income-note">扣除已记账返佣和奖励，未扣手续费等成本</span><button type="button" class="icon-btn" data-open-view="payments">查看收支</button></div>
+                        </section>
+                        <section class="overview-details" id="income-detail" aria-label="收益趋势">
+                            <div class="panel-head">
+                                <h3>收益趋势</h3>
+                                <div class="desk-switch" role="group" aria-label="收益趋势指标">
+                                    <button type="button" data-revenue="after_rewards" aria-pressed="true" aria-controls="income-trend">扣佣后</button>
+                                    <button type="button" data-revenue="amount" aria-pressed="false" aria-controls="income-trend"><span>支付</span>流水</button>
+                                </div>
+                            </div>
+                            <div class="chart-result">
+                                <div class="trend-output" id="income-trend" aria-live="polite">加载中…</div>
+                                <button type="button" class="detail-link" data-open-view="payments">收支明细<svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-arrow-up-right"></use></svg></button>
+                            </div>
                         </section>
                     </div>
+                    <aside class="overview-tasks" aria-label="待处理事项">
+                        <h3>待处理</h3>
+                        <button type="button" data-open-view="feedback"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-message-square-text"></use></svg><span>待跟进反馈</span><strong id="task-feedback">…</strong><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-chevron-right"></use></svg></button>
+                        <button type="button" data-open-view="withdrawals"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-banknote"></use></svg><span>待审核提现</span><strong id="task-withdrawals">…</strong><small id="task-amount"></small><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-chevron-right"></use></svg></button>
+                        <button type="button" data-open-view="chat"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-flag"></use></svg><span>聊天室举报</span><strong id="task-reports">…</strong><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-chevron-right"></use></svg></button>
+                    </aside>
                 </section>
 
                 <section id="tab-accounts" class="tab-content" role="tabpanel" aria-labelledby="tab-accounts-button" hidden>
-                    <button type="button" class="icon-btn admin-return" hidden>返回概览</button>
+                    <button type="button" class="icon-btn admin-return" hidden><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-arrow-left"></use></svg>返回概览</button>
                     <div class="section-header">
                         <h2>用户与会员</h2>
                         <div class="button-group">
-                            <button type="button" class="icon-btn" data-refresh-view>刷新</button>
+                            <button type="button" class="icon-btn" data-refresh-view><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-refresh-cw"></use></svg><span>刷新</span></button>
                         </div>
                     </div>
                     <div class="admin-views" role="group" aria-label="用户与会员视图">
@@ -207,13 +241,13 @@
                 </section>
 
                 <section id="tab-content" class="tab-content" role="tabpanel" aria-labelledby="tab-content-button" hidden>
-                    <button type="button" class="icon-btn admin-return" hidden>返回概览</button>
+                    <button type="button" class="icon-btn admin-return" hidden><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-arrow-left"></use></svg>返回概览</button>
                     <div class="section-header">
                         <h2>内容与互动</h2>
                         <div class="button-group">
                             <button type="button" class="btn-primary" data-tools="announcements" onclick="showCreateAnnouncementModal()" hidden>发布公告</button>
-                            <button id="admin-chat-refresh" class="icon-btn" type="button" data-tools="chat" hidden>刷新</button>
-                            <button type="button" class="icon-btn" data-refresh-view>刷新</button>
+                            <button id="admin-chat-refresh" class="icon-btn" type="button" data-tools="chat" hidden><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-refresh-cw"></use></svg><span>刷新</span></button>
+                            <button type="button" class="icon-btn" data-refresh-view><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-refresh-cw"></use></svg><span>刷新</span></button>
                         </div>
                     </div>
                     <div class="admin-views" role="group" aria-label="内容与互动视图">
@@ -309,16 +343,16 @@
                     </section>
                     <section id="tab-ad-stats" class="admin-view" aria-labelledby="tab-ad-stats-button" hidden>
                         <div id="ad-stats" class="ad-stats"><div class="loading">加载中...</div></div>
-                        <form id="ad-config-form" class="ad-editor" onsubmit="saveAdvertisement(event)"><div class="ad-editor-fields"><h3>广告配置</h3><p>保存后生效，关闭时首页和详情页均不展示广告。</p><label><input id="ad-enabled" type="checkbox"> 启用广告</label><label for="ad-title">主页标题</label><input id="ad-title" maxlength="80" type="text"><label for="ad-summary">主页简介</label><input id="ad-summary" maxlength="200" type="text"><label for="ad-image_url">缩略图 URL（可选）</label><input id="ad-image_url" maxlength="2000" type="url"><label for="ad-detail_title">详情标题（可选，默认使用主页标题）</label><input id="ad-detail_title" maxlength="120" type="text"><label for="ad-cover_url">详情封面 URL（可选）</label><input id="ad-cover_url" maxlength="2000" type="url"><label for="ad-body">详细正文（支持换行）</label><textarea id="ad-body" maxlength="20000" rows="8"></textarea><label for="ad-contact">联系信息（可选）</label><input id="ad-contact" maxlength="200" type="text"><label for="ad-button_text">跳转按钮文字（可选）</label><input id="ad-button_text" maxlength="40" type="text"><label for="ad-button_url">跳转链接（可选）</label><input id="ad-button_url" maxlength="2000" type="url"><button id="ad-save" class="btn-primary" type="submit" disabled>保存广告配置</button><p id="ad-config-status" role="status"></p></div><aside><h3>实时预览</h3><p>主页缩略内容</p><div id="ad-preview-summary" class="ad-preview-box"></div><p>点击后的详细内容</p><div id="ad-preview-detail" class="ad-preview-box"></div></aside></form>
+                        <form id="ad-config-form" class="ad-editor" onsubmit="saveAdvertisement(event)"><div class="ad-editor-fields"><h3>首页推广</h3><p>保存后生效，关闭时首页和详情页均不展示广告。</p><label><input id="ad-enabled" type="checkbox"> 启用广告</label><label for="ad-title">主页标题</label><input id="ad-title" maxlength="80" type="text"><label for="ad-summary">主页简介</label><input id="ad-summary" maxlength="200" type="text"><label for="ad-image_url">缩略图 URL（可选）</label><input id="ad-image_url" maxlength="2000" type="url"><h3>详情页</h3><label for="ad-detail_title">详情标题（可选，默认使用主页标题）</label><input id="ad-detail_title" maxlength="120" type="text"><label for="ad-cover_url">详情封面 URL（可选）</label><input id="ad-cover_url" maxlength="2000" type="url"><label for="ad-body">详细正文（支持换行）</label><textarea id="ad-body" maxlength="20000" rows="8"></textarea><h3>联系方式与跳转</h3><label for="ad-contact">联系信息（可选）</label><input id="ad-contact" maxlength="200" type="text"><label for="ad-button_text">跳转按钮文字（可选）</label><input id="ad-button_text" maxlength="40" type="text"><label for="ad-button_url">跳转链接（可选）</label><input id="ad-button_url" maxlength="2000" type="url"><button id="ad-save" class="btn-primary" type="submit" disabled>保存广告配置</button><p id="ad-config-status" role="status"></p></div><aside><h3>实时预览</h3><p>主页缩略内容</p><div id="ad-preview-summary" class="ad-preview-box"></div><p>点击后的详细内容</p><div id="ad-preview-detail" class="ad-preview-box"></div></aside></form>
                     </section>
                 </section>
 
                 <section id="tab-finance" class="tab-content" role="tabpanel" aria-labelledby="tab-finance-button" hidden>
-                    <button type="button" class="icon-btn admin-return" hidden>返回概览</button>
+                    <button type="button" class="icon-btn admin-return" hidden><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-arrow-left"></use></svg>返回概览</button>
                     <div class="section-header">
                         <h2>财务</h2>
                         <div class="button-group">
-                            <button type="button" class="icon-btn" data-refresh-view>刷新</button>
+                            <button type="button" class="icon-btn" data-refresh-view><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-refresh-cw"></use></svg><span>刷新</span></button>
                         </div>
                     </div>
                     <div class="admin-views" role="group" aria-label="财务视图">
@@ -328,10 +362,10 @@
                         <button type="button" id="tab-forecast-button" data-admin-view="forecast" aria-pressed="false" aria-controls="tab-forecast">流水预测</button>
                     </div>
                     <section id="tab-payments" class="admin-view" aria-labelledby="tab-payments-button">
-                        <section class="ud-section">
+                        <section class="ledger">
                             <div class="report-heading">
                                 <h3>会员订单收支</h3>
-                                <div class="ud-toggle" role="group" aria-label="流水统计时间">
+                                <div class="desk-switch" role="group" aria-label="流水统计时间">
                                     <button type="button" class="active" aria-pressed="true" data-period="today">今日</button>
                                     <button type="button" aria-pressed="false" data-period="week">近 7 日</button>
                                     <button type="button" aria-pressed="false" data-period="month">本月</button>
@@ -379,12 +413,12 @@
                 </section>
 
                 <section id="tab-system" class="tab-content" role="tabpanel" aria-labelledby="tab-system-button" hidden>
-                    <button type="button" class="icon-btn admin-return" hidden>返回概览</button>
+                    <button type="button" class="icon-btn admin-return" hidden><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-arrow-left"></use></svg>返回概览</button>
                     <div class="section-header">
                         <h2>系统设置</h2>
                         <div class="button-group">
-                            <button id="sysconfig-refresh-snapshot" type="button" class="icon-btn" data-tools="config" onclick="loadSystemConfig({ userInitiated: true })">刷新快照</button>
-                            <button type="button" class="icon-btn" data-refresh-view>刷新</button>
+                            <button id="sysconfig-refresh-snapshot" type="button" class="icon-btn" data-tools="config" onclick="loadSystemConfig({ userInitiated: true })"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-refresh-cw"></use></svg><span>刷新快照</span></button>
+                            <button type="button" class="icon-btn" data-refresh-view><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-refresh-cw"></use></svg><span>刷新</span></button>
                         </div>
                     </div>
                     <div class="admin-views" role="group" aria-label="系统设置视图">
@@ -463,7 +497,7 @@
                                 </div>
                                 <form id="semester-form" class="urp-semester-form" onsubmit="handleUpdateSemester(event)">
                                     <div class="urp-semester-input-wrap">
-                                        <label for="semester-start" class="sr-only">第一周星期一</label>
+                                        <label for="semester-start">第一周星期一</label>
                                         <input type="date" id="semester-start" name="semester_start" aria-label="第一周星期一" required>
                                     </div>
                                     <button type="submit" class="btn-primary">保存第一周日期</button>
