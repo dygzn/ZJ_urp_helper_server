@@ -1,0 +1,150 @@
+/* WakeUp 内置浏览器只加载共享主题和本页样式。 */
+@layer components.workspace {
+    body {
+        margin: 0;
+        padding: clamp(20px, 5vh, 48px) clamp(12px, 4vw, 32px) max(24px, env(safe-area-inset-bottom));
+        background: var(--ui-canvas);
+        color: var(--ui-ink);
+        font: 15px/1.6 var(--ui-font);
+        font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
+    }
+    main { margin: 0 auto; max-width: 1000px; }
+    header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--ui-accent);
+        font-size: 14px;
+        font-weight: 600;
+        margin-bottom: 16px;
+    }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: var(--ui-text-title); line-height: 1.35; }
+    h2 { font-size: 15px; margin-bottom: 4px; }
+    p { text-wrap: pretty; }
+    .confirmation, .sheet {
+        border: 1px solid var(--ui-line);
+        border-radius: var(--ui-radius);
+        background: var(--ui-surface);
+    }
+    .confirmation {
+        box-sizing: border-box;
+        max-width: 480px;
+        padding: clamp(16px, 5vw, 32px);
+    }
+    .confirmation h1 { margin-bottom: 8px; }
+    .confirmation > p, .next-step strong { text-wrap: balance; }
+    .preview > p span { display: inline-block; }
+    .confirmation form { margin-top: 20px; }
+    .confirmation aside { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--ui-line); }
+    .confirmation aside span { white-space: nowrap; }
+    .confirmation form p, .confirmation aside p, .preview p, .preview-title span {
+        font-size: 14px;
+        color: var(--ui-muted);
+    }
+    button {
+        display: block;
+        width: 100%;
+        min-height: 48px;
+        margin-bottom: 8px;
+        padding: 10px 16px;
+        color: var(--ui-on-accent);
+        background: var(--ui-primary-fill) var(--ui-primary-image);
+        border: 0;
+        border-radius: var(--ui-radius-sm);
+        font-size: 16px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    button:enabled:is(:hover, :active) {
+        background: var(--ui-primary-hover-fill) var(--ui-primary-hover-image);
+    }
+    button:disabled { background: var(--ui-surface-quiet); color: var(--ui-muted); cursor: default; }
+    button:disabled + p { display: none; }
+    :focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 3px; }
+
+    .preview-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+    .next-step {
+        margin: 16px 0 8px;
+        padding: 12px 16px;
+        border-radius: var(--ui-radius-sm);
+        background: var(--ui-accent-soft);
+        color: var(--ui-accent);
+    }
+    .next-step p { margin-top: 2px; }
+    .sheet { margin-top: 16px; overflow: auto; }
+    table { width: 100%; border-spacing: 0; text-align: left; font-size: 14px; }
+    th, td { padding: 12px; }
+    th {
+        background: var(--ui-surface-soft);
+        color: var(--ui-muted);
+        font-weight: 600;
+        white-space: nowrap;
+    }
+    td { border-top: 1px solid var(--ui-line); }
+    td:first-child { min-width: 7em; font-weight: 600; }
+    td:nth-child(2) { min-width: 4em; }
+    td:nth-child(3), td:last-child { min-width: 6em; }
+    :is(th, td):is(:nth-child(4), :nth-child(5), :nth-child(6)) { text-align: center; }
+    /* 教务缓存已将楼名与教室合并，保留解析器所需的教学楼列。 */
+    :is(th, td):nth-child(7) { display: none; }
+
+    @media (max-width: 360px) {
+        .confirmation > p { font-size: 14px; }
+    }
+    @media (max-width: 720px) {
+        /* 只重排同一张表，保留原始数字列供 WakeUp 与辅助技术读取。 */
+        thead, td:is(:nth-child(4), :nth-child(5), :nth-child(6)) {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            clip-path: inset(50%);
+            overflow: hidden;
+        }
+        table, tbody { display: block; }
+        tbody tr {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px 12px;
+            padding: 14px 16px;
+        }
+        tr + tr { border-top: 1px solid var(--ui-line); }
+        tbody td:nth-child(n) { min-width: 0; padding: 0; border: none; }
+        td:first-child { order: -1; flex-basis: 100%; font-size: 16px; text-wrap: balance; }
+        tbody tr::before {
+            content: attr(data-time);
+            content: attr(data-time) / "";
+            font-weight: 600;
+        }
+        tbody tr::before, td:nth-child(3) { color: var(--ui-accent); }
+        td:nth-child(2), td:last-child {
+            order: 1;
+            display: flex;
+            gap: 12px;
+            flex-basis: 100%;
+        }
+        td::before { flex-shrink: 0; color: var(--ui-muted); }
+        td:nth-child(2)::before { content: "教师"; }
+        td:last-child::before { content: "地点"; }
+    }
+}
+
+@layer components.appearance {
+    body {
+        background-image: var(--natural-canvas-image, none);
+        background-size: var(--natural-canvas-size, auto);
+    }
+    header, h1 { font-family: var(--natural-heading-font, var(--ui-font)); }
+    .confirmation, .sheet { box-shadow: var(--natural-panel-shadow, none); }
+    :where([data-ui-template="glass"]) body {
+        background: var(--glass-scene-background);
+        background-attachment: fixed;
+    }
+    :where([data-ui-template="glass"]) :is(.confirmation, .sheet) {
+        background: var(--glass-fill);
+        box-shadow: var(--glass-shadow);
+        -webkit-backdrop-filter: var(--glass-blur);
+        backdrop-filter: var(--glass-blur);
+    }
+}

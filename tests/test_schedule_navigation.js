@@ -26,16 +26,17 @@ test('schedule has no personal editing hooks, gestures or write actions', () => 
     assert.doesNotMatch(source, /mountScheduleEditor|schedule-course-draft|api\/schedule\/(personal|overrides|undo)/);
 });
 
-test('schedule navigation and actions have one direct entry on all screen sizes', () => {
+test('schedule tools share a single set of actions between desktop and mobile', () => {
     const html = fs.readFileSync(path.join(__dirname, '../templates/index.html'), 'utf8');
     const schedule = html.slice(html.indexOf('id="page-schedule"'), html.indexOf('id="page-grades"'));
     for (const view of ['week','day','exams']) {
         assert.equal(schedule.split('data-schedule-view="' + view + '"').length, 2);
     }
-    for (const action of ['update','update-exams','history','export']) {
+    for (const action of ['update','update-exams','wakeup','history','export']) {
         assert.equal(schedule.split('data-schedule-action="' + action + '"').length, 2);
     }
     assert.doesNotMatch(schedule, /schedule-quick-action|schedule-actions-reveal|schedule-mobile-more/);
+    assert.match(schedule, /id="schedule-tools-toggle".*aria-controls="schedule-tools-list"/);
     assert.match(schedule, /id="schedule-prev-week".*上一周/);
     assert.match(schedule, /id="schedule-next-week".*下一周/);
 });

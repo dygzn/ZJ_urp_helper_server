@@ -1017,6 +1017,13 @@ def init_db(config_override=None, *, admin_username=None):
             requested_type VARCHAR(16) NOT NULL, days INTEGER NOT NULL,
             final_type VARCHAR(16), expire_time VARCHAR(32)
         )''' + suffix)
+        conn.execute('''CREATE TABLE IF NOT EXISTS wakeup_links (
+            device_id VARCHAR(128) PRIMARY KEY,
+            token_hash CHAR(64) NOT NULL UNIQUE,
+            snapshot_hash CHAR(64) NOT NULL,
+            expires_at BIGINT NOT NULL
+        )''' + suffix)
+        _exec_ignore(conn, 'CREATE INDEX idx_wakeup_expiry ON wakeup_links(expires_at)')
         from services.personal_schedule_service import create_personal_tables
         create_personal_tables(conn, db_config['type'])
         account_collation = ' COLLATE utf8mb4_bin' if db_config['type'] == 'mysql' else ''

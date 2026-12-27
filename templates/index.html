@@ -26,12 +26,12 @@
 <button type="button" class="{{ card }}{% if more %} nav-item{% endif %}" {% if more %}data-page="classrooms"{% else %}onclick="openHomeShortcut('classrooms')"{% endif %}>
     <span class="{{ top }}"><span class="home-shortcut-icon">{{ classroom_icon() }}</span></span>
     <strong>空教室查询</strong>
-    <small>按节次查课程和考试</small>
+    <small>{{ '按节次查占用' if more else '按节次查课程和考试' }}</small>
 </button>
 <button type="button" class="{{ card }}" onclick="openHomeShortcut('classrooms', { findStudy: true })">
     <span class="{{ top }}"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-pin"/></svg></span></span>
     <strong>找自习教室</strong>
-    <small>筛选整段空闲的教室</small>
+    <small>{{ '按时段找空闲' if more else '筛选整段空闲的教室' }}</small>
 </button>
 {%- endmacro %}
 {% macro chat_icon() -%}
@@ -82,12 +82,14 @@
     <link rel="stylesheet" href="{{ static_versioned('css/liquid-glass.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/natural-themes.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/schedule-views.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/schedule-export.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/schedule-grid.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/schedule-exams.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/home-agenda.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/home-shortcuts.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/grade-workspace.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/grade-trend.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/more-hub.css') }}">
 </head>
 <body class="urp-app" data-auth-view="checking">
     <div class="login-pending" role="status">正在检查登录状态…<noscript>请启用 JavaScript 后刷新页面。</noscript></div>
@@ -172,64 +174,86 @@
                 <button id="header-ad-restore" class="header-ad-restore" type="button" data-ad-action="restore" hidden>广告已隐藏 · 恢复展示</button>
             </div>
             {% endif %}
-            <button id="announcement-trigger" class="announcement-trigger" type="button" onclick="openAnnouncementDialog()" aria-label="系统公告" aria-haspopup="dialog" aria-controls="announcement-dialog" title="系统公告"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" />
+            <button id="announcement-trigger" class="announcement-trigger mh-row mh-go" type="button" onclick="openAnnouncementDialog()" aria-label="系统公告" aria-haspopup="dialog" aria-controls="announcement-dialog" title="系统公告"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" />
   <path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14" />
-  <path d="M8 6v8" /></svg><span class="mobile-only announcement-label">系统公告</span><span id="mobile-announcement-count" class="mobile-only mobile-announcement-count" aria-hidden="true"></span><span class="announcement-unread-dot" aria-hidden="true"></span></button>
+  <path d="M8 6v8" /></svg>
+                <span class="mobile-only announcement-label mh-grow"><b>系统公告</b><small class="mh-preview" id="mobile-announcement-preview" hidden></small></span>
+                <span id="mobile-announcement-count" class="mobile-only mobile-announcement-count mh-count" aria-hidden="true"></span>
+                <span class="announcement-unread-dot" aria-hidden="true"></span>
+            </button>
         </header>
 
         <main id="workspace-main" class="content-wrapper" tabindex="-1">
-            <div id="page-more" class="page more-page" aria-labelledby="more-page-heading">
-                <div class="more-heading"><h2 id="more-page-heading">更多</h2></div>
-                <section class="more-account-card" aria-label="账号与会员">
-                    <div class="more-account">
-                        <span class="more-account-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="5" />
+            <div id="page-more" class="page more-page mh-app" aria-labelledby="more-page-heading">
+                <div class="mh-top">
+                    <h2 id="more-page-heading">更多</h2>
+                    <button id="more-appearance-trigger" class="appearance-trigger mh-look" type="button" aria-haspopup="dialog" aria-controls="appearance-dialog">
+                        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z" />
+  <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
+  <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
+  <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
+  <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" /></svg>
+                        <span>外观</span><span class="mh-chosen" id="more-appearance-name">清晰工作台</span>
+                    </button>
+                </div>
+                <section class="mh-group mh-identity" aria-label="账号与会员">
+                    <div class="mh-person">
+                        <span class="mh-avatar" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="5" />
   <path d="M20 21a8 8 0 0 0-16 0" /></svg></span>
-                        <div class="more-account-copy">
-                            <span>当前账号</span>
-                            <div class="more-account-meta">
-                                <p id="more-account-name"></p>
-                                <span id="more-account-member" class="more-account-member" hidden></span>
-                            </div>
+                        <div class="mh-account-text">
+                            <button id="more-account-toggle" type="button" class="mh-id" aria-pressed="false" disabled>
+                                <b id="more-account-name">未登录</b><small id="more-account-visibility" hidden>显示</small>
+                            </button>
+                            <span class="mh-binding" id="more-account-binding"></span>
                         </div>
-                        <button id="more-account-rebind" class="btn-secondary more-account-action" type="button" onclick="showRebindDialog()">换绑</button>
+                        <button type="button" class="mh-account-link mh-go" id="more-account-manage" aria-haspopup="dialog" aria-controls="more-account-modal">账号管理</button>
                     </div>
                     {% if member_page_enabled | default(true) %}
-                    <a href="#" id="more-member-strip" class="nav-item more-member-strip" data-page="member">
+                    <a href="#" id="more-member-strip" class="nav-item mh-row mh-member mh-go" data-page="member">
                         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z" />
   <path d="M5 21h14" /></svg>
-                        <span class="more-member-strip-copy"><strong id="more-member-strip-title">开通会员 · 3 元 / 180 天</strong><small id="more-member-strip-desc">{{ member_summary }}</small></span>
-                        <span class="more-arrow" aria-hidden="true">›</span>
+                        <span class="mh-grow"><b class="mh-level" id="more-account-member">会员权益</b><small class="mh-expire" id="more-member-expiry">3 元 / 180 天</small></span>
+                        <span class="mh-secondary mh-perks" id="more-member-strip-title">查看权益</span>
                     </a>
                     {% endif %}
                 </section>
-                <section class="more-section" aria-labelledby="more-study-heading">
-                    <h3 id="more-study-heading">实用教务工具</h3>
-                    <nav class="more-feature-grid" aria-label="实用教务工具">
-                        <a href="#" class="nav-item more-feature" data-page="exams"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M10.5 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v6" />
-  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
-  <path d="m14 20 2 2 4-4" /></svg></span><span><strong>考试安排</strong><small>查看考试时间、考场与座位</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
-                        <a href="#" class="nav-item more-feature" data-page="course-selection"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#book-open-check"/></svg>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span><span><strong>网上选课</strong><small>在线选课与退课，按余量筛选</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
-                        <a href="#" class="nav-item more-feature" data-page="lab"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2" />
-  <path d="M6.453 15h11.094" />
-  <path d="M8.5 2h7" /></svg>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span><span><strong>实验提交</strong><small>图片或 PDF，确认后提交</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
-                        <a href="#" class="nav-item more-feature" data-page="evaluation"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /></svg>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span><span><strong>一键评教</strong><small>快速查询并完成课程评估</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
-                        {{ room_shortcuts(more=true) }}
-                    </nav>
-                </section>
                 <section class="more-section" aria-labelledby="more-messages-heading">
                     <h3 id="more-messages-heading">消息与反馈</h3>
-                    <nav class="more-list" aria-label="消息与反馈">
-                        {% if chat_enabled | default(false) %}
-                        <a href="#page-chat" id="more-chat-entry" class="nav-item more-row chat-more-entry" data-page="chat">{{ chat_icon() }}<span>公共聊天室</span><span class="chat-entry-dot" aria-hidden="true" hidden></span><span class="more-row-detail">全校同学群聊</span><span class="more-arrow" aria-hidden="true">›</span></a>
-                        {% endif %}
+                    <nav class="mh-group mh-messages" aria-label="消息与反馈">
                         <div id="mobile-announcement-slot" class="mobile-announcement-slot"></div>
-                        <a href="#" class="nav-item more-row" data-page="feedback"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" /></svg><span>反馈建议</span><span class="more-row-detail">问题与建议</span><span class="more-arrow" aria-hidden="true">›</span></a>
+                        {% if chat_enabled | default(false) %}
+                        <a href="#page-chat" id="more-chat-entry" class="nav-item mh-row mh-go" data-page="chat">
+                            {{ chat_icon() }}<span class="mh-grow"><b>公共聊天室</b></span>
+                            <span class="chat-entry-dot" aria-hidden="true" hidden></span><span class="mh-chatstatus" aria-hidden="true">有新消息</span>
+                        </a>
+                        {% endif %}
+                        <a href="#" class="nav-item mh-row mh-go" data-page="feedback">
+                            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" /></svg>
+                            <span class="mh-grow"><b>反馈建议</b></span><span class="mh-secondary">我的反馈</span>
+                        </a>
+                    </nav>
+                </section>
+                <section class="more-section" aria-labelledby="more-study-heading">
+                    <h3 id="more-study-heading">教务工具</h3>
+                    <nav class="more-feature-grid mh-group mh-tools" aria-label="教务工具">
+                        <div class="mh-grid">
+                            <a href="#" class="nav-item more-feature" data-page="exams"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M10.5 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v6" />
+  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
+  <path d="m14 20 2 2 4-4" /></svg></span><span><strong>考试安排</strong><small>查看考试时间、考场与座位</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
+                            <a href="#" class="nav-item more-feature" data-page="course-selection"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#book-open-check"/></svg>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span><span><strong>网上选课</strong><small>在线选课与退课，按余量筛选</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
+                            <a href="#" class="nav-item more-feature" data-page="lab"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2" />
+  <path d="M6.453 15h11.094" />
+  <path d="M8.5 2h7" /></svg>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span><span><strong>实验提交</strong><small>图片或 PDF，确认后提交</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
+                            <a href="#" class="nav-item more-feature" data-page="evaluation"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /></svg>{% if member_page_enabled | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span><span><strong>一键评教</strong><small>快速查询并完成课程评估</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
+                        </div>
+                        <div class="mh-pair">{{ room_shortcuts(more=true) }}</div>
                     </nav>
                 </section>
                 <section class="more-section" aria-labelledby="more-settings-heading">
-                    <h3 id="more-settings-heading">账号与设置</h3>
-                    <div class="more-list">
-                        <button id="more-miniapp-trigger" class="more-row" type="button" onclick="openMiniAppDialog()" aria-haspopup="dialog" aria-controls="miniapp-dialog" disabled><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><rect width="5" height="5" x="3" y="3" rx="1" />
+                    <h3 id="more-settings-heading">快捷访问</h3>
+                    <div class="mh-group mh-access">
+                        <button id="more-miniapp-trigger" class="more-row mh-go" type="button" onclick="openMiniAppDialog()" aria-haspopup="dialog" aria-controls="miniapp-dialog" disabled>
+                            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><rect width="5" height="5" x="3" y="3" rx="1" />
   <rect width="5" height="5" x="16" y="3" rx="1" />
   <rect width="5" height="5" x="3" y="16" rx="1" />
   <path d="M21 16h-3a2 2 0 0 0-2 2v3" />
@@ -240,18 +264,15 @@
   <path d="M12 16v.01" />
   <path d="M16 12h1" />
   <path d="M21 12v.01" />
-  <path d="M12 21v-1" /></svg><span>微信小程序</span><span class="more-row-detail">查看小程序码</span><span class="more-arrow" aria-hidden="true">›</span></button>
-                        <button type="button" class="more-row" data-install hidden>
-                            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
-                            <span>添加到桌面</span><span class="more-row-detail">快速打开教务助手</span><span class="more-arrow" aria-hidden="true">›</span>
+  <path d="M12 21v-1" /></svg>
+                            <span>微信小程序</span>
                         </button>
-                        <button id="more-appearance-trigger" class="more-row appearance-trigger" type="button" aria-haspopup="dialog" aria-controls="appearance-dialog"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z" />
-  <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
-  <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
-  <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
-  <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" /></svg><span>外观</span><span class="more-row-detail">主题与明暗模式</span><span class="more-arrow" aria-hidden="true">›</span></button>
-                        <a href="/admin" class="more-row" data-admin-entry hidden>{{ admin_icon() }}<span>管理后台</span><span class="more-row-detail" aria-hidden="true">用户与系统设置</span><span class="more-arrow" aria-hidden="true">›</span></a>
+                        <button type="button" class="more-row mh-go" data-install hidden>
+                            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+                            <span>添加到桌面</span>
+                        </button>
                     </div>
+                    <a href="/admin" class="mh-group mh-row mh-go mh-admin" data-admin-entry hidden>{{ admin_icon() }}<span class="mh-grow"><b>管理后台</b></span><span class="mh-secondary">用户与系统设置</span></a>
                 </section>
             </div>
             <div id="page-home" class="page active">
@@ -406,14 +427,23 @@
             <div id="page-schedule" class="page">
                 <div class="page-access-gate" data-page-access-gate hidden></div>
                 <div class="schedule-container schedule-workbench" data-view="week">
-                    <div class="schedule-view-bar">
-                        <div class="schedule-tabs" role="group" aria-label="日程视图">
-                            <button type="button" data-schedule-view="week" aria-controls="schedule-content" aria-pressed="true">周课表</button>
-                            <button type="button" data-schedule-view="day" aria-controls="schedule-day-view" aria-pressed="false">按天看</button>
-                            <button type="button" data-schedule-view="exams" aria-controls="schedule-exam-view" aria-pressed="false">考试安排</button>
+                    <div class="schedule-controls">
+                        <div class="schedule-view-bar">
+                            <div class="schedule-tabs" role="group" aria-label="日程视图">
+                                <button type="button" data-schedule-view="week" aria-controls="schedule-content" aria-pressed="true">周课表</button>
+                                <button type="button" data-schedule-view="day" aria-controls="schedule-day-view" aria-pressed="false">按天看</button>
+                                <button type="button" data-schedule-view="exams" aria-controls="schedule-exam-view" aria-pressed="false">考试安排</button>
+                            </div>
+                            <button id="update-schedule-btn" data-schedule-action="update" class="schedule-sync" type="button" onclick="updateScheduleData(event)">{{ refresh_icon() }}<span>更新课表</span></button>
+                            <button id="schedule-update-exams" data-schedule-action="update-exams" class="schedule-sync" type="button" onclick="updateExamsData()" hidden>{{ refresh_icon() }}<span>更新考试</span></button>
                         </div>
-                        <button id="update-schedule-btn" data-schedule-action="update" class="schedule-sync" type="button" onclick="updateScheduleData(event)">{{ refresh_icon() }}<span>更新课表</span></button>
-                        <button id="schedule-update-exams" data-schedule-action="update-exams" class="schedule-sync" type="button" onclick="updateExamsData()" hidden>{{ refresh_icon() }}<span>更新考试</span></button>
+                        <button type="button" id="schedule-tools-toggle" class="schedule-tools-toggle" aria-expanded="false" aria-controls="schedule-tools-list" aria-label="更多日程工具">更多</button>
+                        <div id="schedule-tools-list" class="schedule-links" role="group" aria-label="日程工具">
+                            <span id="schedule-hint">点课程看详情</span>
+                            <button data-schedule-action="wakeup" type="button" aria-haspopup="dialog" aria-controls="wakeup-modal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M7 11H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2h-2"/></svg><span>导入 WakeUp<small>本学期课程 · 链接或 CSV</small></span></button>
+                            <button data-schedule-action="export" type="button" onclick="openCalendarExport('all')" aria-label="导出日历（课程、自习和考试）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-calendar"/></svg><span>导出<span class="calendar-target">日历</span><small>课程、自习和考试 · .ics 文件</small></span></button>
+                            <button data-schedule-action="history" type="button" onclick="showHistoricalSchedule()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-clock"/></svg><span>历年课表<small>按学期查询往年课程</small></span></button>
+                        </div>
                     </div>
                     <div class="schedule-period" role="group" aria-label="切换周次">
                         <button id="schedule-prev-week" type="button" class="week-step" aria-label="上一周" onclick="changeWeek(-1, true)">上周</button>
@@ -476,11 +506,6 @@
                         <div class="agenda-list" aria-live="polite"></div>
                     </section>
                     <section id="schedule-exam-view" class="schedule-exam-panel" aria-label="考试安排" hidden></section>
-                    <div class="schedule-links">
-                        <span id="schedule-hint">点课程看详情</span>
-                        <button data-schedule-action="export" type="button" onclick="openCalendarExport('all')" aria-label="导出日历（课表和考试）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-calendar"/></svg>导出日历</button>
-                        <button data-schedule-action="history" type="button" onclick="showHistoricalSchedule()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-clock"/></svg>历年课表</button>
-                    </div>
                 </div>
             </div>
 
@@ -1060,6 +1085,29 @@
         <p>登录后，打开「更多」中的「反馈建议」即可留言并查看回复。涉及个人信息时请选择「仅自己可见」。请勿发送教务密码。</p>
     {% endcall %}
 
+    <div id="more-account-modal" class="modal mh-account-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="more-account-title">
+        <div class="modal-content">
+            <div class="mh-sheet-header">
+                <h2 id="more-account-title">账号管理</h2>
+                <button id="more-account-close" type="button" class="btn-secondary">关闭</button>
+            </div>
+            <div class="mh-account-body">
+                <dl>
+                    <div><dt>教务账号</dt><dd id="more-account-detail"></dd></div>
+                    <div><dt>登录方式</dt><dd id="more-session-detail"></dd></div>
+                    <div id="more-member-info" hidden><dt>会员状态</dt><dd id="more-member-detail"></dd></div>
+                </dl>
+                <p id="more-account-note" class="mh-note"></p>
+                {% if member_page_enabled | default(true) %}
+                <button type="button" class="mh-option mh-go" onclick="openHomeShortcut('member')">
+                    <span>查看会员权益<small id="more-member-strip-desc">{{ member_summary }}</small></span>
+                </button>
+                {% endif %}
+                <button id="more-account-rebind" class="btn-secondary" type="button">更换绑定账号</button>
+            </div>
+        </div>
+    </div>
+
     <div id="rebind-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="rebind-modal-title"><div class="modal-content"><button class="modal-close" type="button" onclick="closeRebindDialog()" aria-label="关闭">关闭</button><h2 id="rebind-modal-title">重新绑定账号</h2><p class="modal-desc">确认后会解绑当前设备账号，然后重新打开绑定窗口。</p><form id="rebind-form" onsubmit="handleRebind(event)"><button type="submit" class="btn-primary btn-full">确认解绑并重新绑定</button></form><div id="rebind-error" class="error-message"></div></div></div>
 
     <div id="announcement-dialog" class="modal announcement-dialog" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="announcement-dialog-heading"><div class="modal-content announcement-dialog-card"><button id="announcement-dialog-close" class="modal-close" type="button" onclick="closeAnnouncementDialog()" aria-label="关闭">关闭</button><h2 id="announcement-dialog-heading">系统公告</h2><div id="announcement-dialog-scroll" class="announcement-dialog-scroll"><p id="announcement-dialog-status" class="announcement-dialog-status" role="status">加载中...</p><button id="announcement-retry" class="btn-secondary announcement-retry" type="button" onclick="loadAnnouncementsForDialog()" hidden>重试</button><article id="announcement-dialog-article" hidden><div class="announcement-dialog-meta"><time id="announcement-dialog-time"></time><span id="announcement-dialog-position"></span></div><h3 id="announcement-dialog-title"></h3><div id="announcement-dialog-content"></div></article></div><div class="announcement-dialog-footer"><button id="announcement-previous" class="btn-secondary" type="button" onclick="showPreviousAnnouncement()" disabled>上一条</button><button id="announcement-next" class="btn-secondary" type="button" onclick="showNextAnnouncement()" disabled>下一条</button></div></div></div>
@@ -1208,6 +1256,61 @@
     </div>
 
     <div id="course-detail-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="course-detail-name"><div class="course-detail-backdrop" aria-hidden="true"></div><div class="modal-content"><button class="modal-close" type="button" onclick="closeCourseDetail()" aria-label="关闭">关闭</button><h2 id="course-detail-name">课程详情</h2><div id="course-detail-body" class="course-detail-body" role="region" aria-label="课程详细信息" tabindex="0"></div><div class="course-detail-footer"><button id="course-detail-day" class="btn-primary" type="button" hidden>查看当天安排</button><button id="course-detail-close-bottom" type="button" onclick="closeCourseDetail()" aria-label="关闭课程详情">关闭</button></div></div></div>
+
+    <div id="wakeup-modal" class="modal wakeup-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="wakeup-title" aria-describedby="wakeup-summary">
+        <div class="modal-content wakeup-dialog">
+            <div class="wakeup-heading">
+                <div>
+                    <h2 id="wakeup-title">导入 WakeUp</h2>
+                    <p id="wakeup-summary">仅含本学期课程<span id="wakeup-count"></span></p>
+                </div>
+                <button class="modal-close" type="button">关闭</button>
+            </div>
+            <div class="wakeup-body">
+                <section class="wakeup-transfer" aria-labelledby="wakeup-link-title">
+                    <div class="wakeup-meta">
+                        <h3 id="wakeup-link-title">一次性链接</h3>
+                        <span class="wakeup-expiry">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#home-icon-clock"/></svg>
+                            <span id="wakeup-time" role="timer"></span><span>最长 5 分钟</span>
+                        </span>
+                    </div>
+                    <input id="wakeup-url" class="wakeup-link" type="text" aria-labelledby="wakeup-link-title" aria-describedby="wakeup-time" readonly autocomplete="off" spellcheck="false" dir="ltr" hidden>
+                    <div class="wakeup-actions">
+                        <button id="wakeup-generate" class="btn-primary" type="button" aria-describedby="wakeup-help">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></svg>
+                            <span>生成并复制链接</span>
+                        </button>
+                        <button id="wakeup-renew" class="btn-secondary" type="button" title="重新生成后，旧链接将失效" hidden>重新生成</button>
+                    </div>
+                    <p id="wakeup-status" role="status"></p>
+                    <p id="wakeup-help">显示一次或重新生成后失效，请勿转发。</p>
+                </section>
+                <section class="wakeup-guide" aria-labelledby="wakeup-guide-title">
+                    <h3 id="wakeup-guide-title">在 WakeUp 中继续</h3>
+                    <ol role="list">
+                        <li>
+                            <strong>从教务导入</strong> <span aria-hidden="true">→</span> <strong>URP 系统</strong>
+                            <p>选择名称中不带“新”字的入口</p>
+                        </li>
+                        <li>在顶部地址栏粘贴链接并打开</li>
+                        <li>点<strong>「显示课表」</strong>，核对后点<strong>「导入」</strong></li>
+                    </ol>
+                </section>
+                <div class="wakeup-csv">
+                    <div>
+                        <h3>无法识别课表？</h3>
+                        <p>改用「Excel 导入」</p>
+                    </div>
+                    <button id="wakeup-download" class="btn-secondary" type="button">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+                        <span>下载 CSV 课表</span>
+                    </button>
+                </div>
+                <p id="wakeup-file-status" role="status"></p>
+            </div>
+        </div>
+    </div>
 
     <div id="calendar-export-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="calendar-export-title">
         <div class="modal-content calendar-export-modal-content">

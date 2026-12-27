@@ -184,6 +184,7 @@ print(env.get_template('index.html').render(ad={'enabled': False}, grades_requir
         assert.equal(await other.locator('#sidebar-username').textContent(), 'student · 临时');
         assert.equal(await other.evaluate(() => localStorage.getItem('urp_bound_username')), null);
         await page.click('#mobile-nav-more');
+        await page.click('#more-account-manage');
         await page.click('#more-account-rebind');
         await page.click('#ui-confirm-confirm');
         await login.waitFor();
@@ -210,6 +211,7 @@ print(env.get_template('index.html').render(ad={'enabled': False}, grades_requir
             document.getElementById('new-feedback-content').value = '上一账号未提交的私密反馈草稿';
         });
         await page.click('#mobile-nav-more');
+        await page.click('#more-account-manage');
         await page.click('#more-account-rebind');
         await page.click('#ui-confirm-confirm');
         await login.waitFor();
@@ -277,6 +279,7 @@ print(env.get_template('index.html').render(ad={'enabled': False}, grades_requir
         // A pending unbind must also finish before the tab restores server state.
         for (const tab of [page, racer]) {
             await tab.click('#mobile-nav-more');
+            await tab.click('#more-account-manage');
             await tab.click('#more-account-rebind');
         }
         holdUnbind = true;

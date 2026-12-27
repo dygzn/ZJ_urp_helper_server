@@ -1,0 +1,157 @@
+/* 主站导入面板。WakeUp 内置浏览器的独立页面使用 wakeup.css。 */
+@layer components.workspace {
+.modal-content.wakeup-dialog {
+    --export-gutter: clamp(16px, 5vw, 24px);
+    display: flex;
+    flex-direction: column;
+    width: min(480px, 100%);
+    max-width: none;
+    max-height: calc(100dvh - 48px);
+    padding: 0;
+    overflow: hidden;
+    color: var(--ui-ink);
+    font-size: 14px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+.wakeup-dialog :is(h2, h3, p, ol) { margin: 0; }
+.wakeup-dialog h2 { color: var(--ui-ink); font-size: 21px; font-weight: 660; }
+.wakeup-dialog h3 { font-size: 15px; font-weight: 640; letter-spacing: normal; }
+.wakeup-dialog p { color: var(--ui-muted); font-size: 13px; }
+.wakeup-dialog svg {
+    flex: none;
+    width: 17px;
+    height: 17px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.wakeup-heading, .wakeup-meta, .wakeup-csv {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+.wakeup-heading { flex: none; padding: 18px var(--export-gutter) 16px; }
+.wakeup-heading .modal-close { position: static; flex: none; }
+.wakeup-body {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0 var(--export-gutter) var(--export-gutter);
+}
+.wakeup-transfer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    background: var(--ui-surface-soft);
+    border-radius: var(--ui-radius);
+    padding: 14px 16px;
+}
+.wakeup-expiry {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: var(--ui-muted);
+}
+.wakeup-expiry svg { width: 15px; height: 15px; }
+.wakeup-expiry [role="timer"]:not(:empty) { font-weight: 600; color: var(--ui-accent); }
+.wakeup-expiry [role="timer"].is-ending { color: var(--ui-warning); }
+.wakeup-expiry [role="timer"]:empty,
+.wakeup-expiry [role="timer"]:not(:empty) + span,
+.wakeup-transfer [role="status"]:empty { display: none; }
+.wakeup-transfer [role="status"]:not(:empty) + p { margin-top: -5px; }
+.wakeup-link {
+    width: 100%;
+    min-width: 0;
+    padding: 8px 10px;
+    font-size: 16px;
+    user-select: all;
+}
+.wakeup-actions { display: flex; gap: 8px; }
+.wakeup-dialog :is(.btn-primary, .btn-secondary) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-height: 44px;
+    padding-inline: 12px;
+}
+.wakeup-actions .btn-primary { flex: 1; font-size: 15px; }
+.wakeup-transfer p { text-align: center; }
+.wakeup-dialog [role="status"] { color: var(--ui-success); }
+.wakeup-dialog [role="status"].is-error { color: var(--ui-danger); }
+.wakeup-guide { margin-block: 20px; }
+.wakeup-guide ol {
+    list-style: none;
+    padding: 0;
+    margin-top: 12px;
+    counter-reset: step;
+}
+.wakeup-guide li {
+    position: relative;
+    padding-inline-start: 34px;
+    line-height: 23px;
+    counter-increment: step;
+}
+.wakeup-guide li + li { margin-top: 13px; }
+.wakeup-guide li::before {
+    content: counter(step);
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 23px;
+    height: 23px;
+    border-radius: 50%;
+    background: var(--ui-accent-soft);
+    color: var(--ui-accent);
+    text-align: center;
+    font-size: 13px;
+    font-weight: 650;
+}
+.wakeup-guide li:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    inset: 26px auto -10px 11px;
+    border-left: 1px solid var(--ui-line);
+}
+.wakeup-guide strong { font-weight: 620; white-space: nowrap; }
+.wakeup-guide p { margin-top: 1px; line-height: 1.5; }
+.wakeup-csv { padding-top: 16px; border-top: 1px solid var(--ui-line); }
+.wakeup-csv .btn-secondary { flex: none; }
+.wakeup-csv + p:not(:empty) { margin-top: 8px; }
+
+@media (max-width: 768px) {
+    .modal.wakeup-modal { align-items: flex-end; padding: 0; }
+    .modal-content.wakeup-dialog {
+        width: min(100%, 560px);
+        max-height: calc(100dvh - max(16px, env(safe-area-inset-top)));
+        border-radius: var(--ui-radius) var(--ui-radius) 0 0;
+        border-width: 1px 0 0;
+    }
+    .wakeup-body { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
+}
+@media (max-width: 360px), (max-height: 600px) {
+    .wakeup-heading { padding-block: 12px; }
+    .wakeup-transfer { padding: 12px; gap: 8px; }
+    .wakeup-guide { margin-block: 15px; }
+    .wakeup-guide li { padding-inline-start: 30px; }
+    .wakeup-csv { padding-top: 12px; }
+    .wakeup-dialog :is(.btn-primary, .btn-secondary) { padding-inline: 9px; gap: 5px; }
+}
+}
+
+@layer components.appearance {
+:where(html[data-ui-template="glass"]) .wakeup-transfer { background: var(--glass-inset-fill); }
+@media (max-width: 768px) {
+    :where(html[data-ui-template="glass"]) .modal-content.wakeup-dialog {
+        border-radius: var(--glass-dialog-radius) var(--glass-dialog-radius) 0 0;
+    }
+}
+}
+@layer utilities {
+.wakeup-dialog [hidden] { display: none; }
+}

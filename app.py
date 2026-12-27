@@ -15,6 +15,7 @@ from services.temporary_session_service import start_temporary_session_cleanup
 from services.login_rate_limit_service import init_login_rate_limiting
 from routes.auth_routes import auth_bp
 from routes.data_routes import data_bp
+from routes.wakeup_routes import wakeup_bp
 from routes.admin_routes import admin_bp
 from routes.member_routes import member_bp
 from routes.misc_routes import misc_bp
@@ -137,6 +138,7 @@ init_activity_tracking(app)
 # 注册所有 Blueprint
 app.register_blueprint(auth_bp)
 app.register_blueprint(data_bp)
+app.register_blueprint(wakeup_bp)
 app.register_blueprint(admin_bp)
 app.register_blueprint(member_bp)
 app.register_blueprint(misc_bp)

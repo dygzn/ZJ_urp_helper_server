@@ -5,6 +5,7 @@ import { closeUiModal, openUiModal } from './ui.js';
 const resources = pageResources('announcements');
 let initialized = false;
 let indicatorRequest = null;
+let dialogLoadId = 0;
 let announcementUnreadCount = 0;
 let chatHasUnread = false;
 
@@ -35,7 +36,16 @@ export function updateAnnouncementIndicator(items = state.announcementItems) {
     announcementUnreadCount = unreadCount;
     updateMoreIndicator();
     const count = document.getElementById('mobile-announcement-count');
-    if (count) count.textContent = unreadCount > 0 ? `${unreadCount} 条未读` : '';
+    if (count) {
+        count.hidden = !unreadCount;
+        count.textContent = unreadCount > 0 ? `${unreadCount} 条未读` : '';
+    }
+    const preview = document.getElementById('mobile-announcement-preview');
+    if (preview) {
+        const first = items.find(item => !item.is_read) || items[0];
+        preview.textContent = String(first?.title ?? '').trim();
+        preview.hidden = !preview.textContent;
+    }
 }
 
 export function setChatUnreadIndicator(unread) {
@@ -65,6 +75,7 @@ export function rememberAnnouncements(items) {
 export function loadAnnouncementIndicator() {
     if (indicatorRequest) return indicatorRequest;
     const operation = resources.capture();
+    const initialLoadId = dialogLoadId;
     indicatorRequest = (async () => {
         try {
             const response = await operation.wait(resources.api.request('/api/announcements', {
@@ -72,7 +83,7 @@ export function loadAnnouncementIndicator() {
                 cache: 'no-store',
             }));
             const data = await operation.wait(response.json());
-            if (data.success && state.uiModalState.activeModal?.id !== 'announcement-dialog') {
+            if (data.success && initialLoadId === dialogLoadId && state.uiModalState.activeModal?.id !== 'announcement-dialog') {
                 rememberAnnouncements(data.announcements || []);
             }
         } catch (error) {
@@ -87,6 +98,7 @@ export async function openAnnouncementDialog() {
     const operation = resources.capture();
     const modal = document.getElementById('announcement-dialog');
     if (!modal) return;
+    document.getElementById('announcement-trigger')?.focus?.({preventScroll:true});
     openUiModal(modal, { initialFocusSelector: '#announcement-dialog-close' });
     await operation.wait(loadAnnouncementsForDialog());
 }
@@ -95,8 +107,18 @@ export function closeAnnouncementDialog() {
     closeUiModal(document.getElementById('announcement-dialog'));
 }
 
+// 关闭后才返回的请求不得把用户没有看过的公告标为已读。
+export function cancelAnnouncementDialogLoad() {
+    dialogLoadId++;
+}
+
 export async function loadAnnouncementsForDialog() {
     const operation = resources.capture();
+    const requestId = ++dialogLoadId;
+    const fromMore = document.getElementById('mobile-announcement-slot')?.contains?.(
+        document.getElementById('announcement-trigger')
+    );
+    const preview = fromMore && (state.announcementItems.find(item => !item.is_read) || state.announcementItems[0]);
     const status = document.getElementById('announcement-dialog-status');
     const article = document.getElementById('announcement-dialog-article');
     const retry = document.getElementById('announcement-retry');
@@ -110,21 +132,26 @@ export async function loadAnnouncementsForDialog() {
     retry.hidden = true;
     previous.disabled = true;
     next.disabled = true;
+    next.textContent = '下一条';
 
     try {
         const response = await operation.wait(resources.fetch('/api/announcements', {
             headers: { 'X-Device-ID': getDeviceId() },
         }));
         const data = await operation.wait(response.json());
+        if (requestId !== dialogLoadId) return;
         if (!data.success) throw new Error(data.message || '公告加载失败');
         const items = rememberAnnouncements(data.announcements || []);
         if (items.length === 0) {
             status.textContent = '暂无公告';
             return;
         }
-        await operation.wait(showAnnouncementAt(0));
+        // 加载弹窗期间可能有新公告发布，优先打开用户刚刚点到的标题。
+        let index = fromMore ? items.findIndex(item => item.id === preview?.id) : 0;
+        if (index < 0) index = items.findIndex(item => !item.is_read);
+        await operation.wait(showAnnouncementAt(Math.max(0, index)));
     } catch (error) {
-        if (error?.name === 'AbortError') return;
+        if (error?.name === 'AbortError' || requestId !== dialogLoadId) return;
         console.error('加载公告失败:', error);
         status.textContent = '公告加载失败，请重试';
         retry.hidden = false;
@@ -149,7 +176,10 @@ export async function showAnnouncementAt(index) {
     document.getElementById('announcement-dialog-content').textContent = String(item.content ?? '');
     document.getElementById('announcement-dialog-position').textContent = `${index + 1} / ${state.announcementItems.length}`;
     document.getElementById('announcement-previous').disabled = index === 0;
-    document.getElementById('announcement-next').disabled = index === state.announcementItems.length - 1;
+    const next = document.getElementById('announcement-next');
+    const following = state.announcementItems[index + 1];
+    next.disabled = !following;
+    next.textContent = state.currentPage === 'more' && following && !following.is_read ? '下一条未读' : '下一条';
     if (scroll) scroll.scrollTop = 0;
     await operation.wait(markAnnouncementRead(item));
 }

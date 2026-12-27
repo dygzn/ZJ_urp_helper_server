@@ -1,5 +1,6 @@
 import { pageResources } from './lifecycle.js';
 import { state, store } from './store.js';
+import { initializeMoreAccount } from './more.js';
 import { focusUiElement, syncUiOverlay, toggleUiClass } from './ui.js';
 import { focusCurrentPage, switchPage } from './router.js';
 const resources = pageResources('navigation');
@@ -20,15 +21,17 @@ export function initMobileWorkspaceLayout() {
     const query = window.matchMedia?.('(max-width: 768px)');
     const announcement = document.getElementById('announcement-trigger');
     const announcementSlot = document.getElementById('mobile-announcement-slot');
-    const moreUsername = document.getElementById('more-account-name');
+    initializeMoreAccount(resources);
     const header = announcement?.parentElement;
     if (!query || !header) return;
     const sync = () => {
         closeSidebar({ restoreFocus: false });
         if (query.matches) {
             if (announcement && announcementSlot) announcementSlot.append(announcement);
+            announcement.setAttribute?.('aria-describedby', 'mobile-announcement-preview');
         } else {
             if (announcement) header.append(announcement);
+            announcement.removeAttribute?.('aria-describedby');
         }
     };
     query.addEventListener?.('change', sync);
@@ -41,7 +44,6 @@ export function initMobileWorkspaceLayout() {
         const displayName = loggedIn
             ? `${state.currentUsername}${state.temporarySessionExpiresAt ? ' · 临时' : ''}`
             : '访客';
-        if (moreUsername) moreUsername.textContent = displayName;
         const desktopAccount = document.querySelector?.('.desktop-account');
         if (desktopAccount) {
             desktopAccount.textContent = loggedIn ? displayName : '登录账号';
@@ -50,18 +52,6 @@ export function initMobileWorkspaceLayout() {
         const rebindBtn = document.querySelector?.('.sidebar-footer .rebind-btn');
         if (rebindBtn) {
             rebindBtn.textContent = loggedIn ? '换绑账号' : '登录账号';
-        }
-        const moreRebindBtn = document.getElementById('more-account-rebind');
-        if (moreRebindBtn) {
-            moreRebindBtn.textContent = loggedIn ? '换绑' : '登录';
-            moreRebindBtn.setAttribute('aria-label', loggedIn ? '换绑教务账号' : '登录教务账号');
-        }
-        if (!loggedIn) {
-            const moreMember = document.getElementById('more-account-member');
-            if (moreMember) {
-                moreMember.hidden = true;
-                moreMember.textContent = '';
-            }
         }
     };
     syncAccount();
@@ -173,6 +163,11 @@ export function initializeNavigation() {
             if (pageName === 'schedule' && state.currentPage === 'schedule') {
                 closeSidebar({ restoreFocus: false });
                 focusCurrentPage('schedule');
+                return;
+            }
+            if (pageName === 'exams') {
+                focusUiElement(this);
+                switchPage(pageName);
                 return;
             }
             switchPage(pageName, { returnToMore: this.id === 'more-chat-entry' });

@@ -80,12 +80,30 @@ async function checkActions() {
             if (process.env.MENU_OUTPUT) await page.screenshot({path:path.join(process.env.MENU_OUTPUT, name+'.png')});
         };
         const assertWeekActions = async () => {
-            for (const control of [view('week'),view('day'),view('exams'),updateSchedule,
-                page.locator('[data-schedule-action="export"]'),page.locator('[data-schedule-action="history"]')]) {
+            const mobile = page.viewportSize().width <= 768;
+            const toggle = page.locator('#schedule-tools-toggle');
+            const links = page.locator('#schedule-tools-list');
+            for (const control of [view('week'),view('day'),view('exams'),updateSchedule]) {
                 assert.ok(await control.isVisible(), await control.textContent());
             }
             assert.ok(await update.isHidden());
-            assert.ok(await page.locator('#schedule-action-menu').isHidden());
+            assert.equal(await toggle.isVisible(), mobile);
+            assert.equal(await links.isHidden(), mobile);
+            if (mobile) {
+                await toggle.click();
+                assert.ok(await links.locator('button').first().evaluate(el => el === document.activeElement));
+            }
+            for (const action of ['wakeup', 'export', 'history']) {
+                assert.ok(await links.locator(`[data-schedule-action="${action}"]`).isVisible(), action);
+            }
+            if (mobile) {
+                await page.keyboard.press('Escape');
+                assert.ok(await links.isHidden());
+                assert.ok(await toggle.evaluate(el => el === document.activeElement));
+                await toggle.click();
+                await view('week').click();
+                assert.ok(await links.isHidden(), '点菜单外收起，不切换视图');
+            }
         };
         await assertWeekActions();
         await capture('desktop');

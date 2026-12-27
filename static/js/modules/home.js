@@ -8,12 +8,18 @@ const resources = pageResources('home');
 const memberPreviewResources = pageResources('home-member-preview');
 let memberPreviewInitialized = false;
 let memberPreviewUsername = null;
+let memberPreviewVersion = 0;
 
 export function mountHome() {
     if (!memberPreviewInitialized) {
         // The account card remains available after leaving home.
         store.subscribe((_state, key) => {
             if (key === 'currentUsername' || key === 'isGuestMode') loadHomeMemberPreview();
+            // 会员页加载期间会短暂置空状态，同账号保留已确认的结果，换号时单独清空。
+            if (key === 'currentMemberStatus' && state.currentMemberStatus) {
+                memberPreviewVersion++;
+                applyMemberPreviewUi(state.currentMemberStatus);
+            }
         });
         memberPreviewInitialized = true;
     }
@@ -453,40 +459,37 @@ export function applyMemberPreviewUi(memberData) {
     }
 
     const moreMember = document.getElementById('more-account-member');
+    const moreExpiry = document.getElementById('more-member-expiry');
     const stripTitle = document.getElementById('more-member-strip-title');
     const stripDesc = document.getElementById('more-member-strip-desc');
+    const memberInfo = document.getElementById('more-member-info');
+    const memberDetail = document.getElementById('more-member-detail');
+    const known = !isGuest && typeof memberData?.is_member === 'boolean';
+    const level = !known ? '会员权益' : memberData.invalid_expiry ? '有效期待核对'
+        : active ? typeName : expired ? '会员已到期' : '普通用户';
     if (moreMember) {
-        moreMember.className = 'more-account-member';
-        if (active) {
-            moreMember.hidden = false;
-            moreMember.classList.add('is-active');
-            moreMember.textContent = expireDate ? `${typeName} · 至 ${expireDate}` : typeName;
-        } else if (expired) {
-            moreMember.hidden = false;
-            moreMember.classList.add('is-expired');
-            moreMember.textContent = '会员已到期';
-        } else if (!isGuest) {
-            moreMember.hidden = false;
-            moreMember.textContent = '普通用户';
-        } else {
-            moreMember.hidden = true;
-            moreMember.textContent = '';
-        }
+        moreMember.hidden = isGuest;
+        moreMember.textContent = level;
     }
-    if (stripTitle && stripDesc) {
+    if (moreExpiry) {
+        moreExpiry.textContent = active ? (expireDate ? `${expireDate} 到期` : '') : '3 元 / 180 天';
+    }
+    if (stripTitle) {
+        stripTitle.textContent = active ? '续费与邀请' : expired ? '续费会员' : known ? '会员权益' : '查看权益';
+    }
+    if (stripDesc) {
         stripDesc.dataset.defaultCopy ??= stripDesc.textContent;
-        if (active) {
-            stripTitle.textContent = '会员与邀请返佣';
-            stripDesc.textContent = '续费顺延有效期，邀请同学享返现';
-        } else {
-            stripTitle.textContent = expired ? '续费会员 · 3 元 / 180 天' : '开通会员 · 3 元 / 180 天';
-            stripDesc.textContent = stripDesc.dataset.defaultCopy;
-        }
+        stripDesc.textContent = active ? '续费顺延有效期，邀请同学享返现' : stripDesc.dataset.defaultCopy;
+    }
+    if (memberInfo && memberDetail) {
+        memberInfo.hidden = !known;
+        memberDetail.textContent = known ? (active && expireDate ? `${level} · ${expireDate} 到期` : level) : '';
     }
 }
 
 export async function loadHomeMemberPreview() {
     const operation = memberPreviewResources.activate();
+    const version = memberPreviewVersion;
     const username = state.isGuestMode ? null : state.currentUsername;
     if (memberPreviewUsername !== username) {
         memberPreviewUsername = username;
@@ -505,10 +508,10 @@ export async function loadHomeMemberPreview() {
         });
         if (!response.ok) return;
         const payload = await response.json();
-        if (generation !== state.academicCacheGeneration || state.isGuestMode || username !== state.currentUsername) return;
+        if (generation !== state.academicCacheGeneration || version !== memberPreviewVersion
+            || state.isGuestMode || username !== state.currentUsername) return;
         if (payload?.success && payload.data) {
             state.currentMemberStatus = payload.data;
-            applyMemberPreviewUi(payload.data);
         }
     } catch {
         // 会员预览暂不可用时保留当前显示。

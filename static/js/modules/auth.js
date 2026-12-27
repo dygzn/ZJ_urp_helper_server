@@ -655,16 +655,20 @@ export async function showRebindDialog() {
         return;
     }
     const operation = resources.capture();
+    const temporary = Boolean(state.temporarySessionExpiresAt);
+    const generation = state.academicCacheGeneration;
     const confirmed = await operation.wait(requestUiConfirmation({
-        title: '重新绑定账号',
-        message: '解绑后需要重新输入新账号密码，确定继续吗？',
-        confirmText: '继续解绑',
+        title: temporary ? '退出本次登录' : '更换绑定账号',
+        message: temporary
+            ? '将结束这台设备的临时登录并返回登录页。再次使用时需要重新登录。'
+            : '将解除这台设备与当前教务账号的绑定并返回登录页。更换账号需要重新输入学号和密码。',
+        confirmText: temporary ? '确认退出' : '继续解绑',
         danger: true,
     }));
-    if (!confirmed) {
-        return;
-    }
+    if (!confirmed) return false;
+    if (generation !== state.academicCacheGeneration || temporary !== Boolean(state.temporarySessionExpiresAt)) return;
     await operation.wait(unbindForRebind());
+    return true;
 }
 
 export function closeRebindDialog() {

@@ -213,6 +213,9 @@ def start_temporary_session_cleanup():
                     scan_orphans = now >= next_orphan_scan
                     cleanup_expired_sessions(scan_orphans=scan_orphans)
                     if scan_orphans:
+                        # 和链接签发分开提交，避免清理范围与其他设备的写入互相等待。
+                        with get_db() as conn:
+                            conn.execute('DELETE FROM wakeup_links WHERE expires_at <= ?', (int(time.time()),))
                         next_orphan_scan = now + 300
                 except Exception:
                     # 临时数据库故障时，下轮继续；鉴权入口仍会检查到期时间。

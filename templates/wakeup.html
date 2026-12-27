@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta name="theme-color" content="#fafafa">
+    <title>个人课表 · URP 教务助手</title>
+    <script src="{{ static_versioned('js/appearance.js') }}"></script>
+    <link rel="stylesheet" href="{{ static_versioned('css/layers.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/taste-theme.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/wakeup.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/liquid-glass.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/natural-themes.css') }}">
+    {% if landing %}<script defer src="{{ static_versioned('js/wakeup-landing.js') }}"></script>{% endif %}
+</head>
+<body>
+    <main class="{{ 'preview' if rows else 'confirmation' }}">
+        <header>
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+                <path d="M8 2v3M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/>
+                <path d="M3 9h18M8 13h.01M12 13h.01M16 13h.01M8 17h.01M12 17h.01M16 17h.01"/>
+            </svg>
+            URP 教务助手
+        </header>
+        {% if rows %}
+        <div class="preview-title">
+            <h1>本学期个人课表</h1>
+            <span>共 {{ rows|length }} 条安排</span>
+        </div>
+        <div class="next-step">
+            <strong>核对后点 WakeUp 右下角「导入」</strong>
+            <p>导入后请检查开学日期和每节课的作息。</p>
+        </div>
+        <p>链接已使用，请勿刷新。<span>识别失败可回网站下载 CSV。</span></p>
+        <div class="sheet" tabindex="0" role="region" aria-label="本学期课程">
+            {# 旧 URP 解析器按完整 class 值和中文表头定位。每行提供完整字段，不合并单元格。 #}
+            <table class="displayTag" id="user">
+                <thead><tr>
+                    {% for label in ['课程名', '教师', '周次', '星期', '节次', '节数', '教学楼', '教室'] %}
+                    <th class="sortable" scope="col">{{ label }}</th>
+                    {% endfor %}
+                </tr></thead>
+                <tbody>
+                    {% for row in rows %}
+                    <tr class="{{ loop.cycle('odd', 'even') }}" data-time="周{{ '一二三四五六日'[row.day - 1] }} · 第 {{ row.start }}{% if row.start != row.end %}–{{ row.end }}{% endif %} 节">
+                        <td>{{ row.name }}</td><td>{{ row.teacher }}</td>
+                        <td>{{ row.urp_weeks }}</td><td>{{ row.day }}</td>
+                        <td>{{ row.start }}</td><td>{{ row.end - row.start + 1 }}</td>
+                        <td></td><td>{{ row.location }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% elif landing %}
+        <h1>导入 WakeUp 课程表</h1>
+        <p id="notice" role="status">课表仅显示一次，请在 WakeUp 内继续。</p>
+        <form method="post" action="{{ url_for('wakeup.show_schedule', actionType=6) }}" autocomplete="off">
+            <input type="hidden" name="ticket">
+            <button type="submit" aria-describedby="notice" disabled>显示课表</button>
+            <p>核对后点 WakeUp 右下角「导入」。</p>
+        </form>
+        <noscript>请启用 JavaScript，或回到网站下载 CSV 文件。</noscript>
+        <aside>
+            <h2>在其他浏览器打开了链接？</h2>
+            <p>在 WakeUp 选择<span>「从教务导入」</span>→<span>「URP 系统」</span>，把原链接粘贴到顶部地址栏。</p>
+        </aside>
+        {% else %}
+        <h1>链接已失效</h1>
+        <p>链接可能已使用或过期，也可能是账号或课表发生了变化。</p>
+        <aside>
+            <h2>重新导入课表</h2>
+            <p>回到教务助手的「日程表」，在周课表中点「导入 WakeUp」重新生成链接，或下载 CSV 文件。手机端请先点右上角「更多」。</p>
+        </aside>
+        {% endif %}
+    </main>
+</body>
+</html>

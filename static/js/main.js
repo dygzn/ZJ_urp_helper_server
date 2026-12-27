@@ -7,6 +7,7 @@ import * as grades from './modules/grades.js?v=7';
 import * as home from './modules/home.js';
 import * as exams from './modules/exams.js';
 import * as calendar from './modules/calendar.js';
+import { initializeWakeup } from './modules/wakeup.js';
 import * as ui from './modules/ui.js';
 import * as navigation from './modules/navigation.js';
 import * as announcements from './modules/announcements.js';
@@ -52,6 +53,7 @@ router.registerPage('course-selection', { mount: courseSelection.mountCourseSele
 router.registerPage('chat', { mount: mountChat, unmount: unmountChat });
 
 ui.registerModalCleanup('exams-modal', exams.unmountExams);
+ui.registerModalCleanup('announcement-dialog', announcements.cancelAnnouncementDialogLoad);
 ui.registerModalCleanup('grade-record-modal', grades.releaseGradeRecords);
 ui.registerModalCleanup('semester-picker-modal', grades.cancelGradePicker);
 ui.registerModalCleanup('exam-picker-modal', grades.cancelGradePicker);
@@ -59,6 +61,7 @@ ui.registerModalCleanup('calendar-export-modal', calendar.unmountCalendar);
 
 function start() {
     ui.initializeUI();
+    initializeWakeup();
     auth.initializeAuth();
     auth.initializeLoginPage();
     navigation.initializeNavigation();

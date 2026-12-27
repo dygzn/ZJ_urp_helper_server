@@ -38,6 +38,7 @@ Thumbs.db
 !/tests/test_course_selection_ui.js
 !/tests/test_home_events.js
 !/tests/browser_home_agenda.cjs
+!/tests/browser_more_hub.cjs
 !/tests/test_home_agenda.py
 !/tests/test_schedule_navigation.js
 !/tests/browser_schedule_views.cjs
@@ -78,6 +79,9 @@ Thumbs.db
 !/tests/test_study_home.py
 !/tests/test_study_storage.py
 !/tests/test_study_export.js
+!/tests/test_wakeup_schedule.py
+!/tests/test_wakeup_routes.py
+!/tests/browser_wakeup.cjs
 !/tests/test_study_sync.py
 !/tests/test_study_preview.py
 !/tests/test_study_grid.js

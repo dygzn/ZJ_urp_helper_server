@@ -194,7 +194,7 @@ async function checkViews(page) {
     await back.tap();
     await waitWeek(7);
 
-    // At 320px width the footer remains reachable without leaving the day view.
+    // 手机按天视图通过顶部更多打开工具，关闭后回到可见入口。
     await page.setViewportSize({width:320,height:568});
     await page.evaluate(() => {
         document.documentElement.dataset.uiTemplate = 'garden';
@@ -203,16 +203,21 @@ async function checkViews(page) {
     await view('day').tap();
     await row('数据结构与算法').waitFor();
     assert.ok(await agenda.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    const tools = page.locator('#schedule-tools-toggle');
     const history = page.locator('[data-schedule-action="history"]');
-    await history.click();
+    await tools.tap();
+    await history.tap();
     await page.locator('#historical-schedule-body').getByText('历史课程').waitFor();
-    await closeModal('#historical-schedule-modal', history);
+    await closeModal('#historical-schedule-modal', tools);
+    assert.ok(await history.isHidden());
     const exportAction = page.locator('[data-schedule-action="export"]');
-    await exportAction.click();
+    await tools.tap();
+    await exportAction.tap();
     const modal = page.locator('#calendar-export-modal');
     await modal.waitFor();
     assert.match(await modal.innerText(), /课表.*自习.*考试/s);
-    await closeModal('#calendar-export-modal', exportAction);
+    await closeModal('#calendar-export-modal', tools);
+    assert.ok(await agenda.isVisible());
     scheduleStale = true;
     await page.evaluate(() => refreshScheduleDisplay(7));
     await view('exams').tap();

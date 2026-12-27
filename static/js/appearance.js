@@ -18,6 +18,17 @@
     const canvasColor = themeMeta?.content || '#fafafa';
     const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
 
+    function syncMoreAppearance() {
+        const label = document.getElementById('more-appearance-name');
+        if (!label) return;
+        const template = templates.find(item => item.id === root.dataset.uiTemplate) || templates[0];
+        const modes = { light: '明', dark: '暗', system: '跟随系统' };
+        label.textContent = template.name;
+        document.getElementById('more-appearance-trigger')?.setAttribute(
+            'aria-label', `外观，${template.name}，${modes[root.dataset.uiColorMode] || modes.system}`
+        );
+    }
+
     function syncThemeColor(choice) {
         const dark = root.dataset.colorScheme ? root.dataset.colorScheme === 'dark' : systemDark.matches;
         if (themeMeta) themeMeta.content = dark ? '#000000'
@@ -43,6 +54,7 @@
         const mode = colorModes.includes(value) ? value : 'system';
         root.dataset.uiColorMode = mode;
         syncResolvedScheme();
+        syncMoreAppearance();
         if (persist) {
             try { localStorage.setItem(colorStorageKey, mode); } catch (_) { /* 存储不可用时仍即时生效。 */ }
         }
@@ -64,6 +76,7 @@
         const choice = choices.includes(value) ? value : 'workspace';
         root.dataset.uiTemplate = choice;
         syncThemeColor(choice);
+        syncMoreAppearance();
         if (persist) {
             try { localStorage.setItem(storageKey, choice); } catch (_) { /* 浏览器禁止存储时仍可临时切换 */ }
         }
@@ -92,6 +105,7 @@
         const app = document.body.classList.contains('urp-app');
         const admin = document.body.classList.contains('urp-admin');
         if (!app && !admin) return;
+        syncMoreAppearance();
 
         const triggers = app
             ? [createTrigger(document.querySelector('.header'), 'appearance-trigger-header'),
@@ -134,6 +148,7 @@
         }
         triggers.filter(Boolean).forEach(button => button.addEventListener('click', () => {
             returnFocus = button;
+            dialog.classList.toggle('appearance-from-more', button.id === 'more-appearance-trigger');
             applyChoice(root.dataset.uiTemplate, false);
             applyColorMode(root.dataset.uiColorMode, false);
             dialog.showModal();

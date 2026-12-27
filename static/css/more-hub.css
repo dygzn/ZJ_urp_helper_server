@@ -1,0 +1,552 @@
+@layer components.workspace {
+    .more-page.mh-app {
+        --mh-inset: 15px;
+        --mh-gap: 11px;
+        --mh-divider: var(--ui-line);
+        width: 100%;
+        min-width: 0;
+        font: 14px/1.45 var(--ui-font);
+        font-variant-numeric: tabular-nums;
+        color: var(--ui-ink);
+    }
+    @supports (color: color-mix(in srgb, red, blue)) {
+        .mh-app.more-page { --mh-divider: color-mix(in srgb, var(--ui-line) 75%, transparent); }
+    }
+    .mh-app :is(button, a) {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        min-width: 0;
+        min-height: 44px;
+        padding: 0;
+        margin: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        color: inherit;
+        text-align: left;
+        text-decoration: none;
+        font: 560 14px/1.4 var(--ui-font);
+        font-variant-numeric: tabular-nums;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        appearance: none;
+        cursor: pointer;
+        touch-action: manipulation;
+        scroll-margin-block-end: calc(88px + env(safe-area-inset-bottom));
+    }
+    .mh-app :is(button, a):focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -3px; }
+    .mh-app :is(button, a):active { opacity: .7; }
+    .mh-app button:disabled { opacity: .5; cursor: default; }
+    .mh-app :is(svg, .nav-icon) {
+        width: 20px;
+        height: 20px;
+        flex: none;
+        margin: 0;
+        color: var(--ui-accent);
+        stroke: currentColor;
+        stroke-width: 1.8;
+    }
+    .mh-top, .mh-sheet-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+    }
+    .mh-top { margin-bottom: 11px; }
+    .mh-app .mh-top h2 {
+        margin: 0;
+        color: var(--ui-ink);
+        font-size: 22px;
+        font-weight: 680;
+        line-height: 1.25;
+        letter-spacing: normal;
+    }
+    .mh-app .mh-look {
+        gap: 6px;
+        padding-inline: 12px;
+        border-radius: var(--ui-radius-sm);
+        background: var(--ui-surface);
+        border: 1px solid var(--ui-line);
+        color: var(--ui-accent);
+        box-shadow: none;
+    }
+    .mh-app .mh-look svg { width: 17px; height: 17px; }
+    .mh-chosen { margin-left: 3px; font-size: 12px; font-weight: 450; color: var(--ui-muted); }
+    .mh-app .more-section { margin-top: 17px; }
+    .mh-app .more-section h3 {
+        margin: 0 2px 8px;
+        font-size: 16px;
+        line-height: 1.4;
+        font-weight: 650;
+        color: var(--ui-ink);
+        letter-spacing: normal;
+    }
+    .mh-app :is(.mh-group, .mh-admin) {
+        background: var(--ui-surface);
+        box-shadow: var(--natural-panel-shadow, none);
+        border-radius: var(--ui-radius);
+        border: 1px solid var(--ui-line);
+        overflow: clip;
+    }
+    .mh-app .mh-go::after, .mh-account-body .mh-option::after {
+        content: "";
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        flex: none;
+        transform: rotate(-45deg);
+        border: solid var(--ui-muted);
+        border-width: 0 1.5px 1.5px 0;
+        margin: 0 2px 0 1px;
+        opacity: .8;
+    }
+    .mh-app .mh-row, .mh-app .mobile-announcement-slot .announcement-trigger {
+        display: flex;
+        position: relative;
+        justify-content: flex-start;
+        align-items: center;
+        width: 100%;
+        min-height: 51px;
+        height: auto;
+        padding: 11px var(--mh-inset);
+        gap: var(--mh-gap);
+        font-size: 15px;
+        color: var(--ui-ink);
+    }
+    .mh-app .mh-grow, .mh-account-text {
+        min-width: 0;
+        flex: 1;
+    }
+    .mh-app .mh-grow b { font-weight: 585; }
+    .mh-app .mh-grow small, .mh-app .mh-pair small, .mh-binding {
+        display: block;
+        font-size: 12px;
+        color: var(--ui-muted);
+        line-height: 1.4;
+        font-weight: 430;
+        margin-top: 3px;
+    }
+    .mh-app :is(.mh-secondary, .mh-count, .mh-chatstatus) {
+        flex: none;
+        font-size: 13px;
+        font-weight: 450;
+        color: var(--ui-muted);
+    }
+
+    /* 账号保留完整的显示/隐藏操作，长账号和临时登录时间可以自然换行。 */
+    .mh-person {
+        display: flex;
+        align-items: center;
+        padding: 8px var(--mh-inset) 14px;
+        gap: 12px;
+    }
+    .mh-avatar {
+        display: grid;
+        place-items: center;
+        flex: none;
+        width: 46px;
+        height: 46px;
+        margin-top: 6px;
+        border-radius: var(--ui-radius);
+        background: var(--ui-accent-soft);
+    }
+    .mh-app .mh-avatar svg { width: 24px; height: 24px; }
+    .mh-app .mh-id { max-width: 100%; justify-content: flex-start; }
+    .mh-id b { font-size: 18px; font-weight: 655; line-height: 1.25; letter-spacing: .3px; }
+    .mh-id small { flex: none; font-size: 12px; color: var(--ui-accent); font-weight: 500; }
+    .mh-binding { margin-top: -3px; overflow-wrap: anywhere; }
+    .mh-app .mh-account-link {
+        flex: none;
+        margin-top: 6px;
+        white-space: nowrap;
+        font-size: 13px;
+        color: var(--ui-accent);
+    }
+    .mh-app .mh-member {
+        min-height: 49px;
+        background: var(--ui-accent-soft);
+        background: color-mix(in srgb, var(--ui-accent-soft) 59%, transparent);
+        border-top: 1px solid var(--mh-divider);
+        font-size: 14px;
+    }
+    .mh-member .mh-grow {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: 2px 8px;
+    }
+    .mh-member .mh-grow .mh-expire { margin: 0; }
+
+    /* 公告按钮会移回桌面页头，文字和消息状态只在移动端容器内布局。 */
+    .mh-app .mobile-announcement-slot:empty { display: none; }
+    .mh-app .announcement-trigger { margin: 0; border: 0; background: transparent; }
+    .mh-app .announcement-label { min-width: 0; flex: 1; text-align: left; }
+    .mh-app .announcement-label .mh-preview {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+    }
+    .mh-app .announcement-trigger .announcement-unread-dot,
+    .mh-app .mh-count:empty, .mh-app .mh-preview:empty,
+    .mh-app .chat-entry-dot, .mh-app .mh-chatstatus { display: none; }
+    .mh-app .mh-count:not(:empty) {
+        margin-left: auto;
+        padding: 3px 8px;
+        background: var(--ui-accent-soft);
+        color: var(--ui-accent);
+        border-radius: var(--ui-radius-sm);
+        font-size: 12px;
+        font-weight: 600;
+    }
+    .mh-messages .chat-entry-dot:not([hidden]) + .mh-chatstatus {
+        display: inline;
+        color: var(--ui-accent);
+        font-weight: 550;
+    }
+    .mh-messages > .mh-row:not(:first-child)::before {
+        content: "";
+        position: absolute;
+        inset: 0 var(--mh-inset) auto calc(var(--mh-inset) + 20px + var(--mh-gap));
+        height: 1px;
+        background: var(--mh-divider);
+    }
+    .mh-app .mh-admin { margin-top: 14px; }
+
+    /* 同一工具面板内，四个教务入口在上，教室查询和自习功能并排在下。 */
+    .mh-app .mh-tools { display: block; }
+    .mh-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        padding: 6px 4px;
+    }
+    .mh-app .mh-tools .more-feature {
+        margin: 0;
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        font-size: 14px;
+        color: var(--ui-ink);
+    }
+    .mh-app .mh-grid .more-feature {
+        display: flex;
+        flex-direction: column;
+        min-height: 70px;
+        gap: 8px;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+    }
+    .mh-tools .more-feature-top {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 3px;
+        padding: 0;
+        margin: 0;
+    }
+    .mh-app .mh-tools .more-feature strong { font-size: inherit; font-weight: 585; }
+    .mh-app .mh-grid .nav-icon { width: 22px; height: 22px; color: var(--ui-accent); }
+    .mh-grid .home-feature-badge {
+        font-size: 11px;
+        font-weight: 450;
+        color: var(--ui-muted);
+        background: transparent;
+        padding: 0;
+        border: 0;
+    }
+    .mh-app.is-member-unlocked .home-feature-badge { display: none; }
+    .mh-app .mh-grid small, .mh-app .more-arrow { display: none; }
+    .mh-pair, .mh-access {
+        position: relative;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .mh-pair { border-top: 1px solid var(--mh-divider); }
+    .mh-pair::after, .mh-access:has(button + button:not([hidden]))::after {
+        content: "";
+        position: absolute;
+        inset: 20% auto 20% 50%;
+        width: 1px;
+        background: var(--mh-divider);
+        pointer-events: none;
+    }
+    .mh-app .mh-pair .more-feature {
+        display: grid;
+        grid-template-columns: auto minmax(0, max-content);
+        grid-template-rows: auto auto;
+        align-content: center;
+        align-items: center;
+        justify-content: center;
+        gap: 1px 10px;
+        min-height: 76px;
+        padding: 5px;
+        text-align: left;
+    }
+    .mh-pair .more-feature-top { grid-row: 1 / span 2; }
+    .mh-app .mh-pair :is(.home-shortcut-icon, svg) { color: var(--ui-accent); width: 20px; height: 20px; }
+    .mh-app .mh-pair .more-feature small { display: block; margin: 0; }
+    .mh-app .mh-access button { min-height: 55px; gap: 9px; }
+    .mh-access:has(button + button[hidden]) { grid-template-columns: minmax(0, 1fr); }
+    .mh-app .mh-access svg { width: 18px; height: 18px; }
+    @media (hover: hover) {
+        .mh-app :is(.mh-row, .mh-tools .more-feature, .mh-access button, .announcement-trigger):hover {
+            background-color: var(--ui-accent-soft);
+        }
+        .mh-app .mh-account-link:hover { text-decoration: underline; }
+    }
+    /* 从手机横向展开后，外观和公告控件已移回页头。 */
+    @media (min-width: 769px) {
+        .mh-app .mh-look { display: none; }
+        .mh-app .mh-top h2 { font-size: var(--ui-text-title); }
+        .mh-messages .mobile-announcement-slot:empty + .mh-row::before,
+        .mh-messages .mobile-announcement-slot:empty + [hidden] + .mh-row::before { display: none; }
+    }
+    @media (max-width: 370px) {
+        .mh-app.more-page { --mh-inset: 11px; --mh-gap: 8px; }
+        .mh-person { gap: 8px; }
+        .mh-avatar { width: 38px; height: 38px; border-radius: var(--ui-radius-sm); }
+        .mh-id b { font-size: 16px; }
+        .mh-app .mh-account-link, .mh-app .mh-secondary { font-size: 12px; }
+        .mh-app .mh-row, .mh-app .mobile-announcement-slot .announcement-trigger { font-size: 14px; }
+        .mh-member .mh-grow { display: grid; gap: 1px; }
+        .mh-app .mh-tools .more-feature, .mh-app .mh-access button { font-size: 13px; }
+        .mh-app .mh-pair .more-feature { column-gap: 7px; }
+        .mh-app .mh-access button { gap: 6px; }
+    }
+    @media (max-width: 324px) {
+        .mh-avatar { display: none; }
+        .mh-app .mh-grid .nav-icon { width: 19px; height: 19px; }
+        .mh-id b { font-size: 17px; }
+    }
+
+    /* 账号面板与外观面板共用底部留白。正文独立滚动以保留关闭入口。 */
+    .mh-account-modal .modal-content {
+        display: flex;
+        flex-direction: column;
+        width: min(100%, 520px);
+        max-width: none;
+        max-height: min(88dvh, 720px);
+        padding: 10px 16px max(18px, env(safe-area-inset-bottom));
+        color: var(--ui-ink);
+        overflow: hidden;
+    }
+    .mh-sheet-header { margin-bottom: 8px; flex: none; }
+    .mh-account-modal .mh-sheet-header h2, .appearance-from-more .appearance-dialog-head h2 {
+        margin: 0;
+        font-size: 19px;
+        font-weight: 670;
+        letter-spacing: normal;
+    }
+    .mh-sheet-header .btn-secondary, .appearance-from-more .appearance-close {
+        flex: none;
+        width: auto;
+        min-width: 44px;
+        min-height: 44px;
+        padding: 0 6px;
+        font-size: 14px;
+        font-weight: 520;
+        color: var(--ui-accent);
+        background: transparent;
+        border: 0;
+        box-shadow: none;
+    }
+    .mh-account-body {
+        min-height: 0;
+        font-size: 14px;
+        line-height: 1.55;
+        overflow-wrap: anywhere;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+    .mh-account-body :is(dl, dd) { margin: 0; }
+    .mh-account-body dl > div, .mh-account-body .mh-option {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding-block: 12px;
+        border-bottom: 1px solid var(--ui-line);
+    }
+    .mh-account-body dt { flex: none; }
+    .mh-account-body dd { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .mh-account-body .mh-note {
+        padding: 12px 14px;
+        background: var(--ui-accent-soft);
+        border-radius: var(--ui-radius);
+        margin: 10px 0;
+    }
+    .mh-account-body .mh-option {
+        min-height: 54px;
+        width: 100%;
+        cursor: pointer;
+        border: 0;
+        background: transparent;
+        text-decoration: none;
+        text-align: left;
+        color: var(--ui-ink);
+        font: 550 14px/1.4 var(--ui-font);
+    }
+    .mh-account-body .mh-option small {
+        display: block;
+        margin-top: 4px;
+        color: var(--ui-muted);
+        font-size: 13px;
+        font-weight: 430;
+        line-height: 1.5;
+    }
+    .mh-account-body .btn-secondary { width: 100%; min-height: 46px; margin-top: 12px; }
+
+    @media (max-width: 768px) {
+        .modal.mh-account-modal { padding: 0; align-items: flex-end; }
+        .mh-account-modal .modal-content, .appearance-dialog.appearance-from-more {
+            max-width: none;
+            width: min(100%, 560px);
+            margin: auto auto 0;
+            border-radius: 20px 20px 0 0;
+            border-width: 1px 0 0;
+        }
+        .appearance-dialog.appearance-from-more {
+            max-height: min(94dvh, 720px);
+            padding: 0 16px max(16px, env(safe-area-inset-bottom));
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            scroll-padding-block: 86px 16px;
+        }
+        .appearance-from-more .appearance-dialog-head {
+            margin: 0 -16px;
+            padding: 12px 16px 10px;
+            top: 0;
+            align-items: center;
+            background: var(--ui-solid-surface, var(--ui-surface));
+            border: 0;
+        }
+        .appearance-from-more .appearance-dialog-head p {
+            font-size: 12px;
+            line-height: 1.4;
+            margin-top: 3px;
+        }
+        .appearance-from-more .appearance-color-fieldset { margin-top: 5px; }
+        .appearance-from-more :is(legend, .appearance-section-title) { font-size: 16px; }
+        .appearance-from-more .appearance-section-title { margin-top: 15px; }
+        .appearance-from-more .appearance-color-options {
+            background: var(--ui-surface-soft);
+            border: 1px solid var(--ui-line);
+            border-radius: var(--ui-radius);
+            padding: 3px;
+            gap: 4px;
+            margin-top: 6px;
+        }
+        .appearance-from-more .appearance-color-mode { border: 0; background: transparent; }
+        .appearance-from-more .appearance-color-mode > span { font-size: 14px; font-weight: 500; }
+        .appearance-from-more .appearance-color-mode:has(input:checked) {
+            background: var(--ui-accent);
+            color: var(--ui-on-accent);
+            box-shadow: none;
+        }
+        .appearance-from-more .appearance-options {
+            grid-template-columns: minmax(0, 1fr);
+            gap: 0;
+            margin-top: 2px;
+        }
+        .appearance-from-more .appearance-option {
+            position: relative;
+            grid-template-columns: 50px minmax(0, 1fr) 18px;
+            gap: 12px;
+            min-height: 58px;
+            padding: 8px 3px 8px 0;
+            border: none;
+            border-bottom: 1px solid var(--ui-line);
+            border-radius: 0;
+            background: transparent;
+            box-shadow: none;
+        }
+        .appearance-from-more .appearance-option input {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            clip-path: inset(50%);
+        }
+        .appearance-from-more .appearance-option:has(input:checked) {
+            background: transparent;
+            border-color: var(--ui-line);
+            box-shadow: none;
+        }
+        .appearance-from-more .appearance-option:has(input:checked) strong { color: var(--ui-accent); }
+        .appearance-from-more .appearance-option:has(input:checked)::after {
+            content: "";
+            width: 8px;
+            height: 14px;
+            justify-self: end;
+            margin-right: 5px;
+            border: solid var(--ui-accent);
+            border-width: 0 2px 2px 0;
+            transform: rotate(45deg);
+        }
+        .appearance-from-more .appearance-option-copy { gap: 2px; }
+        .appearance-from-more .appearance-option-copy small { line-height: 1.4; }
+        .appearance-from-more .appearance-preview {
+            width: 50px;
+            height: 34px;
+            gap: 3px;
+            padding: 5px;
+        }
+        .appearance-from-more .appearance-preview :is(i, b) { height: 5px; }
+        .appearance-from-more .appearance-preview i { width: 78%; }
+    }
+}
+
+@layer components.appearance {
+    :where(html[data-ui-template="glass"]) .mh-app {
+        --mh-divider: color-mix(in srgb, var(--ui-muted) 20%, transparent);
+    }
+    :where(html[data-ui-template="glass"]) .mh-app :is(.mh-group, .mh-admin) {
+        background: var(--glass-light), var(--glass-fill);
+        border-color: var(--glass-edge);
+        box-shadow: var(--glass-shadow);
+        -webkit-backdrop-filter: var(--glass-blur);
+        backdrop-filter: var(--glass-blur);
+    }
+    :where(html[data-ui-template="glass"]) .mh-app :is(.mh-tools .more-feature, .announcement-trigger) {
+        background: transparent;
+        border: 0;
+        border-radius: 0;
+        box-shadow: none;
+        color: var(--ui-ink);
+    }
+    :where(html[data-ui-template="glass"]) .mh-app .mh-row:not(.mh-admin) { border-radius: 0; }
+    :where(html[data-ui-template="glass"]) .mh-account-modal .mh-sheet-header .btn-secondary {
+        border: 0;
+        background: transparent;
+        box-shadow: none;
+    }
+    @media (max-width: 768px) {
+        :where(html[data-ui-template="glass"]) :is(.mh-account-modal .modal-content, .appearance-dialog.appearance-from-more) {
+            border-radius: var(--glass-dialog-radius) var(--glass-dialog-radius) 0 0;
+        }
+        :where(html[data-ui-template="glass"]) .appearance-from-more .appearance-close {
+            background: transparent;
+            border: 0;
+            box-shadow: none;
+        }
+        :where(html[data-ui-template="glass"]) .appearance-from-more .appearance-option,
+        :where(html[data-ui-template="glass"]) .appearance-from-more .appearance-option:has(input:checked) {
+            background: transparent;
+            border-color: var(--ui-line);
+            border-radius: 0;
+        }
+    }
+    @media (hover: hover) {
+        :where(html[data-ui-template="glass"]) .mh-app :is(.mh-tools .more-feature, .announcement-trigger):hover {
+            background: var(--glass-hover-fill);
+        }
+    }
+}
+
+@layer utilities {
+    .mh-app [hidden], .mh-account-modal [hidden] { display: none; }
+}

@@ -297,6 +297,16 @@ log_format urp '$remote_addr [$time_local] "$request_method $urp_log_uri $server
 
 ## 8. 可选功能
 
+### 从网站导入 WakeUp 课程表
+
+1. 在「日程表」的「周课表」或「按天看」中，手机点右上角「更多 → 导入 WakeUp」，电脑点课表下方的「导入 WakeUp」，再点「生成并复制链接」。若内容过期，请先在网站更新课表。
+2. 在 WakeUp 选择「从教务导入 → URP 系统」，使用普通 URP 入口。把完整链接粘贴到顶部地址栏打开，点「显示课表」，确认内容后点应用中的「导入」。
+3. 如果当前版本未能识别网页，可在同一弹窗下载 CSV，按 [WakeUp 的 CSV 说明](https://www.wakeup.fun/doc/import_from_csv.html) 使用「Excel 导入」。两种方式都只导入本学期课程。请在应用中核对开学日期与每节课的作息。
+
+链接最多有效 5 分钟，临时登录到期时同步失效。打开确认页不占用次数，点「显示课表」后即失效。关闭网站弹窗不会撤销已复制的链接，重新生成会作废同设备的旧链接。拿到链接的人可以先行查看课表，请勿转发。
+
+服务启动时自动创建临时授权表 `wakeup_links`。使用手机可访问的 HTTPS 站点，保留 `/wakeup` 和 `/wakeup/xkAction.do` 到 Flask 的转发，勿缓存这两页或记录表单正文。网页格式参考[公开旧版 URP 解析器](https://github.com/xianfei/WakeupSchedule_BUPT/blob/918b3311213ddb56b02b573d6e8aac776fff9a63/app/src/main/java/com/suda/yzune/wakeupschedule/schedule_import/parser/UrpParser.kt)，新版动态适配规则可能变化。
+
 ### 微信小程序
 
 1. 服务端配置 `WECHAT_MINIPROGRAM_APPID`、`WECHAT_MINIPROGRAM_SECRET`，并确保 `URP_CREDENTIAL_KEY` 已配置。

@@ -52,10 +52,61 @@ function agendaItem({id, course, start, end}, day) {
     </button>`;
 }
 
+function mountScheduleTools(board) {
+    const toggle = board.querySelector('#schedule-tools-toggle');
+    const links = board.querySelector('#schedule-tools-list');
+    const compact = window.matchMedia('(max-width: 768px), (max-height: 500px) and (pointer: coarse)');
+    let lastAction;
+    const expanded = () => toggle.getAttribute('aria-expanded') === 'true';
+    const close = () => toggle.setAttribute('aria-expanded', 'false');
+    const dismissOutside = event => {
+        if (expanded() && !toggle.contains(event.target) && !links.contains(event.target)) close();
+    };
+
+    resources.listen(toggle, 'click', () => {
+        if (expanded()) return close();
+        toggle.setAttribute('aria-expanded', 'true');
+        links.scrollTop = 0;
+        focusUiElement(links.querySelector('button'));
+    });
+    resources.listen(document, 'pointerdown', dismissOutside);
+    resources.listen(document, 'focusin', event => {
+        // WebKit 轻点按钮时会先聚焦可聚焦的祖先，过早收起会让点击落到课表上。
+        if (!event.target.contains(links)) dismissOutside(event);
+    });
+    resources.listen(document, 'keydown', event => {
+        if (expanded() && event.key === 'Escape') {
+            close();
+            focusUiElement(toggle);
+        }
+    });
+    // 在各按钮打开弹窗之前收起浮层，确保弹窗关闭时焦点回到可见入口。
+    resources.listen(links, 'click', event => {
+        const action = event.target.closest('button');
+        if (!action) return;
+        lastAction = action;
+        const opener = expanded() ? toggle : action;
+        close();
+        focusUiElement(opener);
+    }, true);
+    resources.listen(compact, 'change', () => {
+        close();
+        const opener = state.uiModalState.returnFocus;
+        if (compact.matches && board.dataset.view !== 'exams' && links.contains(opener)) {
+            state.uiModalState.returnFocus = toggle;
+        } else if (!compact.matches && opener === toggle && lastAction) {
+            state.uiModalState.returnFocus = lastAction;
+        }
+    });
+    resources.addCleanup(close);
+    return close;
+}
+
 export function mountScheduleViews() {
     const page = document.getElementById('page-schedule');
     const board = page?.querySelector?.('.schedule-workbench');
     if (!board) return null;
+    const closeTools = mountScheduleTools(board);
     const weekView = board.querySelector('#schedule-content');
     const dayView = board.querySelector('#schedule-day-view');
     const days = dayView.querySelector('.agenda-days');
@@ -71,6 +122,7 @@ export function mountScheduleViews() {
     select.hidden = usePicker;
     const emptyWeek = document.createElement('p');
     emptyWeek.className = 'schedule-empty-week';
+    emptyWeek.setAttribute('role', 'status');
     emptyWeek.hidden = true;
     weekView.append(emptyWeek);
     let selected = todayIndex();
@@ -142,19 +194,19 @@ export function mountScheduleViews() {
 
     function render() {
         const week = state.currentWeek;
-        hint.textContent = view === 'exams' ? '' : status === 'loading' ? '正在读取日程…'
-            : view === 'week' ? '点课程看详情' : '点日期切换';
+        hint.textContent = view === 'exams' ? '' : view === 'week' ? '点课程看详情' : '点日期切换';
+        const loading = status === 'loading' && !state.cachedSchedule;
         // 只有课程与自习均读取完成，才可以将空白网格标为无安排。
         const settled = status === 'ready' && !studyStatus && state.cachedSchedule
             && !state.scheduleReference && !state.scheduleExamsStale;
-        emptyWeek.hidden = !settled || Array.from(state.currentScheduleMap.values()).some(item => item.week === week);
-        if (!emptyWeek.hidden) emptyWeek.textContent = '第 ' + week + ' 周暂无安排';
+        emptyWeek.hidden = !loading && (!settled || Array.from(state.currentScheduleMap.values()).some(item => item.week === week));
+        if (!emptyWeek.hidden) emptyWeek.textContent = loading ? '正在读取日程…' : '第 ' + week + ' 周暂无安排';
         if (view !== 'day') return;
         strip.forEach((btn, i) => btn.setAttribute('aria-pressed', String(selected === i + 1)));
         const times = state.userIsFreshman ? PERIOD_TIMES_FRESHMAN : PERIOD_TIMES_DEFAULT;
         const rows = scheduleDayItems(state.currentScheduleMap, week, selected, times);
         const date = dayCaption(getCalendarDate(currentSemesterStartValue(), week, selected));
-        const message = status === 'error' ? '课表暂时无法读取'
+        const message = loading ? '正在读取日程…' : status === 'error' ? '课表暂时无法读取'
             : state.scheduleReference ? '历年参考课程仅在周课表中显示'
             : !rows.length && state.scheduleExamsStale ? '考试安排待更新，请在「考试安排」中更新考试。' : '';
         const empty = !rows.length && settled;
@@ -175,6 +227,7 @@ export function mountScheduleViews() {
     }
 
     function choose(next, day) {
+        closeTools();
         if (state.scheduleSwipeTransition) finishScheduleSwipeTransition();
         if (day) {
             selected = day;
@@ -237,6 +290,7 @@ export function mountScheduleViews() {
 
     resources.addCleanup(store.subscribe((_, key) => {
         if (key === 'academicCacheGeneration') {
+            closeTools();
             if (state.uiModalState.activeModal?.id === 'course-detail-modal') {
                 closeUiModal(state.uiModalState.activeModal, {restoreFocus:false, animate:false});
             }
