@@ -1,5 +1,13 @@
 import { chinaDateTime } from './schedule-time.js';
 
+export function getBeijingDiffDays(datePart, todayStr = getCalendarChinaToday()) {
+    if (!datePart || !/^\d{4}-\d{2}-\d{2}$/.test(datePart) || !todayStr) return null;
+    const eventDate = new Date(`${datePart}T00:00:00Z`);
+    const todayDate = new Date(`${todayStr}T00:00:00Z`);
+    if (Number.isNaN(eventDate.getTime()) || Number.isNaN(todayDate.getTime())) return null;
+    return Math.round((eventDate - todayDate) / 86400000);
+}
+
 // next.time 只有日期与开始时刻，upcoming.time 通常只有时间段。
 // 统一为北京时间再比较，避免把相同地点的连续自习或同名的不同场次合并。
 function homeAgendaItem(item, fallbackDate, kind = item.type, status = item.status) {
@@ -36,16 +44,22 @@ export function buildHomeAgenda(data, today) {
 
     const all = Array.from(events.values()).sort(compareHomeTimes);
     const live = all.filter(item => item.status === 'current');
-    const future = all.filter(item => item.status !== 'current' && item.date >= today);
+    // 兼容旧响应中单独指向其他教学日的 next，筛选后再决定高亮和倒计时。
+    const hasClassToday = all.some(item => item.type === 'class' && (item.status === 'current' || item.date === today));
+    const future = all.filter(item => {
+        if (item.status === 'current' || item.date < today) return false;
+        if (item.type !== 'class' || item.date === today) return true;
+        return !hasClassToday && getBeijingDiffDays(item.date, today) === 1;
+    });
     const current = live.find(item => item.type === 'exam')
         || live.find(item => item.start_at === data.current?.start_at) || live[0];
     const next = future[0];
-    // 没有今天的课程时，接口会预告下一个教学日。该日的考试也要插入对应时段。
-    const previewDate = data.upcoming_date;
+    // 只把实际显示的课程和自习所在日期的考试并入时间轴。
+    const previewDates = new Set(future.filter(item => item.type !== 'exam').map(item => item.date));
     const rows = [...live];
     const exams = [];
     for (const item of future) {
-        if (item.type === 'exam' && item.date !== today && item.date !== previewDate && item !== next) exams.push(item);
+        if (item.type === 'exam' && item.date !== today && !previewDates.has(item.date) && item !== next) exams.push(item);
         else rows.push(item);
     }
     const completed = new Map();

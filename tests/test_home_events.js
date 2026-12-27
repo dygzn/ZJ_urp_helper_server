@@ -365,7 +365,29 @@ test('home orders the full teaching day without truncating it or merging differe
     assert.doesNotMatch(examList.innerHTML, /法语/);
 });
 
-test('next teaching day preview includes its exams without duplicating the two-week list', () => {
+test('class reminders stop at tomorrow and wait for the last class to end', () => {
+    const { context, content } = homeContext();
+    const last = {type:'class', title:'晚课', time:'19:00-20:40', date:'2026-09-30'};
+    const tomorrow = {type:'class', title:'明日物理', time:'2026-10-01 08:20-10:00'};
+    const distant = {type:'class', title:'周五英语', time:'2026-10-02 14:10-15:50'};
+
+    // 兼容旧接口在今天仍有课时通过 next 提前返回明天课程的情况。
+    context.displayUrgentEvent({next: tomorrow, upcoming: [last]});
+    assert.match(content.innerHTML, /晚课/);
+    assert.doesNotMatch(content.innerHTML, /明日物理/);
+    context.displayUrgentEvent({current: last, next: tomorrow, upcoming: [tomorrow]});
+    assert.match(content.innerHTML, /正在上课/);
+    assert.doesNotMatch(content.innerHTML, /明日物理|下一节课/);
+
+    context.displayUrgentEvent({completed: [last], next: tomorrow, upcoming: [tomorrow, distant]});
+    assert.match(content.innerHTML, /明天.*明日物理/s);
+    assert.doesNotMatch(content.innerHTML, /周五英语/);
+    context.displayUrgentEvent({next: distant, upcoming_date: '2026-10-02', upcoming: [{title:'周五语文', time:'16:05-17:45'}]});
+    assert.doesNotMatch(content.innerHTML, /周五英语|周五语文|下一节课/);
+    assert.match(content.innerHTML, /今明两天暂未查到课程/);
+});
+
+test('tomorrow preview includes its exams without duplicating the two-week list', () => {
     const { context, content, examList } = homeContext();
     const next = { type:'class', title:'语文', time:'2026-10-01 08:00-09:40' };
     context.displayUrgentEvent({

@@ -771,7 +771,10 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
             return str(location)
         return ''.join(str(course.get(key, '') or '') for key in ('校区', '教学楼', '教室')).strip()
 
+    today = now.date()
+    tomorrow = today + timedelta(days=1)
     entries = []
+    tomorrow_classes = []
     completed = []
 
     def add_event(kind, title, location, week, day, start, end):
@@ -784,7 +787,10 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
             completed.append(item)
         else:
             item['_start_dt'] = start
-            entries.append(item)
+            if kind == 'class' and start.date() == tomorrow:
+                tomorrow_classes.append(item)
+            else:
+                entries.append(item)
 
     for segment in study_entries:
         week, day = segment['week'], segment['day']
@@ -792,12 +798,11 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
         add_event('study', '自习', segment['name'], week, day,
                   date + timedelta(minutes=segment['start']), date + timedelta(minutes=segment['end']))
 
-    last_relevant_week = None
+    # 只需读到明天所在的教学周。保留先前周次里跨日、跨周的课程。
+    last_relevant_week = max(current_week, (tomorrow - semester_start.date()).days // 7 + 1)
     for week_key in sorted(schedule.keys(), key=week_number):
         week = week_number(week_key)
-        if week == 10 ** 9:
-            continue
-        if last_relevant_week is not None and week > last_relevant_week:
+        if week > last_relevant_week:
             break
         seen = set()
         for course in schedule.get(week_key) or []:
@@ -828,6 +833,8 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
                 course_start = course_date.replace(hour=start_h, minute=start_m, second=0, microsecond=0)
                 course_end = course_date.replace(hour=end_h, minute=end_m, second=0, microsecond=0)
 
+            if course_start.date() > tomorrow:
+                continue
             location = location_of(course)
             dedup_key = course.get('event_id') or (
                 course_start, course_end, course.get('课程名'), course.get('教师'), location)
@@ -835,11 +842,12 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
                 continue
             seen.add(dedup_key)
 
-            if course_start > now and last_relevant_week is None:
-                # 生效课表按开始日期分周，找到下一堂课之后只需处理完当前周和该课所在周。
-                last_relevant_week = max(current_week, week)
             add_event('class', str(course.get('课程名') or '课程'), location,
                       week, day, course_start, course_end)
+
+    # 上课中和课间都只看今天。先确定课程范围，再选 next，避免最后一节课中预告明天。
+    if not any(item['type'] == 'class' for item in entries):
+        entries.extend(tomorrow_classes)
 
     entries.sort(key=lambda item: item['_start_dt'])
     current_entries = [item for item in entries if item['status'] == 'current']
@@ -847,7 +855,6 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
     future_entries = [item for item in entries if item['status'] == 'upcoming']
     next_class = future_entries[0] if future_entries else None
 
-    today = now.date()
     today_entries = [item for item in entries if item['_start_dt'].date() == today or item['status'] == 'current']
     if today_entries:
         target_date = today
@@ -855,7 +862,6 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
     else:
         future_dates = sorted({item['_start_dt'].date() for item in entries if item['_start_dt'].date() > today})
         target_date = future_dates[0] if future_dates else None
-        tomorrow = today + timedelta(days=1)
         label = '明日安排' if target_date == tomorrow else (
             f'{target_date.month}月{target_date.day}日安排' if target_date else '今日安排'
         )
@@ -865,7 +871,9 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
             return None
         return {key: value for key, value in item.items() if not key.startswith('_')}
 
-    courses = [public(item) for item in entries if target_date and (item['_start_dt'].date() == target_date or item['status'] == 'current')]
+    # 今天仍有自习时，也保留已经可以预告的全部明日课程。
+    courses = [public(item) for item in entries
+               if item['type'] == 'class' or item['_start_dt'].date() == target_date or item['status'] == 'current']
     public_next = public(next_class)
     if public_next:
         public_next['time_range'] = public_next['time']

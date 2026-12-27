@@ -94,6 +94,56 @@ class HomeAgendaTests(unittest.TestCase):
         self.assertEqual([e['title'] for e in late['upcoming']], ['物理'])
         self.assertEqual(late['next']['time'], '2026-09-08 14:10')
 
+    def test_tomorrow_waits_for_the_last_class_to_end_even_across_weeks(self):
+        self.cache('schedule.json', {
+            '1': [{'星期': 7, '节次': 1, '课程名': '早课'},
+                  {'星期': 7, '节次': 9, '节数': 2, '课程名': '晚课'}],
+            '2': [{'星期': 1, '节次': 1, '课程名': '物理'},
+                  {'星期': 1, '节次': 5, '课程名': '英语'},
+                  {'星期': 2, '节次': 1, '课程名': '化学'}],
+        })
+        gap = self.agenda('12:00', day=13)
+        self.assertEqual(gap['next']['title'], '晚课')
+        self.assertEqual([row['title'] for row in gap['upcoming']], ['晚课'])
+
+        live = self.agenda('20:39:59', day=13)
+        self.assertEqual(live['current']['title'], '晚课')
+        self.assertIsNone(live['next'])
+        self.assertEqual([row['title'] for row in live['upcoming']], ['晚课'])
+
+        ended = self.agenda('20:40', day=13)
+        self.assertEqual(ended['upcoming_date'], '2026-09-14')
+        self.assertEqual(ended['next']['title'], '物理')
+        self.assertEqual([row['title'] for row in ended['upcoming']], ['物理', '英语'])
+
+    def test_empty_days_skip_distant_classes_but_keep_exam_reminders(self):
+        self.cache('schedule.json', {'1': [{'星期': 3, '节次': 1, '课程名': '物理'}]})
+        empty = self.agenda('08:00')
+        self.assertIsNone(empty['next'])
+        self.assertEqual(empty['upcoming'], [])
+        self.assertIsNone(empty['upcoming_date'])
+
+        self.cache('exams.json', {'2': [self.exam]})
+        with_exam = self.agenda('08:00')
+        self.assertEqual(with_exam['next']['type'], 'exam')
+        self.assertEqual(with_exam['upcoming_exams'], [with_exam['next']])
+        self.assertEqual(with_exam['upcoming'], [])
+
+        tomorrow = self.agenda('00:00', day=8)
+        self.assertEqual(tomorrow['next']['title'], '物理')
+        self.assertEqual([row['title'] for row in tomorrow['upcoming']], ['物理'])
+
+    def test_evening_study_does_not_delay_tomorrows_courses(self):
+        self.study.return_value = [dict(week=1, day=1, start=1140, end=1200, name='图书馆')]
+        self.cache('schedule.json', {'1': [
+            {'星期': 1, '节次': 1, '课程名': '高数'},
+            {'星期': 2, '节次': 1, '课程名': '物理'},
+            {'星期': 2, '节次': 3, '课程名': '英语'},
+        ]})
+        agenda = self.agenda('17:00')
+        self.assertEqual(agenda['next']['type'], 'study')
+        self.assertEqual([event['title'] for event in agenda['upcoming']], ['自习', '物理', '英语'])
+
     def test_cross_week_course_stays_live_until_its_beijing_end_date(self):
         self.cache('schedule.json', {'1': [
             {'课程名': '跨周实践', 'start_at': '2026-09-13T23:30:00+08:00',

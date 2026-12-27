@@ -1,4 +1,4 @@
-import { buildHomeAgenda } from './home-agenda.js';
+import { buildHomeAgenda, getBeijingDiffDays } from './home-agenda.js?v=2';
 import { chinaDateTime } from './schedule-time.js';
 import { pageResources } from './lifecycle.js';
 import { state, store } from './store.js';
@@ -61,7 +61,7 @@ function renderHomeDate(eventData = {}) {
 
 export function renderHomeState(kind, message, stale = false) {
     const states = {
-        empty: { title: '暂无后续安排', message: '暂未查询到后续课程、考试或自习。课表有变动时，可前往日程表更新。', icon: 'calendar', action: "openHomeShortcut('schedule')", button: stale ? '去更新课表' : '查看课表' },
+        empty: { title: '暂无后续安排', message: stale ? '请先更新本学期课表。' : '今明两天暂未查到课程。其他日期可在日程表查看。', icon: 'calendar', action: "openHomeShortcut('schedule')", button: stale ? '去更新课表' : '查看课表' },
         guest: { title: '登录后查看你的安排', message: '课程、考试和自习安排会显示在这里。', icon: 'calendar', action: 'showLoginModal()', button: '登录教务账号' },
         error: { title: '安排暂时未能读取', message: '请检查网络后重试。', icon: 'warning', action: 'refreshUrgentEvent()', button: '重试' },
     };
@@ -78,14 +78,6 @@ export function formatHomeCourseClock(course,includeStartDate=true) {
     if(!start || !end || start.slice(0,10)===end.slice(0,10))return course.time_range || course.time || '';
     const date=value=>`${start.slice(0,4)!==end.slice(0,4)?value.slice(0,4)+'年':''}${Number(value.slice(5,7))}月${Number(value.slice(8,10))}日`;
     return `${includeStartDate?date(start)+' ':''}${start.slice(11)} 至 ${date(end)} ${end.slice(11)}`;
-}
-
-function getBeijingDiffDays(datePart, todayStr = getCalendarChinaToday()) {
-    if (!datePart || !/^\d{4}-\d{2}-\d{2}$/.test(datePart) || !todayStr) return null;
-    const eventDate = new Date(`${datePart}T00:00:00Z`);
-    const todayDate = new Date(`${todayStr}T00:00:00Z`);
-    if (Number.isNaN(eventDate.getTime()) || Number.isNaN(todayDate.getTime())) return null;
-    return Math.round((eventDate - todayDate) / 86400000);
 }
 
 function formatRelativeDayBadge(diffDays) {
