@@ -279,6 +279,95 @@ class StudyPreviewTests(unittest.TestCase):
         self.assertEqual(self.read()['revision'], 1)
         self.refresh.assert_not_called()
 
+    def test_single_cancel_preserves_other_stored_times_and_rooms(self):
+        from services.study_plan_service import read_plan
+        first = dict(day=3, start=500, end=600, campus='东', building='A', room='东 A 201')
+        later = dict(first, start=780, end=900)
+        tomorrow = dict(later, day=4)
+        self.assertEqual(self.submit(True, slots=[first, later, tomorrow]).status_code, 200)
+        self.exam_file.write_text(json.dumps({'1': [
+            dict(考试星期='3', 考试时间='13:30-14:00'), dict(考试星期='4', 考试时间='14:00-15:00')
+        ]}))
+        self.assertEqual(self.read()['slots'], [
+            first, dict(later, end=810), dict(later, start=840), dict(tomorrow, end=840)])
+        change = dict(target=dict(day=3, start=780, end=810), replacements=[])
+        result = self.submit(True, revision=1, change=change)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json['data'], self.read())
+        self.assertEqual(self.read()['slots'], [first, dict(later, start=840), dict(tomorrow, end=840)])
+        # 仅移除刚刚确认的有效片段。其他时段中因考试临时隐藏的分钟不应被一同写掉。
+        self.assertEqual(read_plan('alice', self.config)['weeks']['1'],
+                         [first, dict(later, start=810), tomorrow])
+        self.assertEqual(self.submit(True, revision=1, change=change).status_code, 409)
+        self.assertEqual(self.submit(True, revision=2, change=change).status_code, 409)
+        self.assertEqual(self.read()['revision'], 2)
+        self.refresh.assert_not_called()
+
+    def test_finder_adds_only_available_minutes_without_shortening_other_sessions(self):
+        from services.study_plan_service import read_plan
+        old = dict(day=3, start=780, end=900, campus='东', building='A', room='东 A 201')
+        other = dict(old, day=4)
+        self.submit(True, slots=[old, other])
+        self.exam_file.write_text(json.dumps({'1':[
+            dict(考试星期='3', 考试时间='13:30-14:00'), dict(考试星期='4', 考试时间='13:30-14:30')
+        ]}))
+        addition = dict(day=3, start=800, end=860, campus='东', building='A')
+        result = self.submit(True, revision=1, additions=[addition]).json['data']
+        self.assertTrue(result['confirmed'])
+        self.assertTrue(result['adjusted'])
+        self.assertEqual(read_plan('alice', self.config)['weeks']['1'], [
+            dict(old, end=800), dict(addition, end=810), dict(old, start=810, end=840),
+            dict(addition, start=840), dict(old, start=860), other])
+        self.assertEqual(self.read()['entries'], result['entries'])
+        for values in [dict(additions=[]), dict(additions=[addition], slots=[]),
+                       dict(additions=[addition], change={})]:
+            self.assertEqual(self.submit(True, revision=2, **values).status_code, 400)
+        self.assertEqual(self.submit(True, revision=1, additions=[addition]).status_code, 409)
+        blocked = dict(addition, start=810, end=840)
+        self.assertTrue(self.submit(True, revision=2, additions=[blocked]).json['data']['not_saved'])
+        self.assertEqual(self.read()['revision'], 2)
+        self.exam_file.write_text('{}')
+        self.assertEqual(self.read()['slots'][-1], other)
+
+    def test_single_change_is_week_scoped_and_does_not_clear_a_failed_edit(self):
+        slot = dict(day=3, start=780, end=840, campus='', building='')
+        self.assertEqual(self.client.put('/api/study-plan', headers={'X-Device-ID':'phone'},
+                         json=dict(account='alice', first=self.first, revision=0, slots=[slot])).status_code, 200)
+        change = dict(target=slot, replacements=[dict(slot, start=800, end=900)])
+        self.exam_file.write_text(json.dumps({'1':[dict(考试星期='3', 考试时间='14:10-15:00')]}))
+        result = self.submit(True, revision=1, change=change)
+        self.assertTrue(result.json['data']['not_saved'])
+        self.assertEqual(self.read()['slots'], [slot])
+        self.assertEqual(self.read()['revision'], 1)
+        self.exam_file.write_text('{}')
+        self.assertEqual(self.submit(True, revision=1, change=change).status_code, 200)
+        self.assertEqual(self.read()['slots'], change['replacements'])
+        self.exam_file.unlink()
+        cancel = dict(target=change['replacements'][0], replacements=[])
+        self.assertEqual(self.submit(True, revision=2, change=cancel).status_code, 200)
+        self.assertTrue(self.read()['confirmed'])
+        self.assertEqual(self.read()['slots'], [])
+        self.assertEqual(self.read(2)['slots'], [slot])
+        self.refresh.assert_not_called()
+
+    def test_malformed_or_stale_single_change_never_writes(self):
+        slot = dict(day=3, start=780, end=840, campus='', building='')
+        other = dict(slot, start=840, end=900)
+        self.submit(True, slots=[slot, other])
+        change = dict(target=slot, replacements=[])
+        for values in [dict(change=None), dict(change={}), dict(change=dict(target=slot)),
+                       dict(change=change, slots=[]), dict(change=dict(change, target=dict(slot, day=True))),
+                       dict(change=dict(change, replacements=[dict(slot, day=2)]))]:
+            with self.subTest(values=values):
+                self.assertEqual(self.submit(True, revision=1, **values).status_code, 400)
+        for values in [dict(account='bob'), dict(first='2026-03-02'), dict(week=2),
+                       dict(change=dict(change, replacements=[dict(slot, end=870)])),
+                       dict(change=dict(change, target=dict(slot, end=900)))]:
+            self.assertEqual(self.submit(True, revision=1, **{'change':change, **values}).status_code, 409)
+        self.assertEqual(self.submit(revision=1, change=change).status_code, 400)
+        self.assertEqual(self.read()['revision'], 1)
+        self.assertEqual(self.read()['slots'], [slot, other])
+
     def test_exam_change_during_confirmation_rolls_back_both_write_paths(self):
         original = dict(day=3, start=780, end=840, campus='', building='')
         for weekly in (True, False):

@@ -1,4 +1,5 @@
-import { findStudyRooms, fetchStudyPlan, saveStudyPlan, overlap, remainingSlots } from './study-plan.js';
+import { findStudyRooms, fetchStudyPlan, addStudySessions, overlap, remainingSlots } from './study-plan.js';
+import { state } from './store.js';
 import { switchPage, focusCurrentPage } from './router.js';
 
 const clock = n => [Math.floor(n / 60), n % 60].map(x => String(x).padStart(2,'0')).join(':');
@@ -31,11 +32,15 @@ export function mountFinderResults(page, scope, trigger) {
     const body = $('.finder-body'), title = $('#finder-title'), tools = $('.finder-tools');
     const sort = $('.finder-sort'), results = $('.finder-results'), source = $('.finder-source');
     const change = $('.finder-change'), save = $('.finder-save'), message = $('.finder-message');
+    const dismiss = $('.finder-close');
     const walkSort = sort.querySelector('[value="walk"]');
-    let request, query, data, phase, draft, prior, saving = false;
+    let request, query, data, phase, prior, selected, saving = false;
+    const account = state.currentUsername, generation = state.academicCacheGeneration;
+    const sameAccount = () => state.currentUsername === account && state.academicCacheGeneration === generation;
     const roomName = ({name, building}) => shortRoom(name, query.campus, building);
 
     function close() {
+        if (saving) return;
         request?.abort();
         dialog.close();
         trigger.focus({preventScroll:true});
@@ -138,15 +143,14 @@ export function mountFinderResults(page, scope, trigger) {
     }
 
     function updateDraft() {
-        const selected = data.days.filter(d => d.chosen && !d.skip).map(({day,chosen}) => ({
+        selected = data.days.filter(d => d.chosen && !d.skip).map(({day,chosen}) => ({
             day, start:chosen.start, end:chosen.end, campus:query.campus, building:chosen.building, room:chosen.name,
         }));
         const keep = remainingSlots(prior.slots, selected);
         const conflicts = prior.slots.filter(slot=>selected.some(s=>overlap(slot,s)));
-        draft = [...keep,...selected];
         const summary = $('.finder-review-summary');
-        summary.replaceChildren(el('h4','第 ' + data.week + ' 周 · 新增 ' + selected.length + ' 段'),
-            el('p','保留其他 ' + keep.length + ' 段自习安排。'));
+        summary.replaceChildren(el('h4','第 ' + data.week + ' 周 · 共 ' + selected.length + ' 段'));
+        if (keep.length) summary.append(el('p','保留其他 ' + keep.length + ' 段自习安排。'));
         if (conflicts.length) {
             summary.append(el('p','确认后仅替换以下自习与新安排重叠的部分。','finder-warning'));
             for (const slot of conflicts) {
@@ -190,44 +194,73 @@ export function mountFinderResults(page, scope, trigger) {
         } catch (err) {
             if (!current.signal.aborted && scope.isActive()) say(err.message,true);
         } finally {
-            if (current === request) { save.disabled = false; body.inert = false; }
+            if (current === request) {
+                save.disabled = body.inert = false;
+                if (dialog.open) save.focus({preventScroll:true});
+            }
         }
+    }
+
+    function offerSchedule() {
+        phase = 'schedule';
+        body.scrollTop = 0;
+        change.hidden = true;
+        save.textContent = query.weekly ? '查看周课表' : '查看当天安排';
+    }
+
+    function verifySave() {
+        title.textContent = '保存结果待核对';
+        results.replaceChildren(el('p','未收到完整的保存结果，请在日程表中核对这次自习。'));
+        source.textContent = '';
+        say('');
+        offerSchedule();
+    }
+
+    function showSaved(saved) {
+        // 保存结果还包含同周的旧自习，只回显这次选择后实际生效的教室和时间。
+        const added = saved.entries.filter(entry => selected.some(slot =>
+            slot.day === entry.day && entry.start >= slot.start && entry.end <= slot.end && slot.room === entry.name));
+        if (!added.length) return verifySave();
+        title.textContent = '已加入日程表';
+        results.replaceChildren();
+        for (const entry of added) {
+            const line = el('div',null,'finder-review');
+            line.append(el('strong',dateLabel(data.monday,entry.day) + ' ' + weekday(entry.day) + '　' + span(entry)),
+                el('span',entry.name));
+            results.append(line);
+        }
+        const partial = selected.some(slot => !added.some(e =>
+            slot.day === e.day && slot.start === e.start && slot.end === e.end));
+        source.textContent = '在日程表中点开自习，即可调整或取消。';
+        say(partial ? '部分时段已被占用，仅加入了上面的安排。' : '');
+        offerSchedule();
     }
 
     async function confirm() {
         if (saving) return;
         const current = request;
-        saving = save.disabled = change.disabled = body.inert = true;
+        saving = save.disabled = change.disabled = dismiss.disabled = body.inert = true;
         say('正在保存…');
         try {
-            const saved = await saveStudyPlan(scope,prior,draft);
+            const saved = await addStudySessions(scope, prior, selected);
             if (current.signal.aborted || !scope.isActive()) return;
             if (saved.not_saved) {
-                say('有时段已无空档，原计划未更改。请返回推荐或修改条件。',true);
+                say('所选时段已不可用，原安排已保留。请返回推荐重新选择。',true);
+                save.hidden = true;
                 return;
             }
-            phase = 'saved';
-            results.querySelectorAll('.finder-info').forEach(edit=>edit.remove());
-            if (saved.adjusted) {
-                results.replaceChildren(el('h4','调整后的自习安排'));
-                for (const entry of saved.entries) {
-                    const line = el('div',null,'finder-review');
-                    line.append(el('strong',weekday(entry.day) + '　' + span(entry)),el('span',entry.name));
-                    results.append(line);
-                }
-                source.textContent = '';
-                body.scrollTop = 0;
-            }
-            say(saved.adjusted ? '已避开课程和考试，将剩余时段保存到日程表。' : '已保存到日程表。');
-            change.textContent = '关闭';
-            save.textContent = '查看日程表';
+            showSaved(saved);
         } catch (err) {
             if (current.signal.aborted || !scope.isActive()) return;
+            if (err.code === 'STUDY_WRITE_UNKNOWN') return verifySave();
             say(err.message,true);
             if (err.status === 409) save.hidden = true;
         } finally {
             saving = false;
-            if (current === request) save.disabled = change.disabled = body.inert = false;
+            if (current === request) {
+                save.disabled = change.disabled = dismiss.disabled = body.inert = false;
+                if (dialog.open) (save.hidden ? change : save).focus({preventScroll:true});
+            }
         }
     }
 
@@ -271,15 +304,16 @@ export function mountFinderResults(page, scope, trigger) {
         render();
     });
     scope.listen(save,'click',()=>{
+        if (!sameAccount()) return say('账号已切换，请重新查找自习教室。',true);
         if (phase === 'choices') return review();
         if (phase === 'confirm') return confirm();
-        if (phase === 'saved') {
+        if (phase === 'schedule') {
             close();
-            switchPage('schedule',{scheduleWeek:data.week});
+            switchPage('schedule',{scheduleWeek:data.week, scheduleDay:query.weekly ? null : selected[0].day});
             focusCurrentPage('schedule');
         }
     });
-    scope.listen($('.finder-close'),'click',close);
+    scope.listen(dismiss,'click',close);
     scope.listen(dialog,'cancel',e=>{ e.preventDefault(); close(); });
     scope.listen(dialog,'click',e=>{ if (e.target === dialog) close(); });
     scope.addCleanup(()=>{ if (dialog.open) dialog.close(); });
@@ -292,7 +326,7 @@ export function mountFinderResults(page, scope, trigger) {
         title.textContent = query.weekly ? '一周自习推荐' : '推荐教室';
         change.textContent = '修改条件';
         save.hidden = tools.hidden = true;
-        body.inert = save.disabled = change.disabled = false;
+        body.inert = save.disabled = change.disabled = dismiss.disabled = change.hidden = false;
         sort.value = 'default';
         if (xianlin) sort.insertBefore(walkSort, sort.querySelector('[value="low"]'));
         else walkSort.remove();

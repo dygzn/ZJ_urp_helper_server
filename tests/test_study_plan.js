@@ -83,3 +83,15 @@ test('extending a study past another preserves both sides and the original room'
     assert.equal(before.end,900);
     assert.equal(occupied.start,620);
 });
+
+test('a timetable change targets the visible session and never submits other days', async () => {
+    const {app,scope,writes} = setup(3);
+    const data = {first, revision:3, week:5, slots:[slot, {...slot, day:3}],
+        entries:[{day:2,start:500,end:600,name:'A101'}, {day:2,start:600,end:715,name:'A102'}]};
+    const segments = app.studySegments(data);
+    assert.equal(segments[0].slot, slot);
+    assert.equal(segments[1].slot, slot);
+    await app.changeStudySession(scope, data, slot, []);
+    assert.deepEqual(writes, [{account:'student', first, week:5, revision:3,
+        change:{target:{day:2,start:500,end:715}, replacements:[]}}]);
+});

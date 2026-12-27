@@ -1,6 +1,6 @@
 import { exactCoursesForWeek, courseClockLabel, slotDate, hasCourseTimeConflict } from './schedule-time.js';
-import { loadStudyWeek } from './study-plan.js';
-import { switchPage, focusCurrentPage } from './router.js';
+import { loadStudyWeek, studySegments } from './study-plan.js';
+import { mountStudyDetail } from './study-detail.js';
 import { mountScheduleViews } from './schedule-views.js';
 import { pageResources } from './lifecycle.js';
 import { currentSemesterStartValue } from './calendar.js';
@@ -386,7 +386,7 @@ function studyBusyTimes(week, slots) {
 }
 
 // 课表只读。自习在独立的展示层中按实际钟点落格，不写回课表、考试或日历缓存。
-async function renderStudyWeek(panel, week, times, daysCourses, registerCourse) {
+async function renderStudyWeek(panel, week, times, daysCourses, registerCourse, savedPlan) {
     const renderId = ++studyRenderId;
     if (typeof loadStudyWeek !== 'function') return;
     const semester = currentSemesterStartValue();
@@ -397,9 +397,10 @@ async function renderStudyWeek(panel, week, times, daysCourses, registerCourse) 
     const current = () => scope.isActive() && renderId === studyRenderId
         && generation === state.academicCacheGeneration && Number(state.currentWeek) === week;
     let segments;
-    scheduleViews?.study('正在读取自习安排…');
+    const useSaved = savedPlan?.week === week && savedPlan.first === semester;
+    if (!useSaved) scheduleViews?.study('正在读取自习安排…');
     try {
-        segments = await loadStudyWeek(week, semester, scope);
+        segments = useSaved ? studySegments(savedPlan) : await loadStudyWeek(week, semester, scope);
     } catch (error) {
         if (current() && error.name !== 'AbortError') {
             const message = error.code === 'STUDY_UNVERIFIED' ? error.message : '本周自习安排加载失败，请重新打开日程表。';
@@ -427,15 +428,20 @@ async function renderStudyWeek(panel, week, times, daysCourses, registerCourse) 
         && typeof item.name === 'string' && item.name.trim()
     ).flatMap(item => splitStudyAroundSchool(item, busy.get(item.day), slots))
         .sort((a, b) => a.day - b.day || a.start - b.start);
+    // 同一自习中途换房仍算一次。不同选择或被课程隔开的时段各自操作。
+    let itinerary = [];
     for (const segment of ordered) {
         const { day, start, end, name } = segment;
+        const previous = itinerary.at(-1);
+        if (previous?.day !== day || previous.end !== start || previous.slot !== segment.slot) itinerary = [];
+        itinerary.push(segment);
         const rows = slots.flatMap(([from, to], index) => start < to && end > from ? [index + 1] : []);
         const occupied = daysCourses[day].some(item =>
             rows.some(row => row >= item.section && row < item.section + item.duration));
         const course = {
             kind: 'study', name: '自习', location: name, day: '周' + '一二三四五六日'[day - 1],
             start, end, section: rows[0], duration: rows.length, first:segment.first, revision:segment.revision,
-            itinerary: ordered.filter(item => item.day === day),
+            itinerary, slot:segment.slot, slots:segment.slots,
         };
         const id = registerCourse(course, day);
         const time = studyTime(start, end);
@@ -466,7 +472,7 @@ async function renderStudyWeek(panel, week, times, daysCourses, registerCourse) 
     scheduleViews?.study('');
 }
 
-export function renderScheduleWeek(schedule, panel, courseColorMap = buildScheduleCourseColorMap(schedule)) {
+export function renderScheduleWeek(schedule, panel, courseColorMap = buildScheduleCourseColorMap(schedule), savedPlan) {
     const { scheduleDays, scheduleGrid, scheduleHeader } = getSchedulePanelElements(panel);
     if (!scheduleDays || !scheduleGrid || !scheduleHeader) return;
     const daysCourses = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [] };
@@ -572,18 +578,18 @@ export function renderScheduleWeek(schedule, panel, courseColorMap = buildSchedu
     updateScheduleTimeline(state.userIsFreshman, panel);
     if (panel.dataset.schedulePanel === 'current') {
         scheduleViews?.setStatus('ready');
-        void renderStudyWeek(panel, week, times, daysCourses, registerCourse);
+        void renderStudyWeek(panel, week, times, daysCourses, registerCourse, savedPlan);
     }
 }
 
-export function displaySchedule(schedule) {
+export function displaySchedule(schedule, savedPlan) {
     state.currentScheduleMap.clear();
     resetScheduleSwipeGesture();
     const source = getScheduleDataSource(schedule);
     const courseColorMap = buildScheduleCourseColorMap({ ...source, reference: state.scheduleReference?.courses });
     const swipe = ensureScheduleSwipePanels();
     if (!swipe) {
-        renderScheduleWeek(schedule, document.querySelector?.('.schedule-week-panel'), courseColorMap);
+        renderScheduleWeek(schedule, document.querySelector?.('.schedule-week-panel'), courseColorMap, savedPlan);
         return;
     }
 
@@ -603,7 +609,7 @@ export function displaySchedule(schedule) {
         panel.classList.remove('is-swipe-target');
         panel.setAttribute('aria-hidden', index === 1 ? 'false' : 'true');
         panel.inert = index !== 1;
-        renderScheduleWeek(getScheduleWeekPayload(source, week), panel, courseColorMap);
+        renderScheduleWeek(getScheduleWeekPayload(source, week), panel, courseColorMap, savedPlan);
     });
 
     updateScheduleDates(state.currentWeek);
@@ -668,32 +674,24 @@ export function showCourseDetail(el) {
     const date = getCalendarDate(currentSemesterStartValue(), week, el.dataset.day);
     setDetailDayAction(week, Number(el.dataset.day));
     if (course.kind === 'study') {
-        document.getElementById('course-detail-name').textContent = '自习安排';
-        document.getElementById('course-detail-body').innerHTML = buildScheduleCourseDetailHtml({
-            date, week, day: course.day, clockTime: studyTime(course.start, course.end),
-            location: course.itinerary.length === 1 ? course.location : '',
-            extra_fields: course.itinerary.length > 1 ? course.itinerary.map(item => ({
-                name: studyTime(item.start, item.end), value: item.name,
-            })) : [],
-        }) + '<p class="study-notice">教室根据已收录的原始课表推算，请以现场为准。</p>';
-        const body = document.getElementById('course-detail-body');
-        const edit = document.createElement('button');
-        edit.type = 'button';
-        edit.className = 'btn-secondary study-adjust';
-        edit.textContent = '调整这次自习';
-        function openPlan(remove) {
-            const editStudy = {week, day:Number(el.dataset.day), start:course.start, end:course.end,
-                first:course.first, revision:course.revision, remove};
-            switchPage('classrooms', {editStudy});
-            focusCurrentPage('classrooms');
-        }
-        edit.addEventListener('click', () => openPlan(false));
-        const remove = document.createElement('button');
-        remove.type = 'button';
-        remove.className = 'btn-secondary study-remove';
-        remove.textContent = '取消这次自习';
-        remove.addEventListener('click', () => openPlan(true));
-        body.append(edit, remove);
+        const scope = resources.capture();
+        mountStudyDetail(modal, course, date, scope, (saved, message) => {
+            closeUiModal(modal, {restoreFocus:false, animate:false});
+            if (!saved) {
+                // 冲突可能来自学期或绑定变更，不能继续使用当前页的旧缓存。
+                const views = scheduleViews;
+                views?.focusDate(course.dayNumber);
+                const focus = document.activeElement;
+                refreshScheduleDisplay(week).then(() => {
+                    if (scope.isActive() && document.activeElement === focus) views?.focusDate(course.dayNumber);
+                });
+                return;
+            }
+            displaySchedule(getScheduleWeekPayload(state.cachedSchedule, state.currentWeek), saved);
+            scheduleViews?.focusDate(course.dayNumber);
+            const hidden = saved.slots?.length && (saved.schedule_verified === false || saved.exams_verified === false);
+            showUiToast(hidden ? message + '。其余自习待核对课表和考试后显示。' : message, hidden ? 'info' : 'success');
+        });
         openUiModal(modal);
         if (window.courseDetailTransition) window.courseDetailTransition.open(modal, el);
         return;
@@ -854,10 +852,10 @@ export function jumpToWeek(week) {
     loadSchedule(week);
 }
 
-export function mountSchedule(container, { scheduleWeek = null } = {}) {
+export function mountSchedule(container, { scheduleWeek = null, scheduleDay = null } = {}) {
     initScheduleSwipe();
     syncWeekSelectLabels();
-    scheduleViews = mountScheduleViews();
+    scheduleViews = mountScheduleViews({scheduleWeek, scheduleDay});
     let clockDate = getCalendarChinaToday();
     const tick = () => {
         if (!state.currentWeek || document.hidden) return;

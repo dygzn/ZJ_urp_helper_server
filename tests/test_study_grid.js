@@ -10,6 +10,8 @@ function setup(loadStudyWeek) {
         const names = new Set();
         return {
             innerHTML: '',
+            querySelector() { return {}; },
+            setAttribute() {}, removeAttribute() {},
             insertAdjacentHTML(where, html) { assert.equal(where, 'beforeend'); this.innerHTML += html; },
             classList: {
                 add: name => names.add(name),
@@ -28,12 +30,17 @@ function setup(loadStudyWeek) {
                 '.schedule-unplaced-exams': outside}[selector];
         },
     };
-    body.append = button => { body.button = button; };
+    body.button = {};
+    body.content = {};
+    body.querySelector = selector => selector === '.study-detail-content' ? body.content : {};
+    body.querySelectorAll = () => [body.button, {}];
+    body.setAttribute = () => {};
     const document = {createElement: () => ({addEventListener() {}}), getElementById: id => id === 'course-detail-body' ? body : box()};
     const started = [];
     const context = vm.createContext({
         document, panel, window: {}, console, TextEncoder,
         currentSemesterStartValue: () => '2026-09-07', openUiModal() {},
+        registerModalCleanup() {}, focusUiElement() {},
         loadStudyWeek(week, semester, scope) {
             assert.equal(semester, '2026-09-07');
             assert.equal(scope.isActive(), true);
@@ -44,7 +51,7 @@ function setup(loadStudyWeek) {
     for (const file of ['schedule-layout.js', 'calendar-export.js']) {
         vm.runInContext(readFileSync(join(__dirname, '../static/js', file), 'utf8'), context);
     }
-    vm.runInContext(readAppSource(['schedule-time', 'schedule-gestures', 'schedule']), context);
+    vm.runInContext(readAppSource(['schedule-time', 'schedule-gestures', 'study-detail', 'schedule']), context);
     context.cachedSchedule = {1: [{课程名: '数学', 星期: 1, 节次: 1, 节数: 2}]};
     const draw = async week => {
         context.currentWeek = week;
@@ -68,8 +75,8 @@ test('study segments use actual minutes, retain room transfers and never enter t
     assert.match(column.innerHTML, /grid-row: 7 \/ span 2/);
     const courseId = column.innerHTML.match(/data-course-id="([^"]+)"/)[1];
     context.showCourseDetail({dataset: {day: '2', courseId}, closest: () => panel});
-    assert.match(body.innerHTML, /08:20–15:50.*仙林校区 教2 201/);
-    assert.match(body.innerHTML, /15:50–17:45.*仙林校区 教2 202/);
+    assert.match(body.content.innerHTML, /08:20–15:50.*仙林校区 教2 201/);
+    assert.match(body.content.innerHTML, /15:50–17:45.*仙林校区 教2 202/);
     assert.doesNotMatch(body.innerHTML, /第1-6节/);
     assert.equal(body.button.textContent, '调整这次自习');
 });
@@ -141,7 +148,7 @@ test('only free portions reach cards, overflow, day agenda and other room detail
         ['空教室 C',520,525], ['午间教室 F',760,785], ['讲座教室 G',750,815],
     ]);
     context.showCourseDetail({dataset: {day:'2', courseId:studies[0][0]}, closest: () => panel});
-    assert.doesNotMatch(body.innerHTML,/冲突教室/);
+    assert.doesNotMatch(body.content.innerHTML,/冲突教室/);
 });
 
 test('a replaced exam list invalidates a study response even within one week', async () => {
@@ -171,6 +178,21 @@ test('a study spanning classes and exams keeps the free minutes on each side', a
     assert.equal(column.innerHTML,''); // 11:15 仍在考试占用的网格行，空余分钟在网格下方展示。
     assert.match(outside.innerHTML,/11:15–12:10/);
     assert.match(outside.innerHTML,/12:40–14:00/);
+    for (const study of studies) assert.equal(study.itinerary.length, 1);
     assert.equal(source.start,480);
     assert.equal(source.end,840);
+});
+
+test('adjacent independent sessions never join a multi-room itinerary', async () => {
+    const morning = {day:2,start:500,end:715}, next = {day:2,start:715,end:780};
+    const {draw,context} = setup(() => [
+        {...morning,end:600,name:'A101',slot:morning},
+        {...morning,start:600,name:'A102',slot:morning},
+        {...next,name:'A103',slot:next},
+    ]);
+    await draw(1);
+    const cards = [...context.currentScheduleMap.values()].filter(v => v.kind === 'study');
+    assert.deepEqual(cards.map(c => Array.from(c.itinerary, item => item.name)), [
+        ['A101','A102'], ['A101','A102'], ['A103'],
+    ]);
 });

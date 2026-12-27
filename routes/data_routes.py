@@ -195,50 +195,76 @@ def _finder_options(payload):
 
 
 def _plan_week(user, config, plan, week, *, payload=None, save=False):
-    from services.study_plan_service import save_plan, validate_slots
+    from services.study_plan_service import change_study_session, remaining_slots, save_plan, validate_slots
     from services.study_service import resolve_study_week
 
     username = user['username']
     weeks = plan.pop('weeks', {})
     confirmed = str(week) in weeks or bool(plan['slots'])
     previous = weeks.get(str(week), plan['slots'])
-    slots = previous
+    single = save and 'change' in payload
+    adding = save and 'additions' in payload
     generate = payload is not None and not save and 'slots' not in payload and (
         not confirmed or payload.get('replace') is True)
-    if generate:
+    slots = preserve = previous
+    changed = []
+    if single:
+        preserve, changed = change_study_session(previous, payload['change'])
+        slots = validate_slots(preserve + changed)
+    elif adding:
+        changed = validate_slots(payload['additions'])
+        if not changed:
+            raise ValueError('请选择要加入日程表的自习。')
+    elif generate:
         bounds = validate_slots([dict(payload, day=1)])[0]
     elif payload is not None and ('slots' in payload or save):
         slots = validate_slots(payload.get('slots'))
+        changed = [slot for slot in slots if slot not in previous]
     # 只看计划或只取消旧时段时不必访问教务。无法核验的旧时段仅保留在列表中。
-    changed = [slot for slot in slots if slot not in previous]
     if generate or changed:
         exams, courses = plan_calendar(user, config)
     else:
         exams = verified_exam_slots(username, config)
         courses = verified_course_slots(username, config)
     checked = exams is not None and courses is not None
-    if checked and (generate or slots):
+    if checked and (generate or adding or slots):
         ctx = study_context(config, username, exams, courses)
         if generate:
             slots = ctx.generate(week, bounds['start'], bounds['end'], bounds['campus'], bounds['building'])
-        details = resolve_study_week(ctx, week, slots, preserve=previous)
+        if adding:
+            # 先复核选中的教室，只从原计划中扣除真正能加入的分钟。
+            accepted = resolve_study_week(ctx, week, changed)['slots']
+            if not accepted:
+                return dict(week=week, first=plan['first'], revision=plan['revision'], not_saved=True)
+            preserve = remaining_slots(previous, accepted)
+            slots = validate_slots(preserve + accepted)
+        details = resolve_study_week(ctx, week, slots, preserve=preserve)
+        if adding and accepted != changed:
+            details['adjusted'] = True
     else:
         reason = '尚未核对本学期课表' if courses is None else '尚未核对最新考试'
         details = dict(week=week, entries=[], skipped=[
             dict(day=s['day'], start=s['start'], end=s['end'], reason=reason) for s in slots])
     # 所有候选都被占用时，不把本次请求误当成主动清空计划。
     kept = details.pop('slots', slots)
-    # 预览后被完全占用的替代时段不能导致同日原有记录意外丢失。
-    removed_days = {s['day'] for s in previous if s not in slots}
-    lost_replacement = any(
-        item['day'] in removed_days and any(s['day'] == item['day'] and s['start'] == item['start'] for s in changed)
-        for item in details['skipped']
-    )
+    lost_replacement = False
+    if single:
+        # 单次调整预览后若时间又变了，保留原安排，交给用户重新确认。
+        lost_replacement = any(s not in kept for s in changed)
+    elif save and not adding:
+        # 整周预览后被完全占用的替代时段不能导致同日原有记录意外丢失。
+        removed_days = {s['day'] for s in previous if s not in slots}
+        lost_replacement = any(
+            item['day'] in removed_days and any(s['day'] == item['day'] and s['start'] == item['start'] for s in changed)
+            for item in details['skipped']
+        )
     if save and slots and (not kept or lost_replacement):
         details['not_saved'] = True
         confirmed = False
     elif save:
-        plan = save_plan(username, config, plan['first'], plan['revision'], kept, week=week,
+        # 增量变更不把其他自习因课程、考试而临时缩短的展示结果写回。
+        stored = slots if single or adding else kept
+        plan = save_plan(username, config, plan['first'], plan['revision'], stored, week=week,
                          verified_exams=exams if checked and kept else None, verified_courses=courses)
         confirmed = True
     elif generate or payload is not None and 'slots' in payload:
@@ -265,6 +291,9 @@ def api_study_plan(user):
             raise ValueError('自习计划格式错误。')
         if not reading and payload.get('account') != username:
             raise PlanConflict('登录账号已更换，请重新打开自习计划。')
+        partial = {'change', 'additions'}.intersection(payload)
+        if partial and (not saving or 'week' not in payload or 'slots' in payload or len(partial) != 1):
+            raise ValueError('添加自习、单次变更与整周计划请分开保存。')
         if saving and 'week' not in payload:
             # 兼容旧版重复计划；不能覆盖已单独确认的周。
             exams = courses = None

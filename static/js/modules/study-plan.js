@@ -4,12 +4,26 @@ import { getDeviceId } from './auth.js';
 async function sendStudy(scope, url, method, payload, signal) {
     const account = state.currentUsername;
     const device = getDeviceId();
-    const response = await scope.fetch(url, {
-        method, signal, cache: 'no-store',
-        headers: { 'X-Device-ID': device, ...(payload && { 'Content-Type': 'application/json' }) },
-        body: payload ? JSON.stringify(payload) : undefined,
-    });
-    const result = await response.json();
+    // 写入时确认按钮暂时锁定。超时或断线后不能假定服务器没有收到请求。
+    const timeout = method === 'PUT' ? new AbortController() : null;
+    const timer = timeout && scope.setTimeout?.(() => timeout.abort(), 30000);
+    let response, result;
+    try {
+        response = await scope.fetch(url, {
+            method, signal:timeout?.signal || signal, cache: 'no-store',
+            headers: { 'X-Device-ID': device, ...(payload && { 'Content-Type': 'application/json' }) },
+            body: payload ? JSON.stringify(payload) : undefined,
+        });
+        result = await response.json();
+    } catch (error) {
+        if (error.name === 'AbortError' && !timeout?.signal.aborted) throw error;
+        if (timeout) {
+            throw Object.assign(new Error('未收到保存结果，请刷新日程表核对。'), {code:'STUDY_WRITE_UNKNOWN'});
+        }
+        throw new Error('无法读取自习安排，请检查网络后重试。');
+    } finally {
+        if (timer != null) scope.clearTimeout(timer);
+    }
     if (account !== state.currentUsername || device !== getDeviceId() || (result.success && result.account !== account)) {
         throw new Error('账号已切换，请重新进入。');
     }
@@ -50,9 +64,23 @@ export function previewStudyPlan(scope, plan, options) {
         {...options, first, revision, week, account:state.currentUsername});
 }
 
-export function saveStudyPlan(scope, plan, slots) {
+function writeStudyPlan(scope, plan, changes) {
     const { first, revision, week } = plan;
-    return sendStudy(scope, '/api/study-plan', 'PUT', {account: state.currentUsername, first, revision, week, slots});
+    return sendStudy(scope, '/api/study-plan', 'PUT', {account:state.currentUsername, first, revision, week, ...changes});
+}
+
+export function saveStudyPlan(scope, plan, slots) {
+    return writeStudyPlan(scope, plan, {slots});
+}
+
+export function addStudySessions(scope, plan, additions) {
+    return writeStudyPlan(scope, plan, {additions});
+}
+
+// 单次变更只提交用户核对过的区间，不能用读取时已避开冲突的整周结果覆盖原计划。
+export function changeStudySession(scope, plan, target, replacements) {
+    const { day, start, end } = target;
+    return writeStudyPlan(scope, plan, {change:{target:{day, start, end}, replacements}});
 }
 
 export async function fetchStudyPlan(scope, first, week, signal) {
@@ -72,7 +100,10 @@ export function legacyStudySlots(first) {
 }
 
 export async function loadStudyWeek(week, first, scope) {
-    const data = await fetchStudyPlan(scope, first, week);
+    return studySegments(await fetchStudyPlan(scope, first, week));
+}
+
+export function studySegments(data) {
     if ((data.schedule_verified === false || data.exams_verified === false)
             && (data.slots?.length || data.entries?.length)) {
         const source = data.schedule_verified === false
@@ -82,5 +113,9 @@ export async function loadStudyWeek(week, first, scope) {
         error.code = 'STUDY_UNVERIFIED';
         throw error;
     }
-    return data.entries.map(item => ({...item, revision:data.revision, first:data.first}));
+    const slots = data.slots || [];
+    return data.entries.map(item => ({
+        ...item, revision:data.revision, first:data.first, slots,
+        slot:slots.find(s => s.day === item.day && s.start <= item.start && s.end >= item.end),
+    }));
 }

@@ -104,7 +104,7 @@ function mountScheduleTools(board) {
     return close;
 }
 
-export function mountScheduleViews() {
+export function mountScheduleViews({scheduleWeek, scheduleDay} = {}) {
     const page = document.getElementById('page-schedule');
     const board = page?.querySelector?.('.schedule-workbench');
     if (!board) return null;
@@ -126,12 +126,13 @@ export function mountScheduleViews() {
     emptyWeek.setAttribute('role', 'status');
     emptyWeek.hidden = true;
     weekView.append(emptyWeek);
-    let selected = todayIndex();
+    const openDay = Number.isInteger(scheduleDay) && scheduleDay >= 1 && scheduleDay <= 7;
+    let selected = openDay ? scheduleDay : todayIndex();
     let view;
     let status = 'loading';
     let studyStatus = '';
     let renderedDate;
-    let requestedWeek;
+    let requestedWeek = scheduleWeek ?? undefined;
     const strip = mountDayStrip(dayView, resources.capture(), {
         minWeek: SCHEDULE_MIN_WEEK,
         maxWeek: SCHEDULE_MAX_WEEK,
@@ -205,11 +206,12 @@ export function mountScheduleViews() {
     }
 
     function dayContents(week, day, preview = false) {
+        // 从找教室直达其他周时，旧周的数据可能仍在内存里，不能让用户点到旧卡片。
+        if (status === 'loading') return '<p>正在读取日程…</p>';
         const times = state.userIsFreshman ? PERIOD_TIMES_FRESHMAN : PERIOD_TIMES_DEFAULT;
         const rows = scheduleDayItems(state.currentScheduleMap, week, day, times);
         let message = '';
-        if (status === 'loading' && !state.cachedSchedule) message = '正在读取日程…';
-        else if (status === 'error') message = '课表暂时无法读取';
+        if (status === 'error') message = '课表暂时无法读取';
         else if (state.scheduleReference) message = '历年参考课程仅在周课表中显示';
         else if (!rows.length && state.scheduleExamsStale) message = '考试安排待更新，请在「考试安排」中更新考试。';
         // 相邻周的课和考试已读入，未读取自习前不能断言全天为空。
@@ -312,12 +314,17 @@ export function mountScheduleViews() {
         emptyWeek.remove();
         list.replaceChildren();
     });
-    choose('week');
+    choose(openDay ? 'day' : 'week');
     return {
         dates, shiftDayWeek: strip.shiftWeek, get view() { return view; },
+        focusDate(day) {
+            if (view === 'day') return focusUiElement(strip.activeButton);
+            const header = weekView.querySelector(`.is-current [data-schedule-day="${day}"]`);
+            focusUiElement(header?.getClientRects().length ? header : usePicker ? picker : select);
+        },
         get requestedWeek() { return requestedWeek; },
         setStatus(value) {
-            requestedWeek = undefined;
+            if (value !== 'loading') requestedWeek = undefined;
             status = value;
             studyStatus = '';
             render();

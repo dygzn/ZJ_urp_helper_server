@@ -126,9 +126,11 @@ export function mountStudyFinder(page, scope, manage) {
         }
     }
 
+    const selectedDate = () => dates[field('scope').value] || field('date').value;
+
     function submit(event) {
         event.preventDefault();
-        const scopeName = field('scope').value, day = dates[scopeName] || field('date').value;
+        const scopeName = field('scope').value, day = selectedDate();
         const start = minutes(field('start').value), end = minutes(field('end').value);
         const floor = field('floor').value;
         const xianlin = isXianlin();
@@ -155,7 +157,7 @@ export function mountStudyFinder(page, scope, manage) {
     }
 
     scope.listen(form,'submit',submit);
-    scope.listen($('.finder-manage'),'click',manage);
+    scope.listen($('.finder-manage'),'click',() => manage(selectedDate() || config.date));
     scope.listen(form,'change',event => {
         error.textContent = '';
         const name = event.target.name;

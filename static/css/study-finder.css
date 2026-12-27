@@ -143,6 +143,8 @@
 .finder-dialog .finder-info summary { color: var(--ui-accent); margin: 0; }
 .finder-info p { margin-top: 0; }
 .finder-dialog .finder-source { padding-top: 10px; border-top: 1px solid var(--ui-line); font-size: 12px; }
+.finder-results > .finder-review:last-child { border-bottom: 0; }
+.finder-results > .finder-review:first-child { padding-top: 0; }
 .finder-actions { padding: 12px 18px; margin: 0; }
 .finder-buttons button { flex: 1; padding-inline: 6px; }
 .finder-buttons .btn-primary { flex: 1.35; }

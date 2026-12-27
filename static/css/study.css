@@ -139,7 +139,6 @@
 .study-plan-actions, .study-refresh { flex-shrink: 0; }
 .study-results :is(.study-plan-actions, .study-plan-heading) button { margin: 0; padding-inline: 12px; }
 .study-cancel { width: 100%; margin-top: 8px; }
-.study-adjust { margin-top: 12px; }
 @media (max-width: 520px) {
     .classroom-panel .study-saved li { flex-wrap: wrap; }
     .study-saved li > div:first-child { flex-basis: 100%; }
@@ -153,11 +152,6 @@
 .study-confirm { display: flex; gap: 8px; flex-wrap: wrap; }
 .study-confirm button { flex: 1; }
 .study-saved { max-height: min(52vh, 560px); overflow: auto; }
-.study-remove { margin: 12px 0 0 8px; }
-@media (max-width: 520px) {
-    .study-remove { margin-left: 0; }
-    .study-adjust, .study-remove { width: 100%; }
-}
 }
 
 @layer components.workspace {

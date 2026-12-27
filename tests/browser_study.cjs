@@ -29,6 +29,8 @@ const user = 'study-offline';
         const errors = [];
         page.on('pageerror', e => errors.push(e.message));
         let revision = 0, preferences = [], examsVerified = true, scheduleVerified = true, splitDay = false;
+        let classroomReads = 0;
+        const changes = [];
         const examError = '考试安排未能更新，无法保证避开考试。请稍后重试。';
         const handler = route => {
             const request = route.request();
@@ -57,7 +59,19 @@ const user = 'study-offline';
                     }});
                     assert.equal(payload.first,first);
                     if (payload.revision !== revision) return route.fulfill({status:409,json:{success:false,message:'计划已在其他设备更新，请刷新计划。'}});
-                    if (Array.isArray(payload.slots)) {
+                    if (payload.additions) {
+                        assert.equal(request.method(),'PUT');
+                        assert.ok(!('slots' in payload));
+                        slots = [...preferences, ...payload.additions];
+                    } else if (payload.change) {
+                        assert.equal(request.method(),'PUT');
+                        assert.ok(!('slots' in payload));
+                        const {target,replacements} = payload.change;
+                        const current = preferences.find(s=>s.day===target.day && s.start===target.start && s.end===target.end);
+                        assert.ok(current, '只变更已明确确认的一次完整自习');
+                        changes.push(payload.change);
+                        slots = preferences.flatMap(s => s === current ? replacements : [s]);
+                    } else if (Array.isArray(payload.slots)) {
                         slots = payload.slots;
                     } else {
                         assert.equal(request.method(),'POST');
@@ -71,8 +85,9 @@ const user = 'study-offline';
                 }
                 reply.data = {revision,slots,first,week,confirmed:revision>0,exams_verified:examsVerified,schedule_verified:scheduleVerified,
                     skipped:[{day:3,start:500,end:1065,reason:'与课程或考试冲突'}],
-                    entries:slots.flatMap(slot=>segments.map((s,i)=>({...s,day:slot.day,week,
-                        start: i===0?slot.start:s.start,end:i===1?slot.end:s.end})))};
+                    entries:slots.flatMap(slot=>slot.room ? [{...slot,week,name:slot.room}] :
+                        segments.filter(s=>s.end>slot.start && s.start<slot.end).map(s=>({...s,day:slot.day,week,
+                            start:Math.max(slot.start,s.start),end:Math.min(slot.end,s.end)})))};
             }
             if (p === '/api/classrooms/find') {
                 const args = request.postDataJSON();
@@ -84,13 +99,13 @@ const user = 'study-offline';
                     reason:'与下一节课同楼，全程无需换室',busy:[[500,600],[1140,1240]],next:1140,
                     route:args.campus==='仙林校区'?'D1 宿舍 → 教B → 下节课':'',distance:walk*50,walk:args.campus==='仙林校区'?walk:null,floor:2,
                 });
-                const days = (args.weekly?[1,2,3,4,5,6,7]:[1]).map(day => ({
+                const days = (args.weekly?[1,2,3,4,5,6,7]:[new Date(args.date).getUTCDay() || 7]).map(day => ({
                     day, choices: day===2?[]:[choice(201,8),choice(202,5),
                         choice('B-203',9),...Array.from({length:6},(_,i)=>choice(204+i,10))],reason:'没有可用教室',
                 }));
                 if (splitDay) {
                     const pieces = [[850,900],[960,1065]].map(([start,end])=>({
-                        day:1,start,end,choices:days[0].choices.map(choice=>({...choice,
+                        day:days[0].day,start,end,choices:days[0].choices.map(choice=>({...choice,
                             segments:[{...choice.segments[0],start,end}]}))
                     }));
                     days.splice(0,1,...pieces);
@@ -98,6 +113,7 @@ const user = 'study-offline';
                 reply.data = {week:1,days,monday:first,updated_at:'2026-09-07 04:00:00'};
             }
             if (p === '/api/classrooms') {
+                classroomReads++;
                 assert.ok(request.headers()['x-device-id']);
                 const params = new URL(request.url()).searchParams;
                 assert.equal(params.get('mode'),'once');
@@ -114,6 +130,7 @@ const user = 'study-offline';
                     for (let i=1; i<=20; i++) rooms.push({...room,name:'仙林校区 综合教学实验楼 ' + (400+i),exam:i===19});
                 }
                 reply.data = {date,week:1,day:1,period,first,last:offset(first,174),today,periods,total:rooms.length,
+                    campus_periods:{仙林:periods, 高淳:periods.map(([a,b])=>[a-20,b-20])},
                     campuses:['仙林校区','高淳校区'],default_campus:'仙林',buildings:{'仙林校区':['教2','教3','教B'],'高淳校区':['教A']},updated_at:'2026-09-07 04:05:00',rooms};
             }
             return route.fulfill({json:reply});
@@ -280,26 +297,107 @@ const user = 'study-offline';
         assert.ok(await page.locator('.finder-submit').evaluate(el=>el===document.activeElement));
         splitDay = true;
         await page.click('.finder-submit');
-        await finder.locator('[data-skip="1-850"]').waitFor();
+        await finder.locator('[data-skip="7-850"]').waitFor();
         assert.match(await finder.innerText(),/14:10–15:00/);
         assert.match(await finder.innerText(),/16:00–17:45/);
-        await finder.locator('[data-choose="1-960"][value="1"]').check();
-        await finder.locator('[data-skip="1-850"]').click();
-        await finder.locator('[data-skip="1-850"]').click();
+        await finder.locator('[data-choose="7-960"][value="1"]').check();
+        await finder.locator('[data-skip="7-850"]').click();
+        await finder.locator('[data-skip="7-850"]').click();
         await shot('two-gaps');
         await page.click('.finder-save');
         await page.getByRole('heading',{name:'确认自习安排'}).waitFor();
         assert.equal(await finder.locator('.finder-review').count(),2);
         assert.equal(revision,0);
         await page.click('.finder-save');
-        await finder.locator('.finder-message').filter({hasText:'已保存到日程表'}).waitFor();
-        assert.deepEqual(preferences.map(s=>[s.day,s.start,s.end]), [[1,850,900],[1,960,1065]]);
+        await finder.getByRole('heading',{name:'已加入日程表'}).waitFor();
+        assert.doesNotMatch(await finder.innerText(),/确认后|确认替换|保留其他|确认自习安排/);
+        assert.deepEqual(preferences.map(s=>[s.day,s.start,s.end]), [[7,850,900],[7,960,1065]]);
         assert.notEqual(preferences[0].room,preferences[1].room);
+        assert.equal(await finder.getByRole('button',{name:'关闭'}).count(),1);
+        await shot('saved-day');
+        await finder.getByRole('button',{name:'查看当天安排'}).click();
+        const detail = page.locator('#course-detail-modal');
+        const agenda = page.locator('#schedule-day-view .agenda-list');
+        const firstSession = agenda.locator('button').filter({hasText:'201'});
+        const laterSession = agenda.locator('button').filter({hasText:'202'});
+        const firstReadCount = classroomReads;
+        await firstSession.waitFor();
+        assert.equal(await page.inputValue('#schedule-day-date'),offset(first,6));
+        await firstSession.click();
+        assert.doesNotMatch(await detail.innerText(),/202号|教B 202|17:45/);
+        await shot('single-detail');
+        await detail.locator('.study-remove').click();
+        assert.match(await detail.innerText(),/14:10–15:00/);
+        assert.match(await detail.innerText(),/教B 201/);
+        assert.equal(await page.evaluate(()=>document.activeElement.textContent),'保留自习');
+        assert.equal(await page.locator('#page-classrooms').isVisible(),false);
+        await shot('single-confirm');
+        await page.keyboard.press('Enter');
+        assert.ok(await detail.locator('.study-remove').evaluate(el=>el===document.activeElement));
+        await detail.locator('.study-remove').click();
+        await page.keyboard.press('Escape');
+        assert.ok(await firstSession.evaluate(el=>el===document.activeElement));
+        await firstSession.click();
+        await detail.locator('.study-remove').click();
+        await page.mouse.click(3,3);
+        await detail.waitFor({state:'hidden'});
+        assert.equal(revision,1);
+        assert.equal(changes.length,0);
+        await firstSession.click();
+        await detail.locator('.study-remove').click();
+        await page.route('**/api/study-plan',route=>route.fulfill({status:503,json:{
+            success:false,message:'同步失败，请重试。'}}),{times:1});
+        await detail.locator('.study-confirm-remove').click();
+        await detail.locator('[role=alert]').filter({hasText:'同步失败'}).waitFor();
+        assert.equal(preferences.length,2);
+        await shot('single-error');
+        let releaseWrite;
+        const waiting = new Promise(resolve=>{ releaseWrite=resolve; });
+        await page.route('**/api/study-plan',route=>releaseWrite(route),{times:1});
+        await detail.locator('.study-confirm-remove').click();
+        const write = await waiting;
+        assert.ok(await detail.locator('.study-confirm-remove').isDisabled());
+        await page.keyboard.press('Escape');
+        assert.ok(await detail.isVisible());
+        await write.fallback();
+        await detail.waitFor({state:'hidden'});
+        assert.equal(changes.length,1);
+        assert.deepEqual(changes[0],{target:{day:7,start:850,end:900},replacements:[]});
+        await laterSession.waitFor();
+        assert.equal(await firstSession.count(),0);
+        assert.equal(preferences.length,1);
+        assert.equal(await page.inputValue('#schedule-day-date'),offset(first,6));
+        assert.ok(await page.locator('[data-agenda-day="7"][aria-pressed=true]').evaluate(el=>el===document.activeElement));
+        assert.equal(classroomReads,firstReadCount,'取消不应加载整周规划或教室目录');
+        await shot('cancelled-day');
+        // Simulate an update from another device after opening an old card.
+        await laterSession.click();
+        await detail.locator('.study-remove').click();
+        revision++;
+        preferences[0] = {...preferences[0],start:985};
+        await detail.locator('.study-confirm-remove').click();
+        await detail.getByRole('button',{name:'刷新日程'}).click();
+        await laterSession.filter({hasText:'16:25'}).waitFor();
+        assert.equal(preferences.length,1);
+        assert.equal(changes.length,1);
+        // Lost response after the server commits: never offer to "keep" an already removed study.
+        await laterSession.click();
+        await detail.locator('.study-remove').click();
+        await page.route('**/api/study-plan',route=>{
+            assert.equal(route.request().method(),'PUT');
+            preferences = [];
+            revision++;
+            return route.abort('failed');
+        },{times:1});
+        await detail.locator('.study-confirm-remove').click();
+        await detail.getByRole('heading',{name:'保存结果待核对'}).waitFor();
+        assert.doesNotMatch(await detail.innerText(),/保留自习/);
+        await detail.getByRole('button',{name:'刷新日程'}).click();
+        await agenda.getByText('这天没有安排').waitFor();
+        assert.equal(await page.inputValue('#schedule-day-date'),offset(first,6));
         revision=0;
         preferences=[];
         splitDay=false;
-        await page.click('.finder-close');
-        await page.click('#mobile-nav-schedule');
         await page.click('#mobile-nav-more');
         await page.click('[data-page=classrooms]:visible');
         await page.click('[data-mode=weekly]');
@@ -328,18 +426,36 @@ const user = 'study-offline';
         await page.locator('.finder-expand summary').first().click();
         await page.locator('.finder-expand[open] [data-choose][value="1"]').check();
         assert.doesNotMatch(await finder.innerText(),/\d+:\d+|分钟|小时|同楼|下次占用/);
+        const existing = {day:1,start:500,end:600,campus:'仙林校区',building:'教C',room:'仙林校区 教C 301'};
+        preferences = [existing];
+        revision = 1;
         await page.click('.finder-save');
         await page.getByRole('heading',{name:'确认自习安排'}).waitFor();
         assert.equal(await page.locator('.finder-review').count(),5);
         await page.click('.finder-save');
-        await page.locator('.finder-message').filter({hasText:'已保存到日程表'}).waitFor();
-        assert.equal(preferences[0].room,'高淳校区 教B 202');
-        assert.equal(preferences[0].day,3);
+        await finder.getByRole('heading',{name:'已加入日程表'}).waitFor();
+        assert.ok(await finder.getByRole('button',{name:'查看周课表'}).isVisible());
+        assert.equal(await finder.locator('.finder-review').count(),5);
+        assert.doesNotMatch(await finder.innerText(),/教C 301|保留其他/);
+        assert.deepEqual(preferences[0],existing);
+        assert.equal(preferences[1].room,'高淳校区 教B 202');
+        assert.equal(preferences[1].day,3);
         revision = 0;
         preferences = [];
         await page.click('.finder-close');
         await page.emulateMedia({colorScheme:'light'});
         await page.setViewportSize({width:1280,height:900});
+        await page.selectOption('.finder [name=scope]','nextWeek');
+        await page.route('**/api/study-plan?*',route=>{
+            assert.equal(new URL(route.request().url()).searchParams.get('week'),'2');
+            return route.fulfill({json:{success:true,account:user,data:{
+                revision,first,week:2,slots:[],entries:[],confirmed:false}}});
+        }, {times:1});
+        await page.click('.finder-manage');
+        await page.locator('.study-generate:enabled').waitFor();
+        assert.equal(await page.inputValue('.study-week-select'),'2');
+        await page.click('.study-plan-back');
+        await page.selectOption('.finder [name=scope]','week');
         await page.selectOption('.finder [name=campus]','仙林校区');
         await page.click('.finder-details summary');
         await shot('finder-desktop');
@@ -403,24 +519,52 @@ const user = 'study-offline';
         const body = await page.locator('#course-detail-body').innerText();
         assert.ok(body.includes(name) && body.includes(other),body);
         examsVerified = false;
+        await shot('transfer-detail');
         await page.click('.study-adjust');
-        await page.locator('.study-plan-note').filter({hasText:'无法保证避开考试'}).waitFor();
-        await page.locator('.study-apply').waitFor();
-        assert.equal(await fields.first().inputValue(),'08:20');
-        await fields.first().fill('905');
-        await fields.first().press('Enter');
-        await page.click('.study-apply');
-        await page.locator('.study-error').filter({hasText:examError}).waitFor();
-        assert.equal(await fields.first().inputValue(),'09:05');
-        assert.equal(await page.locator('.study-apply').isEnabled(),true);
+        const editStart = detail.locator('.study-range-fields input').first();
+        await editStart.waitFor();
+        const campus = detail.getByRole('combobox',{name:'校区'});
+        const building = detail.getByRole('combobox',{name:'教学楼'});
+        assert.equal(await campus.locator('option:checked').innerText(),'全部校区');
+        assert.equal(await building.locator('option:checked').innerText(),'全部教学楼');
+        await campus.selectOption('高淳校区');
+        await building.selectOption('教A');
+        assert.equal(await detail.locator('.study-periods select').first().locator('option').count(),11);
+        assert.equal(await detail.locator('.study-periods select').first().locator('option').nth(1).getAttribute('value'),'480');
+        assert.equal(await editStart.inputValue(),'08:20');
+        await editStart.fill('910');
+        await editStart.press('Enter');
+        await detail.getByRole('button',{name:'取消',exact:true}).click();
+        await detail.locator('.study-adjust').click();
+        assert.equal(await campus.inputValue(),'');
+        assert.equal(await building.inputValue(),'');
+        assert.equal(await editStart.inputValue(),'08:20');
+        await shot('edit');
+        await editStart.fill('905');
+        await editStart.press('Enter');
+        await detail.locator('.study-preview').click();
+        await detail.locator('.study-detail-error').filter({hasText:examError}).waitFor();
+        assert.equal(await editStart.inputValue(),'09:05');
+        assert.ok(await detail.locator('.study-preview').isEnabled());
         assert.equal(preferences[0].start,500);
         examsVerified = true;
-        await page.click('.study-apply');
-        await page.locator('.study-saved strong').filter({hasText:'09:05'}).waitFor();
+        await detail.locator('.study-preview').click();
+        await detail.locator('.study-detail-room').filter({hasText:'09:05'}).waitFor();
+        await shot('edit-preview');
+        await detail.getByRole('button',{name:'继续修改'}).click();
+        assert.equal(await editStart.inputValue(),'09:05');
+        await detail.locator('.study-preview').click();
         assert.equal(preferences[0].start,500);
-        await save(page);
+        await detail.locator('.study-confirm-edit').click();
+        await detail.waitFor({state:'hidden'});
         assert.equal(preferences[0].start,545);
         assert.equal(preferences.length,1);
+        assert.ok(await page.locator('.study-card').first().getAttribute('title').then(s=>s.includes('09:05')));
+        assert.ok(await page.locator('#schedule-content').isVisible());
+        await page.click('#mobile-nav-more');
+        await moreTools.filter({hasText:'找自习教室'}).click();
+        await page.click('.finder-manage');
+        await page.locator('.study-saved strong').filter({hasText:'09:05'}).waitFor();
         const second = await browser.newPage({viewport:{width:1280,height:900}});
         await second.clock.setFixedTime(now);
         second.setDefaultTimeout(5000);
@@ -451,11 +595,19 @@ const user = 'study-offline';
         await save(page,409);
         assert.equal(preferences[0].start,570);
         await page.click('#mobile-nav-schedule');
-        await page.locator('.study-card').first().click();
+        await page.locator('.study-card').last().click();
         await page.click('.study-remove');
-        await page.locator('.study-submit:enabled').waitFor();
+        await detail.locator('.study-confirm-remove').waitFor();
+        assert.match(await detail.innerText(),/09:30–16:05/);
+        assert.match(await detail.innerText(),/16:05–17:45/);
+        await shot('transfer-confirm');
         assert.equal(preferences.length,1);
-        await save(page);
+        await detail.locator('.study-confirm-remove').click();
+        await detail.waitFor({state:'hidden'});
+        assert.deepEqual(changes.at(-1), {target:{day:6,start:570,end:1065},replacements:[]});
+        assert.ok(await page.locator('#schedule-content').isVisible());
+        assert.equal(await page.locator('.study-card').count(),0);
+        assert.ok(await page.locator('#schedule-week-picker').evaluate(el=>el===document.activeElement));
         assert.equal(preferences.length,0);
         await page.reload();
         await page.click('#mobile-nav-schedule');

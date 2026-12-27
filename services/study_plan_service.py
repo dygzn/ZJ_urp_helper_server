@@ -56,6 +56,43 @@ def validate_slots(slots, limit=128):
     return checked
 
 
+def remaining_slots(previous, selected):
+    """按分钟扣除本次操作的范围，保留其他时段及原先指定的教室。"""
+    remaining = previous
+    for cut in selected:
+        parts = []
+        for slot in remaining:
+            if slot['day'] != cut['day'] or slot['end'] <= cut['start'] or slot['start'] >= cut['end']:
+                parts.append(slot)
+                continue
+            if slot['start'] < cut['start']:
+                parts.append(dict(slot, end=cut['start']))
+            if cut['end'] < slot['end']:
+                parts.append(dict(slot, start=cut['end']))
+        remaining = parts
+    return remaining
+
+
+def change_study_session(previous, change):
+    """在保存的原始时段中只替换本次自习。明确传空数组表示取消。"""
+    if not isinstance(change, dict) or set(change) != {'target', 'replacements'}:
+        raise ValueError('请指定要调整或取消的自习。')
+    target = validate_slots([change['target']])[0]
+    day, start, end = target['day'], target['start'], target['end']
+    replacements = validate_slots(change['replacements'])
+    if any(slot['day'] != day for slot in replacements):
+        raise ValueError('只能调整当天的自习。')
+
+    # 同一个原时段可能因新排课分成多个空档，不能删除其余部分或丢失指定教室。
+    if not any(s['day'] == day and s['start'] <= start and end <= s['end'] for s in previous):
+        raise PlanConflict('这次自习已变更，请刷新日程表后再试。')
+    retained = remaining_slots(previous, [target])
+    if any(new['day'] == old['day'] and new['start'] < old['end'] and old['start'] < new['end']
+           for new in replacements for old in retained):
+        raise PlanConflict('调整后的时段与已保存的自习重叠，请刷新日程表后再试。')
+    return retained, replacements
+
+
 def read_plan(username, config):
     key = _identity(username, config)
     with get_db(config) as conn:

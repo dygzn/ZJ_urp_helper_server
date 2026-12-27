@@ -233,6 +233,29 @@ async function checkViews(page) {
     await checkDay(7, 3);
     await row('图书馆 301').waitFor();
 
+    // 从找教室直达另一周时，慢请求不得先展示此前停留的星期三。
+    let releaseJump;
+    const jumping = new Promise(resolve => { releaseJump = resolve; });
+    await page.route('**/api/schedule', async route => {
+        await jumping;
+        await route.fallback();
+    }, {times:1});
+    await Promise.all([
+        page.waitForRequest('**/api/schedule'),
+        page.evaluate(() => switchPage('schedule', {scheduleWeek:8, scheduleDay:3})),
+    ]);
+    try {
+        assert.equal(await date.inputValue(), '2026-10-28');
+        assert.equal(await items.count(), 0);
+        assert.match(await agenda.innerText(), /正在读取日程/);
+    } finally {
+        releaseJump();
+    }
+    await checkDay(8, 3);
+    await row('下周研讨课').waitFor();
+    await today.tap();
+    await checkDay(7, 3);
+
     // 整学期数据还在读取时，连续切周只消费同一份响应，最终日期以最后一次点击为准。
     let releaseSchedule;
     const delayed = new Promise(resolve => { releaseSchedule = resolve; });

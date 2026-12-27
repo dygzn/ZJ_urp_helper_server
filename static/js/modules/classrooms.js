@@ -15,7 +15,7 @@ function element(tag, text) {
     return node;
 }
 
-export function mountClassrooms(page, { editStudy = null, findStudy = false } = {}) {
+export function mountClassrooms(page, { findStudy = false } = {}) {
     const scope = pageResources('classrooms').capture();
     const $ = selector => page.querySelector(selector);
     const all = selector => Array.from(page.querySelectorAll(selector));
@@ -33,8 +33,8 @@ export function mountClassrooms(page, { editStudy = null, findStudy = false } = 
     const discard = $('.study-discard'), view = $('.study-view'), notice = $('.study-plan-note');
     let original, plan, editing, pending = false, dirty = false;
     let verificationError = null;
-    const finder = mountStudyFinder(page, scope, () => {
-        setMode('plan');
+    const finder = mountStudyFinder(page, scope, planDate => {
+        setMode('plan', planDate);
         $('.study-plan-back').focus();
     });
 
@@ -76,7 +76,7 @@ export function mountClassrooms(page, { editStudy = null, findStudy = false } = 
             '上课和考试时间会自动留出，其余空档安排自习，跳过短课间。';
     }
 
-    function setMode(mode) {
+    function setMode(mode, planDate) {
         if (pending || editing || dirty) return;
         weekly = mode === 'plan';
         $('.finder').hidden = mode !== 'weekly';
@@ -88,8 +88,8 @@ export function mountClassrooms(page, { editStudy = null, findStudy = false } = 
         all('[data-once]').forEach(el => { el.hidden = weekly; });
         feedback.textContent = error.textContent = '';
         if (weekly) {
-            week.value = String(editStudy?.week || Math.min(25, Math.max(1, 1 + Math.floor(
-                (Date.parse(date.value || config.date) - Date.parse(config.first)) / 604800000))));
+            week.value = String(Math.min(25, Math.max(1, 1 + Math.floor(
+                (Date.parse(planDate) - Date.parse(config.first)) / 604800000))));
             refreshPlan();
         } else if (config && mode === 'once') updateOptions();
     }
@@ -200,18 +200,6 @@ export function mountClassrooms(page, { editStudy = null, findStudy = false } = 
         await perform(async () => ({
             data: await fetchStudyPlan(scope, config.first, Number(week.value)), dirty:false, message:'',
         }));
-        if (!scope.isActive() || !plan || !editStudy) return;
-        if (editStudy.revision !== plan.revision || editStudy.first !== plan.first) {
-            editStudy = null;
-            feedback.textContent = '计划已在其他设备或页面变更，请核对最新安排后再操作。';
-            return;
-        }
-        const slot = plan.slots.find(s => s.day === editStudy.day && s.start <= editStudy.start && s.end >= editStudy.end);
-        const remove = editStudy.remove;
-        editStudy = null;
-        if (!slot) feedback.textContent = '该时段已变更，请查看最新计划。';
-        else if (remove) { removeSlot(slot); submit.scrollIntoView({block:'center'}); }
-        else beginEdit(slot);
     }
 
     async function preview() {
@@ -391,7 +379,6 @@ export function mountClassrooms(page, { editStudy = null, findStudy = false } = 
             init(data);
             showMeta(data);
             trigger.textContent = '查询教室';
-            if (editStudy) setMode('plan');
         } catch (err) {
             if (!scope.isActive()) return;
             if (findStudy) setMode('once');
