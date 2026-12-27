@@ -16,7 +16,7 @@ import * as feedback from './modules/feedback.js';
 import * as member from './modules/member.js';
 import * as evaluation from './modules/evaluation.js';
 import * as service from './modules/service.js';
-import * as lab from './modules/lab.js?v=8';
+import * as lab from './modules/lab.js?v=9';
 import { mountClassrooms } from './modules/classrooms.js';
 import * as courseSelection from './modules/course-selection.js';
 import * as ad from './modules/ad.js';

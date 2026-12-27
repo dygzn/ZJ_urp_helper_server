@@ -1,15 +1,17 @@
-const { readDomainSource } = require('./helpers/app-source');
+const { readAppSource } = require('./helpers/app-source');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 
 function element() {
     const classes = new Set();
+    const attrs = new Map();
+    let text = '';
     return {
-        textContent: '', value: '', checked: false, disabled: false, hidden: false,
+        value: '', checked: false, disabled: false, hidden: false,
         href: '', children: [], listeners: {}, dataset: {},
+        get textContent() { return text + this.children.map(child => child.textContent).join(''); },
+        set textContent(value) { this.children = []; text = String(value ?? ''); },
         classList: {
             toggle(name, force) {
                 const enabled = force === undefined ? !classes.has(name) : Boolean(force);
@@ -18,25 +20,79 @@ function element() {
             },
             contains(name) { return classes.has(name); },
         },
-        removeAttribute() {},
-        replaceChildren() { this.children = []; },
-        append(child) { this.children.push(child); },
+        setAttribute(name, value) { attrs.set(name, String(value)); },
+        getAttribute(name) { return attrs.get(name) ?? null; },
+        removeAttribute(name) { attrs.delete(name); },
+        replaceChildren(...nodes) { this.textContent = ''; this.append(...nodes); },
+        append(...nodes) {
+            for (const node of nodes) this.children.push(typeof node === 'string' ? { textContent: node } : node);
+        },
         addEventListener(type, listener) { this.listeners[type] = listener; },
-        click() { if (!this.disabled) return this.listeners.click?.(); },
+        removeEventListener(type, listener) { if (this.listeners[type] === listener) delete this.listeners[type]; },
+        click() {
+            if (this.disabled) return;
+            const event = { target: this, currentTarget: this, preventDefault() {} };
+            return this.onclick ? this.onclick(event) : this.listeners.click?.(event);
+        },
     };
+}
+
+// 页签或报告状态变化会移动行，按动作和报告类型定位。
+function findNode(root, predicate) {
+    if (predicate(root)) return root;
+    for (const child of root.children || []) {
+        const result = findNode(child, predicate);
+        if (result) return result;
+    }
+}
+
+function control(get, action, value) {
+    const root = get(action === 'labTab' ? 'lab-tabs' : 'lab-list');
+    const node = findNode(root, el => el.dataset?.[action] === value);
+    assert.ok(node, `找不到 ${action}=${value}（${root.textContent}）`);
+    return node;
+}
+
+const upload = (get, kind = 'report') => control(get, 'labUpload', kind);
+const tab = (get, name) => control(get, 'labTab', name).click();
+
+function assertNeedsVerification(get) {
+    assert.equal(findNode(get('lab-list'), el => el.dataset?.labUpload === 'report'), undefined);
+    assert.equal(control(get, 'labVerify', 'report').disabled, false);
+    assert.equal(upload(get, 'pre').disabled, false, '只锁定未核实的那份报告');
+}
+
+function assertCanResubmit(get) {
+    tab(get, 'submitted');
+    const button = upload(get);
+    assert.equal(button.textContent, '重新提交');
+    assert.match(button.getAttribute('aria-label'), /重新提交实验报告/);
+    assert.equal(button.disabled, false);
+}
+
+function assertSubmitting(get) {
+    assert.match(control(get, 'labDetail', 'report').textContent, /实验报告后台提交中/);
+    assert.equal(upload(get).textContent, '提交中');
+    assert.equal(upload(get).disabled, true);
 }
 
 function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, report: true }], replies = {}, convertImageReport) {
     const nodes = new Map();
+    const createElement = () => {
+        const node = element();
+        node.focus = () => { if (!node.disabled) document.activeElement = node; };
+        return node;
+    };
     const get = id => {
-        if (!nodes.has(id)) nodes.set(id, element());
+        if (!nodes.has(id)) nodes.set(id, Object.assign(createElement(), { id }));
         return nodes.get(id);
     };
     const document = {
         visibilityState: 'visible',
         listeners: {},
         getElementById: get,
-        createElement: element,
+        createElement,
+        createElementNS: createElement,
         addEventListener(type, listener) {
             if (type === 'DOMContentLoaded') listener();
             else this.listeners[type] = listener;
@@ -62,10 +118,9 @@ function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, repor
         },
         clearTimeout(id) { timers.delete(id); },
     };
-    const source = readDomainSource('lab') + '\ninitializeLab();\nglobalThis.remountLabForTest = () => { unmountLab(); labResources.activate(); return mountLab(); };';
+    const source = readAppSource(['ui', 'lab-reports', 'lab']) + '\ninitializeLab();\nglobalThis.remountLabForTest = () => { unmountLab(); labResources.activate(); return mountLab(); };';
     const context = {
         document, window: win, getDeviceId: () => 'device', Blob, URL, AbortController, convertImageReport,
-        openUiModal: () => {}, closeUiModal: () => {}, registerModalCleanup: () => {},
         XMLHttpRequest: class {
             upload = {};
             headers = {};
@@ -128,60 +183,178 @@ function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, repor
 test('submitted status remains visible alongside available upload buttons', async () => {
     const { get } = labPage([{ id: '0', cells: ['1', '课程甲', '已提交'], pre: true, report: true }]);
     await get('lab-query').listeners.click();
-    const item = get('lab-list').children[0];
-    assert.equal(item.children[0].textContent, '课程甲');
-    assert.equal(item.children[1].children[1].disabled, false);
-    assert.equal(item.children[2].children[1].textContent, '状态：已提交');
+    assert.equal(upload(get).disabled, false);
+    control(get, 'labDetail', 'report').click();
+    const details = get('lab-info-content').textContent;
+    assert.match(details, /课程甲/);
+    assert.match(details, /状态[：:]?已提交/);
 });
 
-test('course query labels returned rows as course experiment tasks', async () => {
-    const nodes = new Map();
-    const get = id => {
-        if (!nodes.has(id)) nodes.set(id, element());
-        return nodes.get(id);
-    };
-    const document = {
-        visibilityState: 'visible',
-        listeners: {},
-        getElementById: get,
-        createElement: element,
-        addEventListener(type, listener) {
-            if (type === 'DOMContentLoaded') listener();
-            else this.listeners[type] = listener;
-        },
-        removeEventListener(type, listener) {
-            if (this.listeners[type] === listener) delete this.listeners[type];
-        },
-    };
-    const data = {
-        semester: '2026-2027-1-1', mode: '按课程', modes: [{ value: '按课程', label: '按课程' }, { value: '按实验项目', label: '按实验项目' }],
-        semesters: [{ value: '2026-2027-1-1', label: '2026-2027学年秋' }],
-        items: [{ id: '0', cells: ['1', '课程甲'], pre: true, report: true }],
-    };
-    const source = readDomainSource('lab') + '\ninitializeLab();';
-    vm.runInNewContext(source, {
-        document, window: {}, getDeviceId: () => 'device', registerModalCleanup: () => {},
-        fetch: async () => ({ ok: true, headers: { get: () => 'application/json' },
-            json: async () => ({ success: true, data }) }),
-    });
-
+test('course query labels one original task while exposing both reports', async () => {
+    const { get } = labPage();
     await get('lab-query').listeners.click();
-
     assert.equal(get('lab-mode').value, '按课程');
     assert.deepEqual(get('lab-mode').children.map(option => option.textContent), ['按课程', '按实验项目']);
     assert.equal(get('lab-message').textContent, '已查询到 1 条课程实验任务（按课程）');
-    assert.equal(get('lab-list').children.length, 1);
+    assert.equal(upload(get, 'pre').disabled, false);
+    assert.equal(upload(get).disabled, false);
+    assert.equal(get('lab-list').children.length, 2);
 });
 
 function pdfFile(name = 'report.pdf') {
     return new File(['%PDF-1.7\n offline'], name, { type: 'application/pdf' });
 }
 
+function projectListing(items) {
+    return {
+        semester: '2026-1', semesters: [{ value: '2026-1', label: '2026 秋' }],
+        mode: '2', modes: [{ value: '2', label: '按实验项目' }],
+        course: 'A+B', courses: [{ value: 'A+B', label: '大学物理实验' }],
+        headers: ['编号', '实验室', '项目名称', '指导教师', '考核'], items,
+    };
+}
+
+const projectStatuses = '/api/lab/submission-status?semester=2026-1&mode=2&course=A%2BB';
+
+test('filtering reports is local and keeps the source row, course and attachment paired with an upload', async () => {
+    const project = { id: '17', task_key: 'project-17', pre: true, report: true,
+        cells: ['18', '实验楼 101', '示波器的使用', '许老师', '预习报告 实验报告'] };
+    const reports = {
+        pre: { status: 'submitted', label: '待评阅', file_name: '预习.pdf', status_read: true },
+        report: { status: 'returned', label: '退回重交', file_name: '报告.pdf', status_read: true,
+            supports_attachment: true, attachment_name: '原始数据.xlsx' },
+    };
+    const { get, requests } = labPage([], {
+        '/api/lab/query': { success: true, data: projectListing([project]) },
+        [projectStatuses]: { success: true, data: projectListing([{ ...project, reports }]) },
+    });
+    await get('lab-query').click();
+    assert.equal(control(get, 'labTab', 'todo').getAttribute('aria-pressed'), 'true');
+    assert.match(get('lab-list').textContent, /退回重交/);
+    assert.doesNotMatch(get('lab-list').textContent, /预习\.pdf/);
+    const queryCount = requests.length;
+    tab(get, 'submitted');
+    assert.match(get('lab-list').textContent, /待评阅/);
+    assert.match(get('lab-list').textContent, /预习\.pdf/);
+    assert.doesNotMatch(get('lab-list').textContent, /退回重交/);
+    tab(get, 'all');
+    assert.equal(get('lab-list').children.length, 2);
+    assert.equal(requests.length, queryCount);
+
+    upload(get).click();
+    assert.match(get('lab-upload-title').textContent, /实验报告/);
+    assert.match(get('lab-upload-context').textContent, /大学物理实验/);
+    assert.match(get('lab-upload-context').textContent, /示波器的使用/);
+    assert.match(get('lab-upload-old-report').textContent, /报告\.pdf/);
+    assert.match(get('lab-upload-old-attachment').textContent, /原始数据\.xlsx/);
+    assert.match(get('lab-upload-existing-hint').textContent, /备份/);
+    const pdf = pdfFile('修订版.pdf');
+    await get('lab-file').listeners.change({ target: { files: [pdf], value: '' } });
+    await get('lab-upload-form').listeners.submit({ preventDefault() {} });
+    const payload = requests.find(r => r.url === '/api/lab/upload').options.body.fields;
+    assert.deepEqual(payload, {
+        semester: '2026-1', mode: '2', course: 'A+B', item_id: '17', task_key: 'project-17',
+        task_title: '示波器的使用', kind: 'report', file: pdf,
+    });
+});
+
+test('unknown is not unsubmitted and missing report entry does not inflate the report total', async () => {
+    const project = { id: '3', task_key: 'project-3', pre: false, report: true,
+        cells: ['4', '实验楼 102', '应变测量', '陈老师', '实验报告'] };
+    const reports = {
+        pre: { status: 'unknown', label: '实验站未提供查看入口', status_read: false },
+        report: { status: 'unknown', label: '状态读取失败，请刷新重试', status_read: false },
+    };
+    const { get } = labPage([], {
+        '/api/lab/query': { success: true, data: projectListing([project]) },
+        [projectStatuses]: { success: true, data: projectListing([{ ...project, reports }]) },
+    });
+    await get('lab-query').click();
+    assert.doesNotMatch(get('lab-list').textContent, /未提交/);
+    assert.equal(upload(get).disabled, false);
+    assert.equal(control(get, 'labVerify', 'report').disabled, false);
+    tab(get, 'all');
+    assert.equal(get('lab-list').children.length, 1);
+    assert.equal(findNode(get('lab-list'), el => el.dataset?.labUpload === 'pre'), undefined);
+    control(get, 'labDetail', 'report').click();
+    const detail = get('lab-info-content').textContent;
+    assert.match(detail, /实验楼 102/);
+    assert.match(detail, /陈老师/);
+    assert.match(detail, /未提供.*入口/);
+});
+
+test('row verification rechecks the matching task only without replacing other project reports', async () => {
+    const projects = ['项目甲', '项目乙'].map((name, i) => ({
+        id: String(i), task_key: 'k' + i, pre: false, report: true,
+        cells: [String(i + 1), '实验楼', name, '林老师', '实验报告'],
+        reports: { report: { status: 'unknown', label: '状态读取失败', status_read: false } },
+    }));
+    const checked = projects.map((project, i) => ({ ...project, reports: { report: {
+        status: 'submitted', label: '待评阅', file_name: i ? '其他任务缓存.pdf' : '核实成功.pdf', status_read: true,
+    } } }));
+    const { get, requests } = labPage([], {
+        '/api/lab/query': { success: true, data: projectListing(projects) },
+        [projectStatuses]: { success: true, data: projectListing(projects) },
+        [projectStatuses + '&task_key=k0']: { success: true, data: projectListing(checked) },
+    });
+    await get('lab-query').click();
+    await control(get, 'labVerify', 'report').click();
+    assert.equal(requests.filter(r => r.url === projectStatuses + '&task_key=k0').length, 1);
+    assert.equal(requests.filter(r => r.url === '/api/lab/upload').length, 0);
+    tab(get, 'all');
+    assert.match(get('lab-list').textContent, /核实成功\.pdf/);
+    assert.doesNotMatch(get('lab-list').textContent, /其他任务缓存\.pdf/);
+    assert.equal(control(get, 'labVerify', 'report').disabled, false);
+});
+
+test('returning to the page cannot replace a newer site rejection with an old background success', async () => {
+    const item = { id: '7', task_key: 'lab-7', report: true, cells: ['8', '实验楼', '电桥测量'] };
+    const oldTask = {
+        task_id: 'z'.repeat(32), semester: '2026-1', mode: '2', course: 'A+B', item_id: '7',
+        task_key: 'lab-7', kind: 'report', status: 'succeeded',
+        report_status: { status: 'submitted', label: '待评阅', file_name: '旧报告.pdf', status_read: true },
+    };
+    const latest = { status: 'returned', label: '已退回', file_name: '退回的报告.pdf', status_read: true };
+    const { get, triggerVisibility, requests } = labPage([], {
+        '/api/lab/query': { success: true, data: projectListing([item]) },
+        '/api/lab/upload-tasks': { success: true, data: { tasks: [oldTask], has_active: false } },
+        [projectStatuses]: { success: true, data: projectListing([{ ...item, reports: { report: latest } }]) },
+    });
+    await get('lab-query').click();
+    assert.match(get('lab-list').textContent, /已退回/);
+    triggerVisibility('hidden');
+    triggerVisibility('visible');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.filter(r => r.url === '/api/lab/upload-tasks').length, 2);
+    assert.match(get('lab-list').textContent, /已退回/);
+    assert.match(get('lab-list').textContent, /退回的报告\.pdf/);
+    assert.doesNotMatch(get('lab-list').textContent, /待评阅/);
+    assert.equal(control(get, 'labTab', 'todo').getAttribute('aria-pressed'), 'true');
+});
+
+test('switching students closes report details and removes the previous listing and filenames', async () => {
+    const item = { id: '4', report: true, cells: ['5', '实验楼', '学生甲的实验'],
+        reports: { report: { status: 'submitted', label: '待评阅', file_name: '学生甲的报告.pdf' } } };
+    const { load, get, setUsername } = labPage([], {
+        '/api/lab/status': { success: true, student_id: 'student-a', password_bound: true,
+            logged_in: true, data: projectListing([item]) },
+    });
+    await load();
+    control(get, 'labDetail', 'report').click();
+    assert.equal(get('lab-info-modal').classList.contains('active'), true);
+    assert.match(get('lab-info-content').textContent, /学生甲的报告\.pdf/);
+    setUsername('student-b');
+    assert.equal(get('lab-info-modal').classList.contains('active'), false);
+    assert.equal(get('lab-results').hidden, true);
+    assert.equal(get('lab-list').children.length, 0);
+    assert.doesNotMatch(get('lab-info-content').textContent, /学生甲/);
+});
+
 for (const filename of ['report.docx', 'report.doc']) {
     test(`${filename} prompts the student to export a PDF`, async () => {
         const { get, requests } = labPage();
         await get('lab-query').listeners.click();
-        get('lab-list').children[0].children[1].children[0].click();
+        upload(get, 'pre').click();
         await get('lab-file').listeners.change({ target: {
             files: [{ name: filename, size: 1024 }], value: filename,
         } });
@@ -194,7 +367,7 @@ for (const filename of ['report.docx', 'report.doc']) {
 test('PDF gets an optional preview link and still uploads to the selected report', async () => {
     const { get, requests } = labPage();
     await get('lab-query').listeners.click();
-    get('lab-list').children[0].children[1].children[1].click();
+    upload(get).click();
     await get('lab-file').listeners.change({ target: {
         files: [{ name: 'report.docx', size: 1024 }], value: 'report.docx',
     } });
@@ -222,7 +395,7 @@ test('multiple images wait for conversion, link the prepared file and upload onl
         return new Promise(resolve => { finish = resolve; });
     });
     await get('lab-query').listeners.click();
-    get('lab-list').children[0].children[1].children[1].click();
+    upload(get).click();
     const change = get('lab-file').listeners.change({ target: { files, value: '' } });
     const submit = () => get('lab-upload-form').listeners.submit({ preventDefault() {} });
     assert.equal(get('lab-upload-submit').disabled, true);
@@ -247,7 +420,7 @@ test('replacing images while they convert prevents their late result from changi
         return new Promise(resolve => { finish = resolve; });
     });
     await get('lab-query').listeners.click();
-    get('lab-list').children[0].children[1].children[1].click();
+    upload(get).click();
     const select = (...files) => get('lab-file').listeners.change({ target: { files, value: '' } });
     const first = select(new File(['a'], 'first.jpg'));
     const replacement = pdfFile('replacement.pdf');
@@ -267,7 +440,7 @@ test('attachment rejection preserves the selected report for a corrected submiss
         '/api/lab/upload': { success: false, field: 'attachment', message: '附件无效' },
     });
     await get('lab-query').listeners.click();
-    get('lab-list').children[0].children[1].children[1].click();
+    upload(get).click();
     assert.equal(get('lab-attachment-slot').hidden, false);
     const report = pdfFile();
     const attachment = { name: 'data.zip', size: 50 };
@@ -285,14 +458,14 @@ test('attachment rejection preserves the selected report for a corrected submiss
 test('network failure keeps the task locked and reports both upload stages without retrying', async () => {
     const { get, requests, uploadStages } = labPage(undefined, { '/api/lab/upload': 'network-error' });
     await get('lab-query').listeners.click();
-    const trigger = get('lab-list').children[0].children[1].children[1];
-    trigger.click();
+    upload(get).click();
     await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     const submit = () => get('lab-upload-form').listeners.submit({ preventDefault() {} });
     await submit();
     assert.deepEqual(uploadStages, ['正在上传文件 50%…', '文件已送达服务器，正在提交至实验站…']);
     assert.match(get('lab-message').textContent, /勿重复提交/);
-    assert.equal(trigger.disabled, true);
+    assertNeedsVerification(get);
+    await submit();
     assert.equal(requests.filter(r => r.url === '/api/lab/upload').length, 1);
 });
 
@@ -301,7 +474,7 @@ test('proxy request size rejection keeps both files and allows correction', asyn
         reports: { report: { supports_attachment: true, status_read: true } } };
     const { get } = labPage([item], { '/api/lab/upload': 'proxy-413' });
     await get('lab-query').listeners.click();
-    get('lab-list').children[0].children[1].children[1].click();
+    upload(get).click();
     await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     get('lab-attachment').listeners.change({ target: { files: [{ name: 'data.zip', size: 50 }], value: '' } });
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
@@ -351,11 +524,11 @@ test('report status reads show the existing filename and pending review without 
         } },
     });
     await get('lab-query').listeners.click();
-    const card = get('lab-list').children[0];
-    const texts = node => [node.textContent, ...(node.children || []).flatMap(texts)];
-    assert.ok(texts(card).some(text => text.includes('待评阅') && text.includes('已交报告.pdf')));
-    assert.ok(texts(card).includes('状态：原始状态'));
-    assert.ok(texts(card).includes('重新提交实验报告'));
+    assertCanResubmit(get);
+    assert.match(get('lab-list').textContent, /待评阅/);
+    assert.match(get('lab-list').textContent, /已交报告\.pdf/);
+    control(get, 'labDetail', 'report').click();
+    assert.match(get('lab-info-content').textContent, /状态[：:]?原始状态/);
     assert.equal(requests.filter(r => r.url.includes('submission-status')).length, 1);
 });
 
@@ -368,13 +541,13 @@ test('PDF request carries the original task identity and renders the refreshed s
         } } },
     });
     await get('lab-query').listeners.click();
-    get('lab-list').children[0].children[1].children[1].click();
+    upload(get).click();
     await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
     const request = requests.find(r => r.url === '/api/lab/upload');
     assert.equal(request.options.body.fields.task_key, 'course-a');
     assert.equal(request.options.body.fields.semester, '2026-2027-1-1');
-    assert.equal(get('lab-list').children[0].children[1].children[1].textContent, '重新提交实验报告');
+    assertCanResubmit(get);
 });
 
 test('an aborted previous mount cannot unlock controls while the new mount is still loading', async () => {
@@ -408,12 +581,14 @@ test('refreshed web upload keeps retry button enabled without error styling', as
         },
     });
     await get('lab-query').listeners.click();
-    get('lab-list').children[0].children[1].children[1].click();
+    assertCanResubmit(get);
+    upload(get).click();
     await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
     assert.equal(get('lab-message').textContent, '文件已发送并已刷新状态，请核对下方文件名与原站状态');
+    tab(get, 'submitted');
     assert.equal(get('lab-message').classList.contains('lab-error'), false);
-    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, false);
+    assert.equal(upload(get).disabled, false);
 });
 
 test('unbinding or switching students clears previous unverified upload locks', async () => {
@@ -427,24 +602,24 @@ test('unbinding or switching students clears previous unverified upload locks', 
     const { get, load } = labPage([item], replies);
     await load();
     await get('lab-query').listeners.click();
-    get('lab-list').children[0].children[1].children[1].click();
+    upload(get).click();
     await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
-    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, true);
+    assertNeedsVerification(get);
 
     studentId = '2026002';
     await load();
     await get('lab-query').listeners.click();
-    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, false);
+    assert.equal(upload(get).disabled, false);
 
-    get('lab-list').children[0].children[1].children[1].click();
+    upload(get).click();
     await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
-    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, true);
+    assertNeedsVerification(get);
 
     await get('lab-unbind').listeners.click();
     await get('lab-query').listeners.click();
-    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, false);
+    assert.equal(upload(get).disabled, false);
 });
 
 test('unread status guides user to refresh when attachment support is unverified', async () => {
@@ -452,7 +627,7 @@ test('unread status guides user to refresh when attachment support is unverified
         reports: { report: { supports_attachment: false, status_read: false } } };
     const { get } = labPage([item]);
     await get('lab-query').listeners.click();
-    get('lab-list').children[0].children[1].children[1].click();
+    upload(get).click();
     assert.equal(get('lab-attachment-slot').hidden, true);
     assert.equal(get('lab-upload-existing-hint').hidden, false);
     assert.match(get('lab-upload-existing-hint').textContent, /刷新任务与状态/);
@@ -490,18 +665,22 @@ test('async accepted upload unlocks leaving, polls to completion and avoids midd
     };
     const { get, timers, flushTimers } = labPage([item], replies);
     await get('lab-query').listeners.click();
-    get('lab-list').children[0].children[1].children[1].click();
+    upload(get).click();
     await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
 
-    const texts = node => [node.textContent, ...(node.children || []).flatMap(texts)];
     assert.equal(get('lab-message').textContent, '文件已传至服务器，正在后台提交至教务，现在可以离开页面');
     assert.equal(get('lab-message').classList.contains('lab-error'), false);
-    assert.equal(get('lab-list').children[0].children[1].children[1].textContent, '后台提交中');
-    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, true);
-    assert.equal(get('lab-bg-tasks').hidden, true);
+    assertSubmitting(get);
+    assert.equal(get('lab-info-modal').classList.contains('active'), false);
+    assert.equal(get('lab-history-bar').hidden, false);
+    assert.match(get('lab-history-summary').textContent, /1/);
+    get('lab-history-open').click();
+    assert.equal(get('lab-bg-tasks').hidden, false);
+    assert.match(get('lab-bg-tasks-list').textContent, /report\.pdf/);
+    get('lab-info-close').click();
     assert.equal(timers.size, 1);
-    const cardTextsUploading = texts(get('lab-list').children[0]).join(' ');
+    const cardTextsUploading = get('lab-list').textContent;
     assert.equal(cardTextsUploading.includes('·'), false);
     assert.match(cardTextsUploading, /现在可以离开页面/);
 
@@ -509,9 +688,8 @@ test('async accepted upload unlocks leaving, polls to completion and avoids midd
     await flushTimers();
     assert.equal(timers.size, 0);
     assert.match(get('lab-message').textContent, /已后台提交至教务/);
-    assert.equal(get('lab-list').children[0].children[1].children[1].textContent, '重新提交实验报告');
-    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, false);
-    assert.ok(texts(get('lab-list').children[0]).some(t => t.includes('后台提交成功')));
+    assertCanResubmit(get);
+    assert.match(get('lab-list').textContent, /后台提交成功/);
 });
 
 test('background failure surfaces reason on reentry and allows retrying upload', async () => {
@@ -537,11 +715,10 @@ test('background failure surfaces reason on reentry and allows retrying upload',
     };
     const { get, load } = labPage([item], replies);
     await load();
-    const texts = node => [node.textContent, ...(node.children || []).flatMap(texts)];
-    const cardTexts = texts(get('lab-list').children[0]).join(' ');
+    const cardTexts = get('lab-list').textContent;
     assert.match(cardTexts, /实验报告后台提交失败/);
     assert.match(cardTexts, /请重新登录实验站后再提交/);
-    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, false);
+    assert.equal(upload(get).disabled, false);
 });
 
 test('409 in-progress response syncs active background task without scary error', async () => {
@@ -562,12 +739,11 @@ test('409 in-progress response syncs active background task without scary error'
         },
     });
     await get('lab-query').listeners.click();
-    get('lab-list').children[0].children[1].children[1].click();
+    upload(get).click();
     await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
     assert.equal(get('lab-message').textContent, '该报告正在后台提交中，无需重复上传');
-    assert.equal(get('lab-list').children[0].children[1].children[1].textContent, '后台提交中');
-    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, true);
+    assertSubmitting(get);
     assert.equal(timers.size, 1);
 });
 
@@ -587,23 +763,31 @@ test('P1-3: switching to non-member student whose status fails never leaks previ
         '/api/lab/upload-tasks': () => ({ success: true, data: { tasks: [secretTask], has_active: false } }),
     };
     const { get, load, remount, setUsername } = labPage([item], replies);
+    const openHistory = () => {
+        assert.equal(get('lab-history-bar').hidden, false);
+        get('lab-history-open').click();
+        assert.equal(get('lab-bg-tasks').hidden, false);
+        assert.match(get('lab-bg-tasks-list').textContent, /学生A的机密量子实验/);
+    };
+    const assertNoHistory = () => {
+        assert.equal(get('lab-history-bar').hidden, true);
+        assert.equal(get('lab-bg-tasks').hidden, true);
+        assert.doesNotMatch(get('lab-bg-tasks-list').textContent, /学生A/);
+    };
     await load();
-    assert.equal(get('lab-bg-tasks').hidden, false);
+    openHistory();
 
     // 模拟 SPA 退出或切账号后重挂实验页（新账号非会员导致 /api/lab/status 返回 success:false）
     statusReply = { success: false, message: '此功能需要基础会员，请前往会员购买页面开通' };
     await remount();
-    const texts = node => [node.textContent, ...(node.children || []).flatMap(texts)];
-    assert.equal(get('lab-bg-tasks').hidden, true);
-    assert.equal(texts(get('lab-bg-tasks')).join(' ').includes('学生A'), false);
+    assertNoHistory();
 
     // 即使不卸载实验页，直接切换登录态 currentUsername 也应立即清空旧账号任务缓存
     statusReply = { success: true, student_id: '2026001', password_bound: false, logged_in: false };
     await remount();
-    assert.equal(get('lab-bg-tasks').hidden, false);
+    openHistory();
     setUsername('2026002');
-    assert.equal(get('lab-bg-tasks').hidden, true);
-    assert.equal(texts(get('lab-bg-tasks')).join(' ').includes('学生A'), false);
+    assertNoHistory();
 });
 
 test('P2-1: transient 5xx during background poll keeps polling until task succeeds', async () => {
@@ -632,7 +816,7 @@ test('P2-1: transient 5xx during background poll keeps polling until task succee
         },
     });
     await get('lab-query').listeners.click();
-    get('lab-list').children[0].children[1].children[1].click();
+    upload(get).click();
     await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
     assert.equal(timers.size, 1);
@@ -644,8 +828,7 @@ test('P2-1: transient 5xx during background poll keeps polling until task succee
     // 下一次轮询恢复 200 并返回成功态
     await flushTimers();
     assert.equal(timers.size, 0);
-    assert.equal(get('lab-list').children[0].children[1].children[1].textContent, '重新提交实验报告');
-    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, false);
+    assertCanResubmit(get);
 });
 
 test('P2-2: reentry clears unverified background lock on first load when submission status is already read', async () => {
@@ -672,7 +855,8 @@ test('P2-2: reentry clears unverified background lock on first load when submiss
         [`/api/lab/upload-tasks/${unverifiedTask.task_id}`]: { success: true, message: '已移除任务记录' },
     });
     await load();
-    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, false);
+    tab(get, 'submitted');
+    assert.equal(upload(get).disabled, false);
     assert.ok(requests.some(r => r.url === `/api/lab/upload-tasks/${unverifiedTask.task_id}` && r.options?.method === 'DELETE'));
 });
 
@@ -700,12 +884,11 @@ test('P2-3 frontend: 409 without task payload triggers immediate background task
         },
     });
     await get('lab-query').listeners.click();
-    get('lab-list').children[0].children[1].children[1].click();
+    upload(get).click();
     await get('lab-file').listeners.change({ target: { files: [pdfFile()], value: '' } });
     await get('lab-upload-form').listeners.submit({ preventDefault() {} });
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(get('lab-list').children[0].children[1].children[1].textContent, '后台提交中');
-    assert.equal(get('lab-list').children[0].children[1].children[1].disabled, true);
+    assertSubmitting(get);
     assert.equal(timers.size, 1);
 });
 
@@ -748,4 +931,67 @@ test('P2-5: aborted poll from previous mount cannot clear pollingInFlight of new
     assert.equal(requests.filter(r => r.url === '/api/lab/upload-tasks').length, 2);
     resolveSecond({ success: true, data: { tasks: [activeTask], has_active: true } });
     await second;
+});
+
+test('a queue snapshot requested before acceptance cannot unlock the new report', async () => {
+    const item = { id: '0', task_key: 'course-a', cells: ['1', '课程甲'], report: true };
+    const task = { task_id:'upload-a', task_key:item.task_key, kind:'report', status:'queued',
+        semester:'2026-2027-1-1', mode:'按课程', report_filename:'report.pdf' };
+    let release;
+    let polls = 0;
+    const empty = { success:true, data:{tasks:[],has_active:false} };
+    const { get, timers, triggerVisibility } = labPage([item], {
+        '/api/lab/upload': { success:true, accepted:true, data:{task} },
+        '/api/lab/upload-tasks': () => ++polls === 1 ? empty : new Promise(resolve => { release = resolve; }),
+    });
+    await get('lab-query').click();
+    triggerVisibility('visible');
+    await new Promise(resolve => setImmediate(resolve));
+    upload(get).click();
+    await get('lab-file').listeners.change({ target:{files:[pdfFile()]} });
+    await get('lab-upload-form').listeners.submit({ preventDefault() {} });
+    release(empty);
+    await new Promise(resolve => setImmediate(resolve));
+    assertSubmitting(get);
+    assert.equal(timers.size, 1);
+});
+
+test('a newly discovered unverified task blocks confirmation even after file selection', async () => {
+    const item = { id:'0', task_key:'course-a', cells:['1','课程甲'], report:true, pre:true };
+    const tasks = [];
+    const { get, triggerVisibility, requests } = labPage([item], {
+        '/api/lab/upload-tasks': () => ({ success:true, data:{tasks,has_active:false} }),
+    });
+    await get('lab-query').click();
+    upload(get).click();
+    await get('lab-file').listeners.change({ target:{files:[pdfFile()]} });
+    assert.equal(get('lab-upload-submit').disabled, false);
+    tasks.push({ task_id:'upload-a', task_key:item.task_key, kind:'report', status:'unverified',
+        semester:'2026-2027-1-1', mode:'按课程', report_filename:'other.pdf' });
+    triggerVisibility('visible');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(get('lab-upload-submit').disabled, true);
+    await get('lab-upload-form').listeners.submit({ preventDefault() {} });
+    assert.match(get('lab-upload-status').textContent, /待核实/);
+    assert.ok(!requests.some(r => r.url === '/api/lab/upload'));
+    get('lab-upload-cancel').click();
+    assertNeedsVerification(get);
+});
+
+test('unbinding cannot race with opening a report and clears the listing', async () => {
+    let release;
+    const { get } = labPage(undefined, {
+        '/api/lab/credential': () => new Promise(resolve => { release = resolve; }),
+    });
+    get('lab-save').checked = true;
+    await get('lab-query').click();
+    const unbinding = get('lab-unbind').click();
+    assert.equal(upload(get).disabled, true);
+    upload(get).click();
+    assert.equal(get('lab-upload-modal').classList.contains('active'), false);
+    release({success:true});
+    await unbinding;
+    assert.equal(get('lab-connection').hidden, false);
+    assert.equal(get('lab-list').children.length, 0);
+    assert.equal(get('lab-history-bar').hidden, true);
 });

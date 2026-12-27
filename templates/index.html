@@ -766,8 +766,17 @@
 
             <div id="page-lab" class="page">
                 <div class="page-access-gate" data-page-access-gate hidden></div>
-                <div class="lab-wrap">
-                    <div class="lab-heading"><h2>实验提交</h2><span class="lab-format-hint">图片或 PDF 报告</span></div>
+                <div class="lab-wrap lab-workspace">
+                    <header class="lab-heading lx-top">
+                        <h2>实验提交</h2>
+                        <span class="lab-format-hint" id="lab-format-hint">图片或 PDF 报告</span>
+                        <button type="button" class="lx-refresh" id="lab-refresh" aria-label="刷新任务与状态" hidden>{{ refresh_icon() }}刷新</button>
+                        <button type="button" class="lx-account" id="lab-account-open" aria-label="实验站账号" aria-haspopup="dialog" aria-controls="lab-info-modal" hidden>
+                            <svg class="lx-i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+                                <circle cx="12" cy="12" r="10"/><circle cx="12" cy="9.5" r="3.5"/><path d="M5.6 19.3c.7-5.7 12.1-5.7 12.8 0"/>
+                            </svg>
+                        </button>
+                    </header>
                     <section id="lab-connection" class="lab-card lab-connection" hidden aria-label="实验站账号与查询">
                         <div class="lab-connection-meta"><div class="lab-account">学号 <strong id="lab-student">待获取</strong></div><span id="lab-bound">未绑定实验站密码</span></div>
                         <div class="lab-query-row">
@@ -777,24 +786,41 @@
                         <div class="lab-credential-options"><label class="lab-check"><input id="lab-save" type="checkbox"> 绑定密码，下次免填</label><button id="lab-unbind" class="btn-secondary" type="button">解除密码绑定</button></div>
                     </section>
                     <div id="lab-message" class="lab-message" role="status" aria-live="polite"></div>
-                    <section id="lab-bg-tasks" class="lab-card lab-bg-tasks" hidden aria-label="后台提交状态">
-                        <div class="lab-bg-tasks-head">
-                            <strong id="lab-bg-tasks-title">后台提交状态</strong>
-                            <span id="lab-bg-tasks-note" class="lab-bg-tasks-note"></span>
+                    <section id="lab-results" class="lab-results" aria-label="实验任务" hidden>
+                        <div class="lx-desk">
+                            <svg class="lx-orbit" viewBox="0 0 108 100" fill="none" aria-hidden="true">
+                                <g stroke="currentColor" stroke-width="1.45">
+                                    {% for angle in [-15, 45, 105] %}
+                                    <ellipse cx="54" cy="50" rx="45" ry="16" transform="rotate({{ angle }} 54 50)"/>
+                                    {% endfor %}
+                                </g>
+                                <g fill="currentColor"><circle cx="54" cy="50" r="5"/><circle cx="97.45" cy="38.35" r="3.3"/><circle cx="22.18" cy="18.18" r="3.3"/><circle cx="42.35" cy="93.45" r="3.3"/></g>
+                            </svg>
+                            {% macro lab_picker(field, label, css='') %}
+                            <label class="lx-picker {{ css }}" id="lab-{{ field }}-field" for="lab-{{ field }}">
+                                <span class="lx-value" id="lab-{{ field }}-label" aria-hidden="true"></span>
+                                <svg class="lx-i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg>
+                                <select id="lab-{{ field }}" aria-label="{{ label }}"></select>
+                            </label>
+                            {% endmacro %}
+                            <div class="lx-controls">
+                                {{ lab_picker('semester', '学期', 'lx-term') }}
+                                <span class="lx-divider" id="lab-picker-divider" aria-hidden="true"></span>
+                                {{ lab_picker('mode', '查看方式') }}
+                            </div>
+                            {{ lab_picker('course', '课程', 'lx-course') }}
+                            <h3 class="lx-course-title" id="lab-course-title"></h3>
                         </div>
-                        <div id="lab-bg-tasks-list" class="lab-bg-tasks-list"></div>
+                        <nav class="lx-tabs" id="lab-tabs" aria-label="按报告状态查看"></nav>
+                        <div class="lx-rows" id="lab-list" aria-label="报告列表" aria-busy="false"></div>
                     </section>
-                    <section id="lab-results" class="lab-card lab-results" hidden>
-                        <div class="lab-results-heading">
-                            <h3>实验任务</h3>
-                            <div class="lab-term"><label for="lab-semester">学期</label><select id="lab-semester"></select></div>
-                            <div class="lab-term" id="lab-mode-field"><label for="lab-mode">报告类型</label><select id="lab-mode"></select></div>
-                            <div class="lab-term" id="lab-course-field" hidden><label for="lab-course">课程</label><select id="lab-course"></select></div>
-                        </div>
-                        <p class="lab-list-note">报告状态和文件名读取自实验站；已提交的报告仍可能允许重新提交。</p>
-                        <div id="lab-list"></div>
-                        <div class="lab-actions"><button id="lab-refresh" class="btn-secondary" type="button">刷新任务与状态</button><button id="lab-disconnect" class="btn-secondary" type="button" hidden>解除密码绑定</button></div>
-                    </section>
+                    <footer class="lx-end" id="lab-history-bar" hidden>
+                        <button type="button" id="lab-history-open" aria-haspopup="dialog" aria-controls="lab-info-modal">
+                            <svg class="lx-i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2-5.7L3 9m0-6v6h6m3-2v5l3 2"/></svg>
+                            后台提交记录<span id="lab-history-summary"></span>
+                            <svg class="lx-i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+                        </button>
+                    </footer>
                 </div>
             </div>
 
@@ -1325,6 +1351,28 @@
 
     <div id="historical-schedule-modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="historical-schedule-modal-title"><div class="modal-content historical-schedule-modal-content"><button class="modal-close" type="button" onclick="closeHistoricalSchedule()" aria-label="关闭">关闭</button><h2 id="historical-schedule-modal-title">历年课表查询</h2><p class="modal-desc">选择学期后展示该学期全部课程</p><label class="historical-schedule-select-wrap" for="historical-semester-select"><span>学年学期</span><select id="historical-semester-select" onchange="loadHistoricalSchedule(this.value)"></select></label><div id="historical-schedule-body" class="historical-schedule-body"><div class="loading">加载中...</div></div></div></div>
 
+    <div id="lab-info-modal" class="modal lab-info-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="lab-info-title">
+        <div class="modal-content lx-sheet">
+            <header class="lx-head">
+                <h2 id="lab-info-title" tabindex="-1"></h2>
+                <button type="button" id="lab-info-close" class="modal-close">关闭</button>
+            </header>
+            <div class="lx-content" id="lab-info-body">
+                <div id="lab-info-content"></div>
+                <div id="lab-account-actions" class="lx-actions" hidden>
+                    <button id="lab-disconnect" class="btn-secondary" type="button" hidden>解除密码绑定</button>
+                </div>
+                <section id="lab-bg-tasks" class="lab-bg-tasks" hidden aria-label="后台提交状态">
+                    <div class="lab-bg-tasks-head">
+                        <strong id="lab-bg-tasks-title">后台提交状态</strong>
+                        <span id="lab-bg-tasks-note" class="lab-bg-tasks-note"></span>
+                    </div>
+                    <div id="lab-bg-tasks-list" class="lab-bg-tasks-list"></div>
+                </section>
+            </div>
+        </div>
+    </div>
+
     <div id="lab-upload-modal" class="modal lab-upload-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="lab-upload-title" aria-describedby="lab-upload-context">
         <form id="lab-upload-form" class="modal-content lab-upload-dialog">
             <header class="lab-upload-header">
@@ -1332,20 +1380,24 @@
                 <button id="lab-upload-close" class="modal-close" type="button">关闭</button>
                 <p id="lab-upload-context"></p>
             </header>
-            <div class="lab-upload-body">
+            <div class="lab-upload-body" id="lab-upload-body">
                 <div id="lab-upload-existing" class="lab-upload-existing" hidden>
                     <p id="lab-upload-old-report" hidden></p>
                     <p id="lab-upload-old-attachment" hidden></p>
                 </div>
+                <p id="lab-upload-existing-hint" class="lab-upload-warning" hidden></p>
                 {% for key, title, choose, hint in [
                     ('file', '主报告 · 必填', '选择图片或 PDF', '可选 1 份 PDF，或多张 JPG、PNG。图片按选择顺序合并，并自动压缩过大的报告。PDF 最大 20 MB。'),
-                    ('attachment', '其他附件 · 可选', '+ 添加其他附件', '最大 20 MB · 格式由实验站判定')
+                    ('attachment', '其他附件 · 可选', '添加其他附件', '最大 20 MB · 格式由实验站判定')
                 ] %}
                 <section id="lab-{{ key }}-slot" class="lab-upload-slot" data-field="{{ key }}" aria-labelledby="lab-{{ key }}-label"{% if key == 'attachment' %} hidden{% endif %}>
                     <h3 id="lab-{{ key }}-label">{{ title }}</h3>
                     <input id="lab-{{ key }}" type="file"{% if key == 'file' %} accept=".pdf,.jpg,.jpeg,.png" multiple{% endif %} hidden>
                     <div id="lab-{{ key }}-drop" class="lab-upload-drop">
                         <button id="lab-{{ key }}-choose" type="button" class="btn-secondary lab-upload-choose" aria-describedby="lab-{{ key }}-hint lab-{{ key }}-error">
+                            <svg class="lx-i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+                                {% if key == 'file' %}<path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>{% else %}<path d="M5 12h14M12 5v14"/>{% endif %}
+                            </svg>
                             <span>{{ choose }}</span><span class="lab-upload-drag-copy" aria-hidden="true">或拖拽文件到此处</span>
                         </button>
                         <div id="lab-{{ key }}-selection" class="lab-upload-selection" hidden>
@@ -1368,7 +1420,6 @@
                     {% endif %}
                 </section>
                 {% endfor %}
-                <p id="lab-upload-existing-hint" class="lab-upload-warning" hidden></p>
             </div>
             <footer class="lab-upload-footer">
                 <div class="lab-upload-feedback">

@@ -1,14 +1,18 @@
 import { getDeviceId } from './auth.js';
 import { convertImageReport } from './lab-report-pdf.js?v=3';
 import { pageResources } from './lifecycle.js';
-import { store } from './store.js';
+import { state, store } from './store.js';
 import { closeUiModal, openUiModal, registerModalCleanup } from './ui.js';
+import { buildLabRows, byCourse, isTaskActive, kindLabel, labButton, labFieldList, labNode, labRowElement, optionLabel, reportKinds } from './lab-reports.js';
 
 const resources = pageResources('lab');
 
 let pending = null;
 let busy = false;
-let taskButtons = [];
+let rows = [];
+let tab = null;
+let info = null;
+const tabButtons = new Map();
 let currentListing = null;
 let currentStudentId = '';
 let pollTimerId = null;
@@ -25,20 +29,23 @@ const maxFileSize = 20 * 1024 * 1024;
 const POLL_INTERVAL_MS = 2500;
 const unverifiedMessage = '未能确认文件上传结果，请先刷新任务或到实验站核对，勿重复提交';
 const acceptedFallbackMessage = '文件已传至服务器，正在后台提交至教务，现在可以离开页面';
+const lockedMessage = '这份报告正在提交或待核实，请关闭后核对状态，勿重复提交。';
 
 function focusElement(node) {
     if (!node || typeof node.focus !== 'function') return;
     try { node.focus({ preventScroll: true }); } catch { node.focus(); }
 }
 
-function message(value, error = false) {
+function message(value, error = false, reportKey = '') {
     const box = el('lab-message');
     box.textContent = value;
     box.classList.toggle('lab-error', error);
-}
-
-function isTaskActive(task) {
-    return Boolean(task && (task.status === 'queued' || task.status === 'uploading'));
+    if (reportKey) {
+        box.append(labButton('查看结果', 'lx-inline-action', event => {
+            const row = rows.find(entry => entry.key === reportKey);
+            showInfo(row ? 'detail' : 'history', event.currentTarget, row);
+        }));
+    }
 }
 
 function isSlotLocked(key) {
@@ -49,16 +56,33 @@ function isSlotLocked(key) {
 
 function setBusy(value) {
     busy = value;
-    ['lab-query', 'lab-semester', 'lab-mode', 'lab-course', 'lab-refresh', 'lab-disconnect'].forEach(id => { el(id).disabled = value; });
+    for (const id of ['lab-query', 'lab-refresh', 'lab-disconnect', 'lab-account-open', 'lab-history-open', 'lab-save']) {
+        el(id).disabled = value;
+    }
+    for (const id of ['lab-semester', 'lab-mode', 'lab-course']) {
+        const select = el(id);
+        select.disabled = value || select.children.length < 2;
+    }
     el('lab-unbind').disabled = value || el('lab-disconnect').hidden;
-    taskButtons.forEach(({ button, available, key }) => {
-        button.disabled = value || !available || isSlotLocked(key);
-    });
+    el('lab-list').setAttribute('aria-busy', String(value));
+    for (const button of tabButtons.values()) button.disabled = value;
+    for (const row of rows) {
+        if (row.name) row.name.disabled = value;
+        if (row.primary) row.primary.disabled = value || row.status === 'sending';
+        if (row.verify) row.verify.disabled = value;
+    }
+}
+
+function showResults(visible) {
+    el('lab-results').hidden = !visible;
+    el('lab-format-hint').hidden = visible;
+    el('lab-refresh').hidden = !visible;
+    el('lab-account-open').hidden = !visible;
 }
 
 function showLabLogin() {
     el('lab-connection').hidden = false;
-    el('lab-results').hidden = true;
+    showResults(false);
     renderBackgroundTasks();
     el('lab-password').focus?.();
 }
@@ -75,16 +99,13 @@ async function api(url, options = {}) {
     return data;
 }
 
-function byCourse(data) {
-    return (data.modes?.find(option => option.value === data.mode)?.label || data.mode) === '按课程';
-}
-
 function resultSummary(data) {
     const kind = byCourse(data) ? '条课程实验任务（按课程）' : '项实验项目';
     return `已查询到 ${data.items.length} ${kind}`;
 }
 
-function fillSelect(select, options, value) {
+function fillSelect(id, options = [], value) {
+    const select = el(id);
     select.replaceChildren();
     options.forEach(item => {
         const option = document.createElement('option');
@@ -93,6 +114,18 @@ function fillSelect(select, options, value) {
         select.append(option);
     });
     select.value = value ?? options[0]?.value ?? '';
+    const field = el(id + '-field');
+    field.hidden = !options.length;
+    field.classList.toggle('is-single', options.length < 2);
+    select.disabled = busy || options.length < 2;
+    const label = optionLabel(options, select.value);
+    el(id + '-label').textContent = id === 'lab-semester' ? shortSemester(label)
+        : id === 'lab-course' && !select.value ? '选择课程' : label;
+}
+
+function shortSemester(label) {
+    const term = /^(\d{4})\s*[-–—]\s*(\d{4})\s*学年\s*([秋春])(?:季|学期)?(?:[（(]两学期[）)])?$/.exec(label);
+    return term ? (term[3] === '秋' ? term[1] : term[2]) + ' ' + term[3] + '季' : label;
 }
 
 function listingQuery(semester, mode, course) {
@@ -113,10 +146,6 @@ function uploadKey(data, item, kind) {
 
 function taskKeyForRecord(task) {
     return slotKey(task.semester, task.mode, task.course ?? '', task.task_key || task.item_id, task.kind);
-}
-
-function kindLabel(kind) {
-    return kind === 'pre' ? '预习报告' : '实验报告';
 }
 
 function statusMeta(task) {
@@ -169,17 +198,16 @@ function scheduleBackgroundPoll() {
     }, POLL_INTERVAL_MS);
 }
 
-function applyTaskReportToListing(task) {
-    if (!currentListing || !task?.report_status) return false;
-    if (currentListing.semester !== task.semester) return false;
-    if (task.mode && currentListing.mode && currentListing.mode !== task.mode) return false;
-    const listingCourse = currentListing.courses?.length ? (currentListing.course ?? '') : '';
-    if ((task.course ?? '') !== listingCourse) return false;
-    const matched = currentListing.items?.find(item => (item.task_key || item.id) === (task.task_key || task.item_id));
-    if (!matched) return false;
+function applyTaskReportToListing(task, justFinished) {
+    if (!currentListing || !task.report_status) return;
+    const key = taskKeyForRecord(task);
+    const matches = currentListing.items.filter(item => uploadKey(currentListing, item, task.kind) === key);
+    if (matches.length !== 1) return;
+    const matched = matches[0];
+    // 老的后台任务快照不能覆盖后来在实验站读到的退回、评阅或新文件。
+    if (!justFinished && matched.reports?.[task.kind]) return;
     if (!matched.reports) matched.reports = {};
     matched.reports[task.kind] = task.report_status;
-    return true;
 }
 
 function syncTaskIndex(tasks, { announceTransitions = false } = {}) {
@@ -202,18 +230,17 @@ function syncTaskIndex(tasks, { announceTransitions = false } = {}) {
     }
     allBackgroundTasks = deduped;
 
-    let listingUpdated = false;
     let transitionNotice = null;
     for (const task of deduped) {
         const prev = previousById.get(task.task_id);
         if (task.status === 'succeeded' && task.report_status) {
-            if (applyTaskReportToListing(task)) listingUpdated = true;
+            applyTaskReportToListing(task, isTaskActive(prev));
         }
         if (announceTransitions && prev && isTaskActive(prev) && !isTaskActive(task)) {
             const label = kindLabel(task.kind);
             const titlePrefix = task.task_title ? `${task.task_title} ` : '';
             if (task.status === 'succeeded') {
-                transitionNotice = { text: `${titlePrefix}${label}已后台提交至教务`, error: false };
+                transitionNotice = { text: `${titlePrefix}${label}已后台提交至教务`, error: false, key: taskKeyForRecord(task) };
             } else if (task.status === 'unverified') {
                 transitionNotice = { text: `${titlePrefix}${label}：${task.message || unverifiedMessage}`, error: true };
             } else {
@@ -224,8 +251,7 @@ function syncTaskIndex(tasks, { announceTransitions = false } = {}) {
             }
         }
     }
-    if (transitionNotice) message(transitionNotice.text, transitionNotice.error);
-    return listingUpdated;
+    if (transitionNotice) message(transitionNotice.text, transitionNotice.error, transitionNotice.key);
 }
 
 function upsertSingleTask(task) {
@@ -241,22 +267,18 @@ function renderBackgroundTasks() {
     const note = el('lab-bg-tasks-note');
     if (!panel || !list) return;
 
-    const resultsHidden = Boolean(el('lab-results')?.hidden);
     const activeTasks = allBackgroundTasks.filter(isTaskActive);
-    const visibleSlots = new Set();
-    if (!resultsHidden && currentListing?.items) {
-        for (const item of currentListing.items) {
-            for (const kind of ['pre', 'report']) visibleSlots.add(uploadKey(currentListing, item, kind));
-        }
-    }
-    const itemsToShow = allBackgroundTasks.filter(task => {
-        if (resultsHidden) return true;
-        return !visibleSlots.has(taskKeyForRecord(task));
-    }).slice(0, 6);
-
+    const focusedTask = document.activeElement?.dataset?.dismissLabTask;
+    const waiting = allBackgroundTasks.filter(task => task.status === 'unverified').length;
+    el('lab-history-bar').hidden = el('lab-results').hidden && !allBackgroundTasks.length;
+    el('lab-history-summary').textContent = activeTasks.length ? activeTasks.length + ' 份提交中'
+        : waiting ? waiting + ' 份待核实' : allBackgroundTasks.length ? '查看记录' : '暂无记录';
+    panel.hidden = info?.type !== 'history';
+    if (panel.hidden) return;
     list.replaceChildren();
-    if (!itemsToShow.length) {
-        panel.hidden = true;
+    if (!allBackgroundTasks.length) {
+        title.textContent = '暂无后台提交记录';
+        note.textContent = '';
         return;
     }
 
@@ -271,7 +293,7 @@ function renderBackgroundTasks() {
             : '离开页面期间完成的提交状态已保存';
     }
 
-    itemsToShow.forEach(task => {
+    allBackgroundTasks.forEach(task => {
         const meta = statusMeta(task);
         const row = document.createElement('div');
         row.className = `lab-bg-row ${meta.tone}`;
@@ -311,24 +333,31 @@ function renderBackgroundTasks() {
             const dismiss = document.createElement('button');
             dismiss.type = 'button';
             dismiss.className = 'btn-secondary lab-bg-dismiss';
+            dismiss.dataset.dismissLabTask = task.task_id;
             dismiss.textContent = '关闭提示';
-            resources.listen(dismiss, 'click', () => dismissBackgroundTask(task.task_id));
+            dismiss.onclick = () => dismissBackgroundTask(task);
             row.append(dismiss);
         }
 
         list.append(row);
+        if (focusedTask === task.task_id) focusElement(row.querySelector('.lab-bg-dismiss'));
     });
     panel.hidden = false;
 }
 
-async function dismissBackgroundTask(taskId) {
+async function dismissBackgroundTask(task) {
+    const taskId = task.task_id;
     const operation = resources.capture();
     try {
         await operation.wait(api(`/api/lab/upload-tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }));
+        if (task.status === 'unverified' && backgroundTasks.get(taskKeyForRecord(task))?.task_id === taskId) {
+            uploadStates.set(taskKeyForRecord(task), 'unverified');
+        }
         allBackgroundTasks = allBackgroundTasks.filter(item => item.task_id !== taskId);
         syncTaskIndex(allBackgroundTasks, { announceTransitions: false });
-        renderBackgroundTasks();
         if (currentListing && !el('lab-results').hidden) render(currentListing);
+        else renderBackgroundTasks();
+        if (info?.type === 'history') focusElement(el('lab-info-close'));
     } catch (error) {
         if (error.name === 'AbortError') return;
         message(error.message, true);
@@ -343,41 +372,32 @@ function clearBackgroundTaskCache() {
     if (list) list.replaceChildren();
     const panel = el('lab-bg-tasks');
     if (panel) panel.hidden = true;
+    el('lab-history-bar').hidden = true;
+    el('lab-history-summary').textContent = '';
 }
 
 export function resetLabState() {
+    unmountLab();
     uploadStates.clear();
-    clearBackgroundTaskCache();
     currentStudentId = '';
-    currentListing = null;
-    pending = null;
-    pollingInFlight = false;
-}
-
-function clearResolvedUnverifiedTasks() {
-    if (!currentListing?.items?.length) return [];
-    const resolvedIds = [];
-    for (const item of currentListing.items) {
-        for (const kind of ['pre', 'report']) {
-            const report = item.reports?.[kind];
-            if (!report?.status_read) continue;
-            const key = uploadKey(currentListing, item, kind);
-            if (uploadStates.get(key) === 'unverified') uploadStates.delete(key);
-            const bgTask = backgroundTasks.get(key);
-            if (bgTask?.status === 'unverified') {
-                backgroundTasks.delete(key);
-                allBackgroundTasks = allBackgroundTasks.filter(entry => entry.task_id !== bgTask.task_id);
-                resolvedIds.push(bgTask.task_id);
-            }
-        }
+    showResults(false);
+    el('lab-connection').hidden = true;
+    el('lab-password').value = '';
+    el('lab-save').checked = false;
+    el('lab-disconnect').hidden = true;
+    for (const id of ['lab-student', 'lab-bound', 'lab-info-content', 'lab-upload-context',
+        'lab-upload-old-report', 'lab-upload-old-attachment', 'lab-file-name', 'lab-attachment-name',
+        'lab-course-label', 'lab-semester-label', 'lab-mode-label', 'lab-mode', 'lab-course', 'lab-semester']) {
+        el(id).replaceChildren();
     }
-    return resolvedIds;
+    message('');
 }
 
 async function fetchBackgroundTasks({ announceTransitions = false } = {}) {
     if (pollingInFlight) return;
     pollingInFlight = true;
     const operation = resources.capture();
+    const snapshot = allBackgroundTasks;
     try {
         const response = await operation.wait(resources.fetch('/api/lab/upload-tasks', { headers: headers() }));
         if (!response.ok) {
@@ -387,14 +407,19 @@ async function fetchBackgroundTasks({ announceTransitions = false } = {}) {
         }
         const type = response.headers.get('content-type') || '';
         const payload = type.includes('application/json') ? await operation.wait(response.json()) : null;
-        if (!payload?.success || !Array.isArray(payload.data?.tasks)) return;
-        syncTaskIndex(payload.data.tasks, { announceTransitions });
-        const resolvedIds = clearResolvedUnverifiedTasks();
-        renderBackgroundTasks();
-        if (currentListing && !el('lab-results').hidden) render(currentListing);
-        for (const taskId of resolvedIds) {
-            api(`/api/lab/upload-tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }).catch(() => {});
+        // 请求在途时可能已受理新报告、核实或移除旧记录。旧响应不能撤销新锁。
+        if (snapshot !== allBackgroundTasks || !payload?.success || !Array.isArray(payload.data?.tasks)) {
+            if (hasActiveBackgroundTasks()) scheduleBackgroundPoll();
+            return;
         }
+        syncTaskIndex(payload.data.tasks, { announceTransitions });
+        if (pending && !pending.uploading && isSlotLocked(pending.key)) {
+            pending.conflict = true;
+            syncUploadDialog();
+            uploadStatus(lockedMessage, true);
+        }
+        if (currentListing && !el('lab-results').hidden) render(currentListing);
+        else renderBackgroundTasks();
         if (payload.data.has_active || hasActiveBackgroundTasks()) scheduleBackgroundPoll();
         else clearPollTimer();
     } catch (error) {
@@ -405,174 +430,303 @@ async function fetchBackgroundTasks({ announceTransitions = false } = {}) {
     }
 }
 
-function render(data) {
-    currentListing = data;
-    fillSelect(el('lab-semester'), data.semesters, data.semester);
-    fillSelect(el('lab-mode'), data.modes || [], data.mode);
-    el('lab-mode-field').hidden = !data.modes?.length;
-    fillSelect(el('lab-course'), data.courses || [], data.course);
-    el('lab-course-field').hidden = !data.courses?.length;
-    const list = el('lab-list');
-    list.replaceChildren();
-    taskButtons = [];
-    if (!data.items.length) list.textContent = byCourse(data) ? '当前条件下暂无课程实验任务'
-        : (data.courses?.length && !data.course ? '请选择课程查看实验项目' : '当前条件下暂无实验项目');
-    data.items.forEach(item => {
-        const card = document.createElement('article');
-        card.className = 'lab-item';
-        const title = document.createElement('strong');
-        const headers = data.headers || [];
-        const preferred = byCourse(data) ? /课程名称|^课程$/ : /项目名称|实验项目|实验名称|^项目$/;
-        let titleIndex = headers.findIndex(header => preferred.test(header));
-        if (titleIndex < 0) titleIndex = headers.findIndex(header => /课程|项目|实验名称/.test(header));
-        const fallbackIndex = item.cells.findIndex(value => value && !/^\d+$/.test(value));
-        const nameIndex = titleIndex >= 0 && item.cells[titleIndex] ? titleIndex : fallbackIndex;
-        title.textContent = item.cells[nameIndex] || '实验任务';
-        card.append(title);
-        const controls = document.createElement('div');
-        controls.className = 'lab-actions';
-        [['pre', '提交预习报告'], ['report', '提交实验报告']].forEach(([kind, label]) => {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'btn-primary';
-            const report = item.reports?.[kind];
-            const key = uploadKey(data, item, kind);
-            const bgTask = backgroundTasks.get(key);
-            if (isTaskActive(bgTask)) {
-                button.textContent = '后台提交中';
-            } else {
-                button.textContent = report?.status === 'submitted' ? label.replace('提交', '重新提交') : label;
-            }
-            button.disabled = busy || !item[kind] || isSlotLocked(key);
-            taskButtons.push({ button, available: item[kind], key });
-            if (!item[kind]) button.title = '实验站未提供此报告入口';
-            resources.listen(button, 'click', () => {
-                if (busy || isSlotLocked(key)) return;
-                const semesterLabel = data.semesters.find(option => option.value === data.semester)?.label || data.semester;
-                const courseLabel = data.courses?.find(option => option.value === data.course)?.label;
-                const context = [...new Set([courseLabel, title.textContent, semesterLabel].filter(Boolean))].join(' · ');
-                openLabUpload(button, report, context, {
-                    itemId: item.id, taskKey: item.task_key, semester: data.semester,
-                    mode: data.mode, course: data.courses?.length ? data.course : null,
-                    taskTitle: title.textContent, kind, key,
-                });
-            });
-            controls.append(button);
-        });
-        card.append(controls);
-        const details = document.createElement('div');
-        details.className = 'lab-item-details';
-        item.cells.forEach((value, index) => {
-            if (!value || index === nameIndex || /^(预习报告\s*)?(实验报告)?$/.test(value)) return;
-            const detail = document.createElement('span');
-            detail.textContent = headers[index] ? `${headers[index]}：${value}` : value;
-            details.append(detail);
-        });
-        if (!item.pre && !item.report) {
-            const note = document.createElement('span');
-            note.textContent = '实验站未提供提交入口';
-            details.append(note);
-        }
-        if (item.task_key || item.reports || ['pre', 'report'].some(kind => {
-            const key = uploadKey(data, item, kind);
-            return uploadStates.has(key) || backgroundTasks.has(key);
-        })) {
-            const statuses = document.createElement('div');
-            statuses.className = 'lab-report-statuses';
-            [['pre', '预习报告'], ['report', '实验报告']].forEach(([kind, label]) => {
-                const report = item.reports?.[kind];
-                const key = uploadKey(data, item, kind);
-                const bgTask = backgroundTasks.get(key);
-                const status = document.createElement('span');
-                status.className = `lab-report-state${report?.status === 'submitted' ? ' lab-submitted' : ''}`;
-                status.textContent = `${label}：${report?.label || '尚未查询'}${report?.file_name ? `  文件：${report.file_name}` : ''}`;
-                statuses.append(status);
-                if (report?.attachment_name) {
-                    const attachment = document.createElement('span');
-                    attachment.className = 'lab-report-attachment';
-                    attachment.textContent = `附件：${report.attachment_name}`;
-                    statuses.append(attachment);
-                }
-                if (bgTask) {
-                    const meta = statusMeta(bgTask);
-                    const box = document.createElement('div');
-                    box.className = `lab-bg-status ${meta.tone}`;
+function selectedTab() {
+    if (tab) return tab;
+    return rows.some(r => r.group === 'todo') ? 'todo' : rows.some(r => r.group === 'submitted') ? 'submitted' : 'all';
+}
 
-                    const head = document.createElement('div');
-                    head.className = 'lab-bg-status-head';
-                    const badge = document.createElement('span');
-                    badge.className = `lab-bg-badge ${meta.tone}`;
-                    badge.textContent = `${label}${meta.badge}`;
-                    head.append(badge);
+function pickTab(value) {
+    if (busy) return;
+    tab = value;
+    drawRows();
+    focusElement(tabButtons.get(value));
+}
 
-                    const showFile = !(bgTask.status === 'succeeded' && report?.file_name === bgTask.report_filename && !bgTask.attachment_filename);
-                    if (showFile) {
-                        const fileSpan = document.createElement('span');
-                        fileSpan.className = 'lab-bg-status-file';
-                        fileSpan.textContent = bgTask.attachment_filename
-                            ? `${bgTask.report_filename}  附件：${bgTask.attachment_filename}`
-                            : bgTask.report_filename;
-                        head.append(fileSpan);
-                    }
-                    box.append(head);
+function uploadLabel(row) {
+    return (row.resubmit ? '重新提交' : '提交') + kindLabel(row.kind);
+}
 
-                    const text = document.createElement('span');
-                    text.className = 'lab-bg-status-text';
-                    text.textContent = isTaskActive(bgTask)
-                        ? '正在后台提交至教务，现在可以离开页面'
-                        : meta.text;
-                    box.append(text);
-                    statuses.append(box);
-                } else if (uploadStates.get(key) === 'unverified') {
-                    const warning = document.createElement('span');
-                    warning.className = 'lab-report-unverified';
-                    warning.textContent = `${label}提交结果待核实，请刷新任务与状态`;
-                    statuses.append(warning);
-                }
-            });
-            details.append(statuses);
-        }
-        card.append(details);
-        list.append(card);
+function startReport(row) {
+    if (busy || pending || !rows.includes(row) || !row.available || isSlotLocked(row.key)) return;
+    // 也可能从跨分栏的「查看结果」进入，此时列表里没有这份报告的按钮。
+    const opener = info ? state.uiModalState.returnFocus : row.primary;
+    if (info) closeUiModal(el('lab-info-modal'));
+    const data = currentListing;
+    openLabUpload(opener, row.report, {
+        itemId: row.item.id, taskKey: row.item.task_key, semester: data.semester,
+        mode: data.mode, course: data.courses?.length ? data.course : null,
+        taskTitle: row.title, kind: row.kind, key: row.key, label: uploadLabel(row), resubmit: row.resubmit,
+        summary: row.summary,
     });
-    el('lab-results').hidden = false;
+}
+
+function verificationButton(row, css) {
+    const button = labButton('刷新核实', css, () => verifyReport(row));
+    button.dataset.labVerify = row.kind;
+    return button;
+}
+
+function reportAction(row) {
+    if (row.status === 'verify') return verificationButton(row, 'lx-btn');
+    if (!row.available) {
+        return labButton('查看详情', 'lx-btn', event => showInfo('detail', event.currentTarget, row));
+    }
+    const uploading = row.status === 'sending';
+    const css = row.status === 'not_submitted' ? 'lx-hot' :
+        ['returned', 'failed'].includes(row.status) ? 'lx-tinted' : '';
+    const button = labButton(uploading ? '提交中' : row.resubmit ? '重新提交' : '提交报告',
+        'lx-btn ' + css, () => startReport(row));
+    button.dataset.labUpload = row.kind;
+    button.setAttribute('aria-label', uploading ? '后台提交中' : uploadLabel(row));
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.disabled = uploading || busy;
+    return button;
+}
+
+function drawRows() {
+    const list = el('lab-list');
+    const selected = selectedTab();
+    for (const [value, button] of tabButtons) {
+        const count = value === 'all' ? rows.length : rows.filter(r => r.group === value).length;
+        button.setAttribute('aria-pressed', String(value === selected));
+        button.replaceChildren(button.dataset.label, labNode('span', '', count));
+    }
+    el('lab-tabs').hidden = !rows.length;
+    list.replaceChildren();
+    for (const row of rows) row.name = row.primary = row.verify = null;
+    const visible = rows.filter(row => selected === 'all' || row.group === selected);
+    if (!visible.length) {
+        const empty = labNode('div', 'lx-empty');
+        const data = currentListing;
+        const reason = byCourse(data) ? '当前条件下暂无课程实验任务'
+            : data.courses?.length && !data.course ? '请选择课程查看实验项目' : '当前条件下暂无实验项目';
+        empty.append(labNode('h3', '', !rows.length ? reason
+            : selected === 'todo' ? '当前没有待处理的报告' : '还没有已提交的报告'));
+        if (rows.length) empty.append(labButton('查看全部报告', 'lx-btn', () => pickTab('all')));
+        list.append(empty);
+    }
+    for (const row of visible) {
+        row.primary = reportAction(row);
+        row.verify = row.status === 'unknown' ? verificationButton(row, 'lx-inline-action') : null;
+        const { article, name } = labRowElement(row, () => showInfo('detail', row.name, row),
+            row.primary, row.verify, row.task && statusMeta(row.task));
+        row.name = name;
+        list.append(article);
+    }
+    setBusy(busy);
+}
+
+function render(data) {
+    const active = document.activeElement;
+    const modal = state.uiModalState;
+    const previous = rows.find(row => row.name && [row.name, row.primary, row.verify].includes(modal.returnFocus || active));
+    if (data !== currentListing || el('lab-list').hidden) {
+        fillSelect('lab-semester', data.semesters, data.semester);
+        fillSelect('lab-mode', data.modes, data.mode);
+        fillSelect('lab-course', data.courses, data.course);
+        el('lab-picker-divider').hidden = !data.semesters?.length || !data.modes?.length;
+        el('lab-course-title').hidden = Boolean(data.courses?.length);
+        el('lab-course-title').textContent = byCourse(data) ? '课程实验任务' : '实验项目';
+    }
+    currentListing = data;
+    rows = buildLabRows(data, uploadKey, backgroundTasks, uploadStates);
+    for (const row of rows) {
+        row.group = row.status === 'submitted' ? 'submitted' : row.status === 'readonly' ? 'readonly' : 'todo';
+    }
+    showResults(true);
     el('lab-connection').hidden = true;
+    drawRows();
+    if (previous) {
+        const next = rows.find(r => r.key === previous.key && r.item.id === previous.item.id);
+        const old = modal.returnFocus || active;
+        const control = old === previous.primary ? next?.primary : old === previous.verify ? next?.verify : next?.name;
+        const replacement = (control && !control.disabled ? control : next?.name) || tabButtons.get(selectedTab());
+        if (modal.returnFocus) modal.returnFocus = replacement;
+        else if (!busy) focusElement(replacement);
+    }
+    if (info?.type === 'detail') {
+        const current = rows.find(r => r.key === info.key && r.item.id === info.itemId);
+        if (current) renderDetail(current);
+        else closeUiModal(el('lab-info-modal'));
+    }
     renderBackgroundTasks();
 }
 
-async function displayTasks(data) {
-    render(data);
-    if (data.items.some(item => item.task_key)) {
-        message('正在读取报告提交状态…');
-        const query = listingQuery(data.semester, data.mode, data.courses?.length ? data.course : null);
-        const result = await api(`/api/lab/submission-status?${query}`);
-        const toDismiss = [];
-        for (const item of result.data.items) {
-            for (const kind of ['pre', 'report']) {
-                const report = item.reports?.[kind];
-                const key = uploadKey(result.data, item, kind);
-                if (uploadStates.get(key) === 'unverified' && report?.status_read) uploadStates.delete(key);
-                const bgTask = backgroundTasks.get(key);
-                if (bgTask?.status === 'unverified' && report?.status_read) {
-                    backgroundTasks.delete(key);
-                    allBackgroundTasks = allBackgroundTasks.filter(entry => entry.task_id !== bgTask.task_id);
-                    toDismiss.push(bgTask.task_id);
-                }
-            }
-        }
-        render(result.data);
-        for (const taskId of toDismiss) {
-            await api(`/api/lab/upload-tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }).catch(() => {});
+function renderDetail(row) {
+    const content = el('lab-info-content');
+    const focusedAction = content.contains?.(document.activeElement) ? document.activeElement.textContent : null;
+    const identity = labNode('div', 'lx-identity');
+    identity.append(labNode('strong', '', row.title), labNode('span', '', row.summary));
+    const fields = [...row.fields];
+    for (const kind of reportKinds) {
+        const report = row.item.reports?.[kind];
+        const label = kindLabel(kind);
+        if (report?.label || row.item[kind]) fields.push([label, report?.label || '尚未查询']);
+        if (report?.file_name) fields.push([label + '文件', report.file_name]);
+        if (report?.attachment_name) fields.push([label + '附件', report.attachment_name]);
+        if (!row.item[kind]) fields.push([label + '入口', '实验站未提供提交入口']);
+    }
+    content.replaceChildren(identity, labFieldList(fields));
+    if (row.task) content.append(labNode('p', 'lx-caption', statusMeta(row.task).text));
+    if (row.status === 'verify') content.append(labNode('p', 'lx-guard', unverifiedMessage));
+    if (!row.available) content.append(labNode('p', 'lx-caption', '请到实验站核对提交要求。'));
+    const actions = labNode('div', 'lx-actions');
+    if (['unknown', 'verify'].includes(row.status)) actions.append(verificationButton(row, 'lx-btn'));
+    if (row.available && !isSlotLocked(row.key)) {
+        actions.append(labButton(uploadLabel(row), 'lx-btn lx-hot', () => startReport(row)));
+    }
+    if (actions.children.length) content.append(actions);
+    if (focusedAction) {
+        focusElement(Array.from(actions.children).find(button => button.textContent === focusedAction) || el('lab-info-close'));
+    }
+}
+
+function showInfo(type, trigger, row) {
+    if (busy || pending) return;
+    info = { type, key: row?.key, itemId: row?.item.id };
+    const content = el('lab-info-content');
+    content.replaceChildren();
+    el('lab-info-title').textContent = type === 'account' ? '实验站账号'
+        : type === 'history' ? '后台提交记录' : kindLabel(row.kind) + '详情';
+    el('lab-account-actions').hidden = type !== 'account' || el('lab-disconnect').hidden;
+    el('lab-bg-tasks').hidden = type !== 'history';
+    if (type === 'account') {
+        content.append(labFieldList([['学号', el('lab-student').textContent], ['登录状态', '已连接'],
+            ['密码绑定', el('lab-bound').textContent]]));
+    } else if (type === 'detail') {
+        renderDetail(row);
+    } else {
+        renderBackgroundTasks();
+    }
+    focusElement(trigger);
+    openUiModal(el('lab-info-modal'), { initialFocusSelector: '#lab-info-title' });
+    el('lab-info-body').scrollTop = 0;
+}
+
+function confirmDisconnect() {
+    if (busy || pending || info?.type !== 'account') return;
+    el('lab-account-actions').hidden = true;
+    el('lab-info-title').textContent = '解除密码绑定';
+    const cancel = labButton('取消', 'lx-btn', () => {
+        showInfo('account', el('lab-account-open'));
+        focusElement(el('lab-disconnect'));
+    });
+    const confirm = labButton('确认解除', 'lx-btn lx-hot', () => {
+        closeUiModal(el('lab-info-modal'));
+        el('lab-unbind').click();
+    });
+    const actions = labNode('div', 'lx-actions');
+    actions.append(cancel, confirm);
+    el('lab-info-content').replaceChildren(
+        labNode('p', '', '解除后，下次查询需要重新输入实验站密码。'), actions);
+    focusElement(cancel);
+}
+
+function initializeLabViews() {
+    tabButtons.clear();
+    const tabs = el('lab-tabs');
+    tabs.replaceChildren();
+    for (const [value, name] of [['todo', '待处理'], ['submitted', '已提交'], ['all', '全部']]) {
+        const button = labButton(name, '', () => pickTab(value));
+        button.dataset.labTab = value;
+        button.dataset.label = name;
+        button.setAttribute('aria-controls', 'lab-list');
+        tabButtons.set(value, button);
+        tabs.append(button);
+    }
+    registerModalCleanup('lab-info-modal', () => {
+        info = null;
+        el('lab-info-content').replaceChildren();
+        el('lab-bg-tasks').hidden = true;
+    });
+    resources.listen(el('lab-info-close'), 'click', () => closeUiModal(el('lab-info-modal')));
+    resources.listen(el('lab-account-open'), 'click', () => showInfo('account', el('lab-account-open')));
+    resources.listen(el('lab-history-open'), 'click', () => showInfo('history', el('lab-history-open')));
+}
+
+// 只有本次重新读取的原站状态才能解除待核实锁。轮询拿到的任务记录和旧列表都不是核实结果。
+function pendingVerification() {
+    const keys = new Set([...uploadStates].filter(([, value]) => value === 'unverified').map(([key]) => key));
+    for (const [key, task] of backgroundTasks) if (task.status === 'unverified') keys.add(key);
+    return keys;
+}
+
+function resolveVerification(data, readItems, pendingKeys) {
+    for (const item of readItems) {
+        for (const kind of reportKinds) {
+            const key = uploadKey(data, item, kind);
+            if (!pendingKeys.has(key) || !item.reports?.[kind]?.status_read) continue;
+            if (uploadStates.get(key) === 'unverified') uploadStates.delete(key);
+            const task = backgroundTasks.get(key);
+            if (task?.status !== 'unverified') continue;
+            backgroundTasks.delete(key);
+            allBackgroundTasks = allBackgroundTasks.filter(entry => entry.task_id !== task.task_id);
+            api('/api/lab/upload-tasks/' + encodeURIComponent(task.task_id), { method: 'DELETE' }).catch(() => {});
         }
     }
-    await fetchBackgroundTasks({ announceTransitions: false });
+}
+
+function scopeQuery(data) {
+    return listingQuery(data.semester, data.mode, data.courses?.length ? data.course : null);
+}
+
+async function verifyReport(row) {
+    if (busy || pending || !rows.includes(row)) return;
+    if (info) closeUiModal(el('lab-info-modal'));
+    if (!row.item.task_key) return el('lab-refresh').click();
+    const operation = resources.capture();
+    const listing = currentListing;
+    const pendingKeys = pendingVerification();
+    setBusy(true);
+    message('正在核实' + kindLabel(row.kind) + '…');
+    try {
+        const query = scopeQuery(listing) + '&task_key=' + encodeURIComponent(row.item.task_key);
+        const result = await operation.wait(api('/api/lab/submission-status?' + query));
+        if (listing !== currentListing) return;
+        const matches = result.data.items.filter(item => item.task_key === row.item.task_key);
+        if (scopeQuery(result.data) !== scopeQuery(listing) || matches.length !== 1) {
+            throw new Error('实验任务已变化，请刷新任务与状态。');
+        }
+        // 原站按项目同时回读两种报告。其他项目可能只有缓存，不能替换。
+        const fresh = matches[0];
+        row.item.reports = fresh.reports || {};
+        resolveVerification(listing, [row.item], pendingKeys);
+        render(listing);
+        const report = fresh.reports?.[row.kind];
+        const text = [row.title, kindLabel(row.kind), report?.label, report?.file_name].filter(Boolean).join(' ');
+        message(report?.status_read ? text : text + '，暂时无法核实，请到实验站核对。', !report?.status_read);
+    } catch (error) {
+        if (error.name !== 'AbortError') message(error.message, true);
+    } finally {
+        if (operation.isActive()) {
+            setBusy(false);
+            const updated = rows.find(r => r.key === row.key);
+            if (!el('lab-results').hidden) focusElement(updated?.verify || updated?.name || tabButtons.get(selectedTab()));
+        }
+    }
+}
+
+async function displayTasks(data) {
+    const operation = resources.capture();
+    if (!currentListing || scopeQuery(currentListing) !== scopeQuery(data)) tab = null;
+    render(data);
+    // 先读取后台任务，避免把上次已发送、尚未核实的报告当成可提交。
+    await operation.wait(fetchBackgroundTasks());
+    if (data.items.some(item => item.task_key)) {
+        message('正在读取报告提交状态…');
+        const pendingKeys = pendingVerification();
+        const result = await operation.wait(api('/api/lab/submission-status?' + scopeQuery(data)));
+        resolveVerification(result.data, result.data.items, pendingKeys);
+        render(result.data);
+    }
 }
 
 export async function loadLabPage() {
     const operation = resources.capture();
     el('lab-connection').hidden = true;
-    el('lab-results').hidden = true;
-    if (el('lab-bg-tasks')) el('lab-bg-tasks').hidden = true;
+    showResults(false);
+    el('lab-history-bar').hidden = true;
+    el('lab-bg-tasks').hidden = true;
     pending = null;
     clearPollTimer();
     setBusy(true);
@@ -592,6 +746,7 @@ export async function loadLabPage() {
         el('lab-unbind').disabled = !state.password_bound;
         el('lab-disconnect').hidden = !state.password_bound;
         el('lab-password').value = '';
+        el('lab-password').placeholder = state.password_bound ? '已绑定密码可留空' : '请输入实验站密码';
         el('lab-save').checked = false;
         if (state.logged_in && state.data) await operation.wait(displayTasks(state.data));
         else if (state.password_bound) {
@@ -607,7 +762,7 @@ export async function loadLabPage() {
         message('');
     } catch (error) {
         if (error.name === 'AbortError') return;
-        el('lab-connection').hidden = false;
+        if (el('lab-results').hidden) el('lab-connection').hidden = false;
         if (statusVerified) renderBackgroundTasks();
         else clearBackgroundTaskCache();
         message(error.message, true);
@@ -632,11 +787,13 @@ function syncUploadDialog() {
         el(`lab-${field}-name`).textContent = file?.name || '';
         const size = file ? formatUploadSize(file.size) : '';
         el(`lab-${field}-size`).textContent = field === 'file' && pending.preview?.compressed ? `${size} · 已自动压缩` : size;
-        for (const action of ['choose', 'replace', 'remove']) el(`lab-${field}-${action}`).disabled = uploading;
+        for (const action of ['choose', 'replace', 'remove']) {
+            el(`lab-${field}-${action}`).disabled = uploading || Boolean(pending.conflict);
+        }
     }
     const submit = el('lab-upload-submit');
-    submit.disabled = uploading || !files.file;
-    submit.textContent = files.attachment ? '确认提交报告与附件' : '确认提交报告';
+    submit.disabled = uploading || !files.file || Boolean(pending.conflict) || isSlotLocked(pending.key);
+    submit.textContent = files.attachment ? '确认提交报告与附件' : pending.resubmit ? '确认重新提交' : '确认提交报告';
 }
 
 function formatUploadSize(size) {
@@ -662,10 +819,10 @@ function setReportFile(task, { file, compressed = false }) {
     link.hidden = false;
 }
 
-function openLabUpload(button, report, context, task) {
+function openLabUpload(button, report, task) {
     pending = { ...task, files: {}, uploading: false };
-    el('lab-upload-title').textContent = button.textContent;
-    el('lab-upload-context').textContent = context;
+    el('lab-upload-title').textContent = task.label;
+    el('lab-upload-context').replaceChildren(labNode('strong', '', task.taskTitle), labNode('span', '', task.summary));
     el('lab-attachment-slot').hidden = !report?.supports_attachment;
     el('lab-attachment-hint').textContent = report?.attachment_hint
         ? `${report.attachment_hint.replace(/^[（(]|[）)]$/g, '')} · 格式由实验站判定`
@@ -688,8 +845,9 @@ function openLabUpload(button, report, context, task) {
     for (const field of uploadFields) el(`lab-${field}-error`).textContent = '';
     uploadStatus('');
     syncUploadDialog();
-    button.focus?.();
+    focusElement(button && button.isConnected !== false ? button : el('lab-refresh'));
     openUiModal(uploadModal(), { initialFocusSelector: '#lab-upload-title' });
+    el('lab-upload-body').scrollTop = 0;
 }
 
 function selectAttachment(files) {
@@ -762,6 +920,7 @@ async function selectReport(files) {
 
 function selectUploadFile(field, files) {
     if (!pending || pending.uploading || el(`lab-${field}-slot`).hidden) return;
+    if (pending.conflict) return uploadStatus(lockedMessage, true);
     uploadStatus('');
     return field === 'file' ? selectReport(files) : selectAttachment(files);
 }
@@ -799,6 +958,11 @@ function sendLabUpload(form, task) {
 async function submitLabUpload(event) {
     event.preventDefault();
     if (!pending?.files.file || pending.uploading || busy) return;
+    if (pending.conflict || isSlotLocked(pending.key)) {
+        syncUploadDialog();
+        uploadStatus(lockedMessage, true);
+        return;
+    }
     const operation = resources.capture();
     const task = pending;
     const form = new FormData();
@@ -831,6 +995,7 @@ async function submitLabUpload(event) {
         window.removeEventListener?.('beforeunload', preventUnload);
     }
 
+    if (!operation.isActive() || pending !== task) return;
     const accepted = Boolean(response.success && response.accepted && response.data?.task);
     const inProgress = response.code === 'LAB_UPLOAD_IN_PROGRESS';
     const refreshed = Boolean(response.success && response.data?.status_refreshed);
@@ -845,8 +1010,6 @@ async function submitLabUpload(event) {
         upsertSingleTask(response.data.task);
     }
 
-    if (!operation.isActive() || pending !== task) return;
-
     task.uploading = false;
     el('lab-upload-progress').hidden = true;
     setBusy(false);
@@ -854,6 +1017,7 @@ async function submitLabUpload(event) {
 
     if (accepted) {
         closeUiModal(uploadModal(), { restoreFocus: false });
+        if (tab === 'submitted') tab = 'todo';
         if (currentListing) render(currentListing);
         else renderBackgroundTasks();
         message(response.message || acceptedFallbackMessage, false);
@@ -864,6 +1028,7 @@ async function submitLabUpload(event) {
 
     if (inProgress) {
         closeUiModal(uploadModal(), { restoreFocus: false });
+        if (tab === 'submitted') tab = 'todo';
         if (currentListing) render(currentListing);
         else renderBackgroundTasks();
         message(response.message || '该报告正在后台提交中，无需重复上传', false);
@@ -879,7 +1044,7 @@ async function submitLabUpload(event) {
         else if (unverified && currentListing) render(currentListing);
         if (response.code === 'LAB_SESSION_EXPIRED') showLabLogin();
         else {
-            const trigger = taskButtons.find(entry => entry.key === task.key)?.button;
+            const trigger = rows.find(entry => entry.key === task.key)?.primary;
             (trigger && !trigger.disabled ? trigger : el('lab-refresh')).focus?.();
         }
         message(response.message || unverifiedMessage, !response.success || unverified);
@@ -946,6 +1111,7 @@ export function initializeLab() {
             }
         });
     }
+    initializeLabViews();
     initializeLabUpload();
     resources.listen(document, 'visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
@@ -954,7 +1120,7 @@ export function initializeLab() {
             fetchBackgroundTasks({ announceTransitions: true });
         }
     });
-    resources.listen(el('lab-disconnect'), 'click', () => el('lab-unbind').click());
+    resources.listen(el('lab-disconnect'), 'click', confirmDisconnect);
     resources.listen(el('lab-password'), 'keydown', event => {
         if (event.key === 'Enter' && !busy) {
             event.preventDefault?.();
@@ -981,7 +1147,8 @@ export function initializeLab() {
                 el('lab-disconnect').hidden = false;
             }
             message(resultSummary(result.data));
-            el('lab-semester').focus?.();
+            setBusy(false);
+            focusElement(rows.length ? tabButtons.get(selectedTab()) : el('lab-course'));
         } catch (error) {
             if (error.name === 'AbortError') return;
             message(error.message, true);
@@ -1016,26 +1183,31 @@ export function initializeLab() {
     resources.listen(el('lab-course'), 'change', refreshCourse);
     resources.listen(el('lab-refresh'), 'click', refreshCourse);
     resources.listen(el('lab-unbind'), 'click', async () => {
-        if (busy) return;
+        if (busy || pending) return;
         const operation = resources.capture();
+        setBusy(true);
         try {
             await operation.wait(api('/api/lab/credential', { method: 'DELETE' }));
             uploadStates.clear();
-            backgroundTasks.clear();
-            allBackgroundTasks = [];
-            clearPollTimer();
-            renderBackgroundTasks();
+            clearBackgroundTaskCache();
             el('lab-bound').textContent = '未绑定实验站密码';
             el('lab-unbind').disabled = true;
             el('lab-disconnect').hidden = true;
             el('lab-connection').hidden = false;
-            pending = null;
+            el('lab-password').value = '';
+            el('lab-save').checked = false;
             el('lab-password').focus?.();
-            el('lab-results').hidden = true;
+            el('lab-password').placeholder = '请输入实验站密码';
+            currentListing = null;
+            rows = [];
+            tab = null;
+            showResults(false);
+            el('lab-history-bar').hidden = true;
+            el('lab-list').replaceChildren();
             message('已解除密码绑定，请输入密码重新查询');
         } catch (error) {
-            if (error.name === 'AbortError') return; message(error.message, true);
-        }
+            if (error.name !== 'AbortError') message(error.message, true);
+        } finally { if (operation.isActive()) setBusy(false); }
     });
 }
 
@@ -1044,11 +1216,17 @@ export function mountLab() {
     return loadLabPage();
 }
 export function unmountLab() {
+    if (pending?.uploading) uploadStates.set(pending.key, 'unverified');
     if (pending) closeUiModal(uploadModal(), { restoreFocus: false });
     clearBackgroundTaskCache();
     resources.dispose();
     pending = null;
-    taskButtons = [];
+    if (info) closeUiModal(el('lab-info-modal'), { restoreFocus: false });
+    rows = [];
+    tab = null;
+    tabButtons.clear();
+    el('lab-list').replaceChildren();
+    el('lab-tabs').replaceChildren();
     currentListing = null;
     pollingInFlight = false;
     el('lab-list').hidden = false;

@@ -9,11 +9,7 @@ const assert = require('node:assert/strict');
 
 const root = path.resolve(__dirname, '..');
 const previewDir = process.env.LAB_ASYNC_PREVIEW_DIR || path.join(root, 'artifacts', 'lab-async-upload-preview');
-const pythonBin = process.env.URP_PYTHON || (
-    fs.existsSync(path.join(root, '.venv/bin/python'))
-        ? path.join(root, '.venv/bin/python')
-        : '/Users/dygzn/codex/urp/web/.venv/bin/python'
-);
+const pythonBin = process.env.URP_PYTHON || path.join(root, '.venv/bin/python');
 
 const serverScript = `
 import json, os, sys, tempfile, threading, time
@@ -124,6 +120,8 @@ def fake_upstream_upload(key, item_id, kind, filename, data, semester=None, task
     state['gate'].wait(timeout=15)
     if state['outcome'] == 'fail':
         raise lab.LabError(state['error_message'])
+    if state['outcome'] == 'unverified':
+        raise lab.LabUploadUnverified('未能确认实验站是否收到报告，请先刷新核实')
     state['submitted_file'] = filename
     listing = current_listing()
     return {
@@ -138,6 +136,8 @@ patch.object(lab, 'credential_status', return_value=True).start()
 patch.object(lab, 'session_snapshot', side_effect=fake_session_snapshot).start()
 patch.object(lab, 'restore_listing', side_effect=fake_session_snapshot).start()
 patch.object(lab, 'submission_statuses', side_effect=fake_submission_statuses).start()
+patch.object(lab, 'change_semester', side_effect=fake_submission_statuses).start()
+patch.object(lab, '_request', side_effect=AssertionError('unexpected outbound lab request')).start()
 patch.object(lab, 'upload', side_effect=fake_upstream_upload).start()
 
 app = Flask(__name__, template_folder='templates', static_folder='static')
@@ -170,9 +170,9 @@ def announcements():
 def schedule():
     return jsonify(success=True, data={'schedule': {}, 'exams': [], 'schedule_cached': True})
 
-@app.route('/api/home/events')
+@app.route('/api/urgent_event')
 def home_events():
-    return jsonify(success=True, data={'upcoming': []})
+    return jsonify(success=True, event={'upcoming': []})
 
 @app.route('/__test/control', methods=['POST'])
 def test_control():
@@ -187,6 +187,7 @@ def test_control():
         state['gate'].set()
     if body.get('reset'):
         state['submitted_file'] = ''
+        state['upload_calls'] = 0
         state['gate'].clear()
         state['outcome'] = 'succeed'
         with database.get_db(config) as conn:
@@ -247,8 +248,9 @@ async function control(origin, payload) {
     fs.mkdirSync(previewDir, { recursive: true });
     const { proc, port } = await startServer();
     const origin = `http://127.0.0.1:${port}`;
-    const browser = await chromium.launch({ channel: 'chrome', headless: true });
+    let browser;
     try {
+        browser = await chromium.launch({ headless: true });
         const viewports = [
             { name: 'desktop-1440', width: 1440, height: 900, theme: 'workspace', colorScheme: 'light' },
             { name: 'mobile-390', width: 390, height: 844, theme: 'workspace', colorScheme: 'light' },
@@ -259,6 +261,7 @@ async function control(origin, payload) {
             const context = await browser.newContext({
                 colorScheme: vp.colorScheme,
                 reducedMotion: 'reduce',
+                hasTouch: vp.width <= 768,
                 viewport: { width: vp.width, height: vp.height },
             });
             await context.addInitScript(theme => {
@@ -266,40 +269,61 @@ async function control(origin, payload) {
                 localStorage.setItem('urp_miniapp_notice_dismissed_v1', '1');
                 localStorage.setItem('urp_miniapp_notice_dismissed', '1');
             }, vp.theme);
+            await context.route('**/*', route =>
+                new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
 
             const page = await context.newPage();
+            page.setDefaultTimeout(8000);
             const errors = [];
+            const list = page.locator('#lab-list');
+            const report = list.locator('.lx-row[data-kind="report"]');
+            const pre = list.locator('.lx-row[data-kind="pre"]');
+            const tab = name => page.locator(`#lab-tabs [data-lab-tab="${name}"]`);
+            const history = page.locator('#lab-history-open');
+            const info = page.locator('#lab-info-modal');
+            const submitFile = async filename => {
+                await page.locator('#lab-file').setInputFiles({
+                    name: filename,
+                    mimeType: 'application/pdf',
+                    buffer: Buffer.from('%PDF-1.7\nasync-e2e-report'),
+                });
+                await page.locator('#lab-upload-submit').click();
+                await page.locator('#lab-upload-modal').waitFor({state:'hidden', timeout:5000});
+            };
             page.on('pageerror', err => errors.push(err.message));
 
             await page.goto(origin);
             await page.waitForFunction(() => window.URP?.store.getState().currentUsername === '2026001');
             await page.evaluate(() => switchPage('lab'));
-            await page.locator('#lab-list strong').getByText('大学物理实验 [01435011]').waitFor();
+            await report.getByText('大学物理实验 [01435011]').waitFor();
+            assert.equal(await tab('todo').getAttribute('aria-pressed'), 'true');
 
             // 1. Submit PDF -> server accepts quickly (202) while upstream is still blocked
-            const submitTrigger = page.getByRole('button', { name: '提交实验报告', exact: true });
+            const submitTrigger = report.getByRole('button', { name: '提交实验报告', exact: true });
             await submitTrigger.click();
             const dialog = page.getByRole('dialog', { name: '提交实验报告' });
             await dialog.waitFor();
-            await page.locator('#lab-file').setInputFiles({
-                name: '大学物理实验报告_第1次.pdf',
-                mimeType: 'application/pdf',
-                buffer: Buffer.from('%PDF-1.7\nasync-e2e-report-1'),
-            });
-            await page.locator('#lab-upload-submit').click();
+            await submitFile('大学物理实验报告_第1次.pdf');
 
             // Modal closes immediately without waiting for upstream school server!
-            await dialog.waitFor({ state: 'hidden', timeout: 5000 });
             await page.getByText('文件已传至服务器，正在后台提交至教务，现在可以离开页面').first().waitFor();
-            await page.getByRole('button', { name: '后台提交中', exact: true }).waitFor();
-            assert.equal(await page.getByRole('button', { name: '后台提交中', exact: true }).isDisabled(), true);
+            assert.match(await report.innerText(), /后台提交中/);
+            assert.ok(await report.locator('[data-lab-upload]').isDisabled());
+            assert.ok(await pre.locator('[data-lab-upload]').isEnabled(), '另一份报告可独立操作');
 
-            // Top summary stays hidden when the same task is already visible in-place (no duplicate card)
+            // History is on demand. Opening it cannot create a second upload.
             assert.equal(await page.locator('#lab-bg-tasks').isVisible(), false);
             const pageTextUploading = await page.locator('#page-lab').innerText();
             assert.equal(pageTextUploading.includes('·'), false, 'lab page must not contain middot');
             assert.equal(pageTextUploading.includes('温馨提示'), false, 'must not contain filler prefix');
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${vp.name} uploading overflow`);
+            await history.click();
+            await info.waitFor();
+            assert.match(await info.innerText(), /后台提交中/);
+            assert.match(await info.innerText(), /大学物理实验报告_第1次\.pdf/);
+            assert.equal(await info.locator('.lab-bg-dismiss').count(), 0);
+            await page.keyboard.press('Escape');
+            assert.ok(await history.evaluate(el => el === document.activeElement));
 
             await page.screenshot({ path: path.join(previewDir, `${vp.name}-uploading.png`), fullPage: true });
 
@@ -322,42 +346,81 @@ async function control(origin, payload) {
             await page.reload();
             await page.waitForFunction(() => window.URP?.store.getState().currentUsername === '2026001');
             await page.evaluate(() => switchPage('lab'));
-            await page.getByText('实验报告后台提交成功', { exact: true }).waitFor();
-            await page.getByRole('button', { name: '重新提交实验报告', exact: true }).waitFor();
-            assert.equal(await page.getByRole('button', { name: '重新提交实验报告', exact: true }).isDisabled(), false);
-            assert.match(await page.locator('#lab-list').innerText(), /待评阅/);
+            await page.locator('#lab-refresh:enabled').waitFor();
+            await tab('submitted').click();
+            const retry = report.getByRole('button', { name: '重新提交实验报告', exact: true });
+            await retry.waitFor();
+            assert.ok(await retry.isEnabled());
+            assert.match(await report.innerText(), /待评阅/);
+            assert.match(await report.innerText(), /大学物理实验报告_第1次\.pdf/);
+            await history.click();
+            await info.waitFor();
+            assert.match(await info.innerText(), /后台提交成功/);
+            await info.getByRole('button', {name:'关闭', exact:true}).click();
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${vp.name} succeeded overflow`);
 
             await page.screenshot({ path: path.join(previewDir, `${vp.name}-succeeded.png`), fullPage: true });
 
             // 3. Re-submit with upstream rejection -> user stays on page and polling updates to failed state
             await control(origin, { outcome: 'fail', error_message: '实验站拒绝上传：附件格式不被接受', hold: false, release: true });
-            await page.getByRole('button', { name: '重新提交实验报告', exact: true }).click();
+            await retry.click();
             await page.getByRole('dialog', { name: '重新提交实验报告' }).waitFor();
-            await page.locator('#lab-file').setInputFiles({
-                name: '大学物理实验报告_重试版.pdf',
-                mimeType: 'application/pdf',
-                buffer: Buffer.from('%PDF-1.7\nasync-e2e-report-2'),
-            });
-            await page.locator('#lab-upload-submit').click();
-            await page.getByText('实验报告后台提交失败', { exact: true }).waitFor({ timeout: 10000 });
-            await page.getByText('实验站拒绝上传：附件格式不被接受').first().waitFor();
-            assert.equal(await page.getByRole('button', { name: '重新提交实验报告', exact: true }).isDisabled(), false);
-            const cardBgFailed = await page.locator('.lab-bg-status').innerText();
+            await submitFile('大学物理实验报告_重试版.pdf');
+            await tab('todo').click();
+            await report.getByText('实验站拒绝上传：附件格式不被接受').first().waitFor({ timeout: 10000 });
+            assert.ok(await retry.isEnabled());
+            const cardBgFailed = await report.locator('.lab-bg-status').innerText();
+            assert.match(await report.innerText(), /提交失败/);
             assert.equal(cardBgFailed.includes('·'), false, 'failed status must not contain middot');
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${vp.name} failed overflow`);
 
             const afterFail = await control(origin, {});
             assert.deepEqual(afterFail.staging_entries, [], 'staging directory must be empty after failure');
+            assert.equal(afterFail.upload_calls, 2);
 
             await page.screenshot({ path: path.join(previewDir, `${vp.name}-failed.png`), fullPage: true });
+
+            // 4. A previous status_read on this slot predates the upload and cannot unlock it.
+            await control(origin, { outcome: 'unverified', release: true });
+            await retry.click();
+            await submitFile('大学物理实验报告_待核实.pdf');
+            const verify = report.locator('[data-lab-verify="report"]');
+            await verify.waitFor({ timeout: 10000 });
+            assert.match(await report.innerText(), /待核实/);
+            assert.equal(await report.locator('[data-lab-upload]:enabled').count(), 0);
+            assert.ok(await pre.locator('[data-lab-upload]').isEnabled());
+            await verify.click();
+            await page.locator('#lab-refresh:enabled').waitFor();
+            await tab('submitted').click();
+            await retry.waitFor();
+            assert.match(await report.innerText(), /大学物理实验报告_第1次\.pdf/, '核实后保留实验站实际接收的文件名');
+            assert.equal((await control(origin, {})).upload_calls, 3, '核实不能再次发送报告');
+
+            // 5. The submitted row moves out of 待处理. Cancelling a retry opened from
+            // the result notice must focus the visible notice, not a detached row.
+            await control(origin, { outcome: 'succeed', hold: true });
+            await retry.click();
+            await submitFile('大学物理实验报告_修订版.pdf');
+            await tab('todo').click();
+            await report.getByText('后台提交中', { exact: true }).waitFor();
+            await control(origin, { release: true });
+            const result = page.locator('#lab-message').getByRole('button', { name: '查看结果' });
+            await result.waitFor();
+            assert.ok(await pre.isVisible() && await report.isHidden());
+            await result.click();
+            await info.waitFor();
+            assert.match(await info.innerText(), /大学物理实验报告_修订版\.pdf/);
+            await info.getByRole('button', { name: '重新提交实验报告', exact: true }).click();
+            await page.locator('#lab-upload-cancel').click();
+            assert.ok(await result.evaluate(el => el === document.activeElement));
+            assert.equal((await control(origin, {})).upload_calls, 4, '取消重交不得发送新文件');
             assert.deepEqual(errors, [], `unexpected page errors on ${vp.name}: ${errors.join('; ')}`);
             await context.close();
         }
         console.log(`Async lab upload E2E passed on desktop (1440px) and mobile (390px); screenshots: ${previewDir}`);
     } finally {
-        await browser.close();
         proc.kill('SIGTERM');
+        await browser?.close();
     }
 })().catch(err => {
     console.error(err);

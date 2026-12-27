@@ -9,13 +9,13 @@ const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '..');
 const html = execFileSync(process.env.URP_PYTHON || path.join(root, '.venv/bin/python'), ['-c', `
 from jinja2 import Environment, FileSystemLoader
-env = Environment(loader=FileSystemLoader('templates'))
+env = Environment(loader=FileSystemLoader('templates'), autoescape=True)
 env.globals['static_versioned'] = lambda filename: '/static/' + filename
 print(env.get_template('index.html').render(ad={'enabled': False}))
 `], { cwd: root, encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
 const tasks = {
-    semester: 'autumn', mode: '按课程', headers: ['编号', '课程', '课序号', '教师', '班级', '考核'],
-    modes: ['按课程', '按实验项目'].map(value => ({ value, label: value })),
+    semester: 'autumn', mode: '1', headers: ['编号', '课程', '课序号', '教师', '班级', '考核'],
+    modes: [{value: '1', label: '按课程'}, {value: '2', label: '按实验项目'}],
     semesters: [{ value: 'autumn', label: '2026-2027学年秋（两学期）' }, { value: 'spring', label: '2025-2026学年春（两学期）' }],
     items: [{ id: '0', task_key: 'measurement', cells: ['7', '公差配合与测量技术 [01435011]', '01', '实验教师', '工业工程班', '预习报告 实验报告'],
         pre: true, report: true }],
@@ -71,7 +71,7 @@ async function selectImages(page, large, firstName) {
 }
 
 (async () => {
-    const browser = await chromium.launch({ channel: 'chrome', headless: true });
+    const browser = await chromium.launch({ headless: true });
     let uploadHandler;
     const server = createServer((request, response) => uploadHandler(request, response));
     const output = process.env.LAB_PREVIEW_DIR || '/tmp/urp-lab-submission-preview';
@@ -80,16 +80,18 @@ async function selectImages(page, large, firstName) {
         await once(server.listen(0, '127.0.0.1'), 'listening');
         const origin = `http://127.0.0.1:${server.address().port}`;
         const scenarios = [
-            [1440, 'workspace', 'light'], [1100, 'workspace', 'dark'], [1099, 'glass', 'light'],
-            [769, 'garden', 'dark'], [768, 'clay', 'light'], [390, 'workspace', 'light'],
+            [390, 'workspace', 'light'], [1440, 'workspace', 'light'], [1100, 'workspace', 'dark'],
+            [1099, 'glass', 'light'], [769, 'garden', 'dark'], [768, 'clay', 'light'],
             [320, 'workspace', 'dark'], [1440, 'glass', 'dark'], [390, 'glass', 'light'],
-            [320, 'glass', 'dark'], [320, 'paper', 'light'],
+            [320, 'glass', 'dark'], [320, 'paper', 'light'], [390, 'paper', 'dark'],
+            [390, 'garden', 'light'], [390, 'clay', 'dark'],
         ];
         for (const [width, theme, colorScheme] of scenarios) {
-            const context = await browser.newContext({ colorScheme, reducedMotion: 'reduce', viewport: { width, height: width <= 768 ? 600 : 850 } });
+            const context = await browser.newContext({ colorScheme, reducedMotion: 'reduce',
+                hasTouch: width <= 768, viewport: { width, height: width <= 768 ? 600 : 850 } });
             await context.addInitScript(theme => {
                 localStorage.setItem('urp_ui_template', theme);
-                localStorage.setItem('urp_miniapp_notice_dismissed', '1');
+                localStorage.setItem('urp_miniapp_notice_dismissed_v1', '1');
             }, theme);
             let logins = 0, uploads = 0, statusReads = 0, expire = false, failedStatus = false;
             let imageReport;
@@ -104,6 +106,7 @@ async function selectImages(page, large, firstName) {
                     const buffer = Buffer.concat(chunks);
                     const body = buffer.toString('latin1');
                     assert.ok(body.includes('measurement') && body.includes('autumn'));
+                    assert.ok(body.includes('name="mode"\r\n\r\n1') && body.includes('name="kind"\r\n\r\nreport'));
                     assert.ok(request.headers['x-device-id']);
                     assert.ok(body.includes('name="file"') && body.includes('name="attachment"'));
                     assert.ok(body.includes(attachment.name) && body.includes(attachment.buffer.toString()));
@@ -141,12 +144,16 @@ async function selectImages(page, large, firstName) {
                 const url = new URL(route.request().url());
                 if (url.origin !== origin) return route.abort();
                 const p = url.pathname;
-                const project = url.searchParams.get('mode') === '按实验项目';
+                const project = url.searchParams.get('mode') === '2';
                 const course = url.searchParams.get('course') || '';
-                const projectTasks = { ...tasks, mode: '按实验项目', course, courses: [
+                const projectTasks = { ...tasks, mode: '2', course, courses: [
                     {value: '', label: '请选择'}, {value: 'c1', label: '测量技术'},
                 ], headers: ['课程', '实验项目'], items: course ? [{
                     id: '0', task_key: 'project-1', cells: ['测量技术', '长度测量'], pre: false, report: true,
+                    reports: {
+                        pre: {status: 'unknown', label: '实验站未提供查看入口', status_read: false},
+                        report: {status: 'returned', label: '已退回', status_read: true, file_name: '退回报告.pdf'},
+                    },
                 }] : [] };
                 if (p === '/') return route.fulfill({ contentType: 'text/html', body: html });
                 if (p.startsWith('/static/')) return route.fulfill({ path: root + p });
@@ -161,8 +168,8 @@ async function selectImages(page, large, firstName) {
                     statusReads++;
                     const data = project ? projectTasks : withStatus();
                     if (failedStatus) data.items[0].reports = {
-                        pre: { status: 'unknown', label: '状态读取失败，请刷新重试' },
-                        report: { status: 'unknown', label: '状态读取失败，请刷新重试' },
+                        pre: { status: 'unknown', label: '状态读取失败，请刷新重试', status_read: false },
+                        report: { status: 'unknown', label: '状态读取失败，请刷新重试', status_read: false },
                     };
                     return route.fulfill({ json: { success: true, data } });
                 }
@@ -179,35 +186,88 @@ async function selectImages(page, large, firstName) {
             await page.goto(origin);
             await page.waitForFunction(() => window.URP?.store.getState().currentUsername === 'offline');
             await page.evaluate(() => switchPage('lab'));
-            await page.locator('.lab-submitted').waitFor();
+            const list = page.locator('#lab-list');
+            const tab = name => page.locator(`#lab-tabs [data-lab-tab="${name}"]`);
+            const row = kind => list.locator(`.lx-row[data-kind="${kind}"]`);
+            const info = page.locator('#lab-info-modal');
+            const mode = page.getByLabel('查看方式', { exact: true });
+            const ready = page.locator('#lab-refresh:enabled');
+            await row('pre').getByText('未见已上传文件').waitFor();
+            await ready.waitFor();
             assert.equal(logins, 1);
             assert.equal(statusReads, 1);
-            await page.getByLabel('报告类型', {exact:true}).selectOption('按实验项目');
+            // 一条课程对应两份报告。原站没有给出明确状态时不能擅自标成未提交。
+            assert.equal(await tab('todo').getAttribute('aria-pressed'), 'true');
+            const account = page.locator('#lab-account-open');
+            await account.click();
+            await info.waitFor();
+            assert.ok(await info.locator('#lab-disconnect').isEnabled());
+            await info.locator('#lab-disconnect').click();
+            const cancelUnbind = info.getByRole('button', { name: '取消', exact: true });
+            assert.ok(await cancelUnbind.evaluate(el => document.activeElement === el));
+            await cancelUnbind.click();
+            assert.ok(await info.locator('#lab-disconnect').evaluate(el => document.activeElement === el));
+            await page.keyboard.press('Escape');
+            assert.ok(await account.evaluate(el => el === document.activeElement));
+            assert.doesNotMatch(await row('pre').innerText(), /未提交/);
+            assert.ok(await row('pre').locator('[data-lab-upload="pre"]').isEnabled());
+            assert.ok(await row('pre').locator('[data-lab-verify="pre"]').isVisible());
+            assert.match(await tab('todo').innerText(), /1/);
+            assert.match(await tab('submitted').innerText(), /1/);
+            assert.match(await tab('all').innerText(), /2/);
+            await tab('submitted').click();
+            assert.ok(await row('pre').isHidden());
+            assert.match(await row('report').innerText(), /待评阅/);
+            await row('report').locator('[data-lab-detail]').click();
+            await info.waitFor();
+            const details = await info.innerText();
+            for (const value of ['公差配合与测量技术 [01435011]', '课序号', '01', '实验教师', '工业工程班',
+                reports.report.file_name, reports.report.attachment_name]) assert.ok(details.includes(value), value);
+            assert.ok(await info.locator('#lab-info-body').evaluate(body => body.scrollWidth <= body.clientWidth + 1));
+            await page.keyboard.press('Escape');
+            assert.ok(await row('report').locator('[data-lab-detail]').evaluate(el => el === document.activeElement));
+            assert.equal(statusReads, 1, '切换状态和打开详情只读取已有数据');
+
+            await mode.selectOption({ label: '按实验项目' });
             await page.getByText('请选择课程查看实验项目', {exact:true}).waitFor();
             await page.locator('#lab-course').selectOption('c1');
-            await page.locator('#lab-list strong').getByText('长度测量').waitFor();
-            assert.ok(await page.getByRole('button', {name:'提交预习报告', exact:true}).isDisabled());
-            await page.getByLabel('报告类型', {exact:true}).selectOption('按课程');
-            await page.locator('.lab-submitted').waitFor();
+            await row('report').getByText('长度测量').waitFor();
+            await ready.waitFor();
+            assert.match(await row('report').innerText(), /已退回/);
+            assert.match(await row('report').locator('[data-lab-upload]').innerText(), /重新提交/);
+            assert.match(await tab('all').innerText(), /1/, '未提供入口的预习报告不影响报告份数');
+            await tab('all').click();
+            assert.equal(await list.locator('[data-lab-upload="pre"]').count(), 0);
+            await row('report').locator('[data-lab-detail]').click();
+            await info.waitFor();
+            assert.match(await info.innerText(), /预习报告/);
+            assert.match(await info.innerText(), /未提供.*入口/);
+            await info.getByRole('button', {name:'关闭', exact:true}).click();
+            await mode.selectOption({ label: '按课程' });
+            await row('pre').getByText('未见已上传文件').waitFor();
+            await ready.waitFor();
+            await tab('all').click();
             assert.ok(await page.locator('#lab-course').isHidden());
             assert.equal(await page.locator('#lab-connection').isVisible(), false);
-            assert.match(await page.locator('#lab-list').innerText(), /实验报告：待评阅.*长文件名/);
-            assert.match(await page.locator('#lab-list').innerText(), /预习报告：未见已上传文件/);
-            assert.equal(await page.locator('.lab-report-attachment').count(), 1);
-            await page.getByText('附件：原始附件<测量数据>_2026年秋.zip', { exact: true }).waitFor();
+            assert.match(await row('report').innerText(), /实验报告[\s\S]*待评阅[\s\S]*长文件名/);
+            assert.match(await row('pre').innerText(), /预习报告[\s\S]*未见已上传文件/);
+            assert.equal(await row('report').getByText(reports.report.attachment_name, {exact:false}).count(), 1);
+            assert.equal(await row('pre').getByText(reports.report.attachment_name, {exact:false}).count(), 0);
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${width}/${theme} overflow`);
-            const buttons = await page.locator('#lab-results button').evaluateAll(buttons => buttons.map(b => b.getBoundingClientRect().height));
+            const buttons = await page.locator('#lab-results button:visible').evaluateAll(buttons => buttons.map(b => b.getBoundingClientRect().height));
             assert.ok(buttons.every(height => height >= 44));
             const dialog = page.getByRole('dialog', { name: '重新提交实验报告' });
             const submit = page.locator('#lab-upload-submit');
             const previewLink = dialog.getByRole('link', { name: '在新标签页查看 PDF', exact: true });
             const trigger = page.getByRole('button', { name: '重新提交实验报告', exact: true });
             const preview = `${output}/${width}-${theme}-${colorScheme}`;
-            await page.getByRole('button', { name: '提交预习报告', exact: true }).click();
+            await page.screenshot({ path: `${preview}-all.png` });
+            const preTrigger = page.getByRole('button', { name: '提交预习报告', exact: true });
+            await preTrigger.click();
             await page.getByRole('dialog', { name: '提交预习报告' }).waitFor();
             assert.ok(await page.locator('#lab-attachment-slot').isHidden());
             await page.keyboard.press('Escape');
-            assert.equal(await page.evaluate(() => document.activeElement.textContent), '提交预习报告');
+            assert.ok(await preTrigger.evaluate(el => el === document.activeElement));
             await trigger.click();
             await dialog.waitFor();
             await page.mouse.click(2, 2);
@@ -218,7 +278,7 @@ async function selectImages(page, large, firstName) {
             assert.ok(await submit.isDisabled());
             assert.ok(await previewLink.isHidden());
             assert.ok(await page.locator('#lab-attachment-slot').isVisible());
-            assert.match(await page.locator('#lab-upload-context').innerText(), /公差配合与测量技术.*2026-2027学年秋/);
+            assert.match(await page.locator('#lab-upload-context').innerText(), /公差配合与测量技术.*2026-2027学年秋/s);
             assert.match(await page.locator('#lab-upload-existing-hint').innerText(), /原站已有附件/);
             const close = dialog.getByRole('button', { name: '关闭', exact: true });
             const closeSize = await close.boundingBox();
@@ -297,17 +357,31 @@ async function selectImages(page, large, firstName) {
             releaseUpload();
             await page.getByText('文件已发送，但提交状态刷新失败，请刷新任务或到实验站核对，勿重复提交', { exact: true }).waitFor();
             assert.ok(await dialog.isHidden());
-            assert.ok(await trigger.isDisabled());
+            const verify = row('report').locator('[data-lab-verify]');
+            await verify.waitFor();
+            assert.equal(await row('report').locator('[data-lab-upload]:enabled').count(), 0);
+            assert.ok(await preTrigger.isEnabled(), '结果待核实只锁定这一份报告');
             failedStatus = true;
-            await page.locator('#lab-refresh').click();
-            await page.getByText('实验报告：状态读取失败，请刷新重试', { exact: true }).waitFor();
-            assert.equal(await page.locator('.lab-submitted').count(), 0);
-            await page.getByText('实验报告提交结果待核实，请刷新任务与状态', { exact: true }).waitFor();
+            const readsBeforeVerify = statusReads;
+            await verify.click();
+            await ready.waitFor();
+            assert.equal(statusReads, readsBeforeVerify + 1);
+            assert.match(await row('report').innerText(), /待核实/);
+            assert.ok(await verify.isEnabled());
+            assert.equal(await row('report').locator('[data-lab-upload]:enabled').count(), 0);
+            await row('report').locator('[data-lab-detail]').click();
+            await info.waitFor();
+            assert.match(await info.innerText(), /状态读取失败，请刷新重试/);
+            assert.equal(await info.getByRole('button', {name:/^(重新)?提交实验报告/}).count(), 0);
+            await page.keyboard.press('Escape');
+            assert.equal(uploads, 2, '核实结果失败不能自动重传');
             failedStatus = false;
             await page.locator('#lab-refresh').click();
-            await page.waitForFunction(() => [...document.querySelectorAll('#lab-list button')]
-                .some(button => button.textContent === '重新提交实验报告' && !button.disabled));
-            assert.equal(await page.locator('.lab-report-unverified').count(), 0);
+            await ready.waitFor();
+            await tab('submitted').click();
+            await trigger.waitFor();
+            assert.ok(await trigger.isEnabled());
+            assert.ok(await verify.isHidden());
             await trigger.click();
             await dialog.waitFor();
             if (theme === 'workspace' && (width === 390 || width === 1440)) {
@@ -317,6 +391,9 @@ async function selectImages(page, large, firstName) {
                 assert.notEqual(await page.locator('#lab-file').getAttribute('multiple'), null);
                 assert.equal(await page.locator('#lab-attachment').getAttribute('accept'), null);
                 await selectImages(page, large, firstName);
+                // 三张 3500px 照片会按体积多次压缩；若出错应直接报告文件校验提示。
+                await previewLink.or(page.locator('#lab-file-error:not(:empty)')).waitFor();
+                assert.equal(await page.locator('#lab-file-error').textContent(), '');
                 await previewLink.waitFor({ state: 'visible' });
                 assert.equal(await previewLink.getAttribute('target'), '_blank');
                 assert.equal(await dialog.locator('iframe, img').count(), 0);
