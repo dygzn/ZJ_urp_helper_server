@@ -40,6 +40,11 @@
             description: '登录后即可查看当前开放的可选课程并提交选课。',
             button: '立即登录',
         },
+        classrooms: {
+            title: '空教室查询需要登录教务账号',
+            description: '登录后可按日期和节次查找课表中未排课的教室。',
+            button: '立即登录',
+        },
         feedback: {
             title: '反馈建议需要登录教务账号',
             description: '登录后即可提交反馈、查看公开讨论与管理员回复。',

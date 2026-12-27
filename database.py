@@ -1019,6 +1019,14 @@ def init_db(config_override=None, *, admin_username=None):
         )''' + suffix)
         from services.personal_schedule_service import create_personal_tables
         create_personal_tables(conn, db_config['type'])
+        account_collation = ' COLLATE utf8mb4_bin' if db_config['type'] == 'mysql' else ''
+        conn.execute(f'''CREATE TABLE IF NOT EXISTS study_plans (
+            username VARCHAR(64){account_collation} NOT NULL,
+            semester_start CHAR(10) NOT NULL,
+            revision BIGINT NOT NULL,
+            slots_json TEXT NOT NULL,
+            PRIMARY KEY (username, semester_start)
+        )''' + suffix)
         _exec_ignore(conn, 'CREATE INDEX idx_temporary_sessions_session_id ON temporary_sessions(session_id)')
         # MySQL DDL 会隐式提交，凭据加密和账号提升必须放在所有 DDL 后。
         conn.execute('INSERT OR IGNORE INTO chat_settings (id, pinned_notice, sensitive_words, updated_at) '
@@ -1194,6 +1202,7 @@ def test_database_config(database_config):
     except Exception as exc:
         return False, str(exc)
 MIGRATION_TABLES = {
+    'study_plans': ['username', 'semester_start', 'revision', 'slots_json'],
     'admin_grants': ['request_id', 'username', 'requested_type', 'days', 'final_type', 'expire_time'],
     'lab_credentials': ['username', 'password_ciphertext', 'updated_at'],
     'personal_schedule_state': ['owner_key', 'semester_key', 'revision'],
@@ -1257,8 +1266,8 @@ ACCOUNT_FIELDS = ('username', 'password', 'registered_at', 'last_bind_time', 'ar
 
 
 def _migration_operation(table):
-    """迁移写入策略：旧账户副本与出成绩提醒表使用 INSERT OR IGNORE，严禁 REPLACE 覆盖目标库退订或已发记录。"""
-    if table == 'user_accounts' or table.startswith('grade_alert_'):
+    """已有的账号、自习计划和出分提醒记录以目标库为准，避免重复迁移覆盖后续修改。"""
+    if table in ('user_accounts', 'study_plans') or table.startswith('grade_alert_'):
         return 'INSERT OR IGNORE'
     return 'REPLACE'
 

@@ -4,6 +4,8 @@ import { getDeviceId, rememberBoundUsername } from './auth.js';
 import { closeUiModal, openUiModal, showUiToast } from './ui.js';
 import { PERIOD_TIMES_DEFAULT, PERIOD_TIMES_FRESHMAN } from './schedule.js';
 const resources = pageResources('calendar');
+// 自习与教务缓存分离，只跟随本次导出弹窗。
+let exportStudyEntries = [];
 
 export function currentSemesterStartValue() {
     if (!(state.semesterStart instanceof Date) || Number.isNaN(state.semesterStart.getTime())) return '';
@@ -16,15 +18,15 @@ export function currentSemesterStartValue() {
 export async function openCalendarExport(kind) {
     if (kind !== 'schedule' && kind !== 'exams' && kind !== 'all') return;
     const operation = resources.activate();
-    const scope = operation;
-    if (state.currentPage) pageResources(state.currentPage).addCleanup(() => scope.dispose());
+    if (state.currentPage) pageResources(state.currentPage).addCleanup(() => operation.dispose());
     let generation = state.academicCacheGeneration;
     try {
         const endpoints = kind === 'all' ? ['/api/schedule', '/api/exams']
             : [kind === 'schedule' ? '/api/schedule' : '/api/exams'];
         const replies = await operation.wait(Promise.all(endpoints.map(async url => {
-    const operation = resources.capture();
-            const response = await operation.wait(resources.fetch(url, { headers: { 'X-Device-ID': getDeviceId() } }));
+            const headers = { 'X-Device-ID': getDeviceId() };
+            if (url === '/api/schedule') headers['X-Include-Study'] = '1';
+            const response = await operation.wait(resources.fetch(url, { headers, cache: 'no-store' }));
             return { url, response, payload: await operation.wait(response.json()) };
         })));
         if (generation !== state.academicCacheGeneration) return;
@@ -43,9 +45,11 @@ export async function openCalendarExport(kind) {
             generation = state.academicCacheGeneration;
             document.getElementById('sidebar-username').textContent = account;
         }
-        const scheduleStale = !!schedulePayload?.data?.cache_stale && !Object.values(schedulePayload?.data?.schedule || {}).some(courses => courses.some(course => course.source === 'custom'));
+        const scheduleStale = !!schedulePayload?.data?.cache_stale;
         const examStale = !!examPayload?.cache_stale;
-        if (kind === 'schedule' && scheduleStale) {
+        const studyEntries = schedulePayload?.data?.study_entries;
+        const useStudy = Array.isArray(studyEntries) && studyEntries.length > 0;
+        if (kind === 'schedule' && scheduleStale && !useStudy) {
             throw new Error('后台已切换学期，请先更新课程表再导出。');
         }
         if (kind === 'exams' && examStale) {
@@ -60,21 +64,19 @@ export async function openCalendarExport(kind) {
         const hasExams = Array.isArray(examSource) && examSource.length > 0;
         const useSchedule = kind !== 'exams' && hasSchedule && !scheduleStale;
         const useExams = kind !== 'schedule' && hasExams && !examStale;
-        if (!useSchedule && !useExams) {
+        if (!useSchedule && !useExams && !useStudy) {
             if (scheduleStale || examStale) {
                 throw new Error('后台已切换学期，请先更新课程表或考试安排后再导出。');
             }
-            throw new Error('暂无可导出的课程或考试安排');
+            throw new Error('暂无可导出的课程、自习或考试安排');
         }
         if (scheduleStart && examStart && scheduleStart !== examStart) {
             throw new Error('课表与考试的学期日期不一致，请重试。');
         }
-        const source = kind === 'all' ? {
-            schedule: useSchedule ? scheduleSource : {},
-            exams: useExams ? examSource : [],
-        }
-            : kind === 'schedule' ? scheduleSource : examSource;
-        const start = useSchedule ? scheduleStart : examStart;
+        const schedule = useSchedule ? scheduleSource : {};
+        const exams = useExams ? examSource : [];
+        const source = kind === 'all' ? { schedule, exams } : kind === 'schedule' ? schedule : exams;
+        const start = useSchedule || useStudy ? scheduleStart : examStart;
         state.semesterStart = start ? new Date(`${start}T00:00:00`) : null;
         if (typeof schedulePayload?.data?.is_freshman === 'boolean') {
             state.userIsFreshman = schedulePayload.data.is_freshman;
@@ -82,21 +84,20 @@ export async function openCalendarExport(kind) {
         if (schedulePayload) state.cachedSchedule = scheduleStale ? null : scheduleSource;
         if (examPayload) state.cachedExams = examStale ? null : examSource;
 
+        exportStudyEntries = useStudy ? studyEntries : [];
         state.calendarExportKind = kind;
         state.calendarExportData = source;
         state.calendarExportAccount = account;
-        document.getElementById('calendar-export-title').textContent = useSchedule && useExams
-            ? '导出课表与考试到日历'
-            : useSchedule ? '导出课程表到日历' : '导出考试安排到日历';
-        const description = kind === 'schedule'
-            ? '将全部已缓存的上课时段分别写入日历，并附上教师、地点和课程详情。'
-            : kind === 'exams'
-                ? '将全部已缓存的考试写入日历，并附上考场、座位号等详情。'
-                : useSchedule && useExams
-                    ? '将课程和考试写入同一个日历文件，并附上教师、教室、考场和座位号等详情。'
-                    : useSchedule
-                        ? `当前仅有可导出的课表，将导出课程详情。${examStale ? '考试安排需更新后才能导出。' : ''}`
-                        : `当前仅有可导出的考试安排，将导出考场、座位号等详情。${scheduleStale ? '课程表需更新后才能导出。' : ''}`;
+        const categories = [useSchedule && '课表', useStudy && '自习', useExams && '考试'].filter(Boolean);
+        document.getElementById('calendar-export-title').textContent = `导出${categories.join('、')}到日历`;
+        const description = [
+            useSchedule && '课程附教师、教室和课程详情。',
+            useStudy && `包含 ${studyEntries.length} 段已匹配教室的自习，换教室时分段写入。调整计划后需重新导出。`,
+            useStudy && !useSchedule && '未读取到有效课表，无法核对自习与课程是否冲突。',
+            useExams && '考试附考场、座位号等详情。',
+            scheduleStale && '课程表需更新后才能导出。',
+            examStale && '考试安排需更新后才能导出。',
+        ].filter(Boolean).join('');
         const currentStart = currentSemesterStartValue();
         document.getElementById('calendar-export-description').textContent = currentStart
             ? description
@@ -118,6 +119,7 @@ export async function openCalendarExport(kind) {
 
 export function closeCalendarExport() {
     closeUiModal(document.getElementById('calendar-export-modal'));
+    exportStudyEntries = [];
     state.calendarExportKind = null;
     state.calendarExportData = null;
     state.calendarExportAccount = '';
@@ -125,6 +127,7 @@ export function closeCalendarExport() {
 
 export function unmountCalendar() {
     resources.dispose();
+    exportStudyEntries = [];
     state.calendarExportKind = null;
     state.calendarExportData = null;
     state.calendarExportAccount = '';
@@ -142,26 +145,26 @@ export function downloadCalendarExport(event) {
         showError('请选择有效的学期首周星期一。');
         return;
     }
-    const combinedSchedule = state.calendarExportKind === 'all'
-        && Object.values(state.calendarExportData.schedule || {}).some(courses => Array.isArray(courses) && courses.length);
-    const combinedExams = state.calendarExportKind === 'all' && state.calendarExportData.exams?.length > 0;
-    const name = state.calendarExportKind === 'schedule' || (combinedSchedule && !combinedExams) ? '课程表'
-        : state.calendarExportKind === 'exams' || (combinedExams && !combinedSchedule) ? '考试安排' : '课表与考试';
-    const periodTimes = state.userIsFreshman ? PERIOD_TIMES_FRESHMAN : PERIOD_TIMES_DEFAULT;
-    let result;
-    if (state.calendarExportKind === 'schedule') {
-        result = buildScheduleCalendarEvents(state.calendarExportData, start, periodTimes);
-    } else if (state.calendarExportKind === 'exams') {
-        result = buildExamCalendarEvents(state.calendarExportData, start);
-    } else {
-        const courses = buildScheduleCalendarEvents(state.calendarExportData.schedule, start, periodTimes);
-        const exams = buildExamCalendarEvents(state.calendarExportData.exams, start);
-        result = {
-            events: [...courses.events, ...exams.events]
-                .sort((a, b) => `${a.date}${a.start}${a.summary}`.localeCompare(`${b.date}${b.start}${b.summary}`)),
-            skipped: courses.skipped + exams.skipped,
-        };
+    const kind = state.calendarExportKind;
+    const data = state.calendarExportData;
+    if (!kind || !data || state.calendarExportAccount !== state.currentUsername) {
+        showError('账号已切换，请重新打开导出窗口。');
+        return;
     }
+    const periodTimes = state.userIsFreshman ? PERIOD_TIMES_FRESHMAN : PERIOD_TIMES_DEFAULT;
+    const schedule = kind === 'all' ? data.schedule : kind === 'schedule' ? data : {};
+    const examList = kind === 'all' ? data.exams : kind === 'exams' ? data : [];
+    const courses = buildScheduleCalendarEvents(schedule, start, periodTimes);
+    const exams = buildExamCalendarEvents(examList, start);
+    const study = buildStudyCalendarEvents(exportStudyEntries, start);
+    const result = {
+        events: [...courses.events, ...study.events, ...exams.events]
+            .sort((a, b) => `${a.date}${a.start}${a.summary}`.localeCompare(`${b.date}${b.start}${b.summary}`)),
+        skipped: courses.skipped + study.skipped + exams.skipped,
+    };
+    const name = study.events.length
+        ? [courses.events.length && '课表', '自习', exams.events.length && '考试'].filter(Boolean).join('、')
+        : courses.events.length && exams.events.length ? '课表与考试' : courses.events.length ? '课程表' : '考试安排';
     if (!result.events.length) {
         showError('没有可导出的日程，请检查记录中的日期、节次或时间。');
         return;

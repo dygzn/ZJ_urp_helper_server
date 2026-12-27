@@ -4,6 +4,7 @@ URP 教务系统交互服务
 import copy
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -17,7 +18,7 @@ from weakref import WeakValueDictionary
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from flask import current_app, g, has_request_context, request
-from services.personal_schedule_service import effective_schedule, context_user, decode_school_schedule, parse_time, CHINA
+from services.personal_schedule_service import school_schedule, decode_school_schedule, parse_time, CHINA
 from database import get_db
 from services.config_service import (
     get_config, get_current_urp_url, get_urp_routing, load_json_file, normalize_urp_url,
@@ -716,8 +717,8 @@ def _parse_semester_start(value):
     return parsed if parsed.weekday() == 0 else None
 
 
-def _build_upcoming_classes(schedule, semester_start, now, period_times, current_week=1):
-    """整理今天（或下一个有课日）的全部课程，并保留倒计时信息。"""
+def _build_upcoming_classes(schedule, semester_start, now, period_times, current_week=1, study_entries=()):
+    """在展示层合并课程与已匹配的自习，保留精确的换室时刻。"""
     if not isinstance(schedule, dict):
         return {
             'courses': [],
@@ -741,6 +742,33 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
         return ''.join(str(course.get(key, '') or '') for key in ('校区', '教学楼', '教室')).strip()
 
     entries = []
+
+    def add_event(kind, title, location, week, day, start, end):
+        # 两段自习无缝衔接时，切换时刻只显示新教室。
+        if end <= now:
+            return
+        entries.append({
+            'type': kind,
+            'title': title,
+            'location': location,
+            'time': f'{start:%H:%M}-{end:%H:%M}',
+            'date': start.strftime('%Y-%m-%d'),
+            'day': day,
+            'week': week,
+            'status': 'current' if start <= now else 'upcoming',
+            'countdown': max(0, math.ceil((start - now).total_seconds() / 60)),
+            'remaining': math.ceil((end - now).total_seconds() / 60),
+            'start_at': start.isoformat(),
+            'end_at': end.isoformat(),
+            '_start_dt': start,
+        })
+
+    for segment in study_entries:
+        week, day = segment['week'], segment['day']
+        date = semester_start + timedelta(days=(week - 1) * 7 + day - 1)
+        add_event('study', '自习', segment['name'], week, day,
+                  date + timedelta(minutes=segment['start']), date + timedelta(minutes=segment['end']))
+
     last_relevant_week = None
     for week_key in sorted(schedule.keys(), key=week_number):
         week = week_number(week_key)
@@ -774,9 +802,6 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
                 if now.tzinfo is None:
                     course_start = course_start.replace(tzinfo=None)
                     course_end = course_end.replace(tzinfo=None)
-                course_date = course_start
-                start_h, start_m = course_start.hour, course_start.minute
-                end_h, end_m = course_end.hour, course_end.minute
             else:
                 end_period = min(period + duration - 1, max(period_times))
                 course_date = semester_start + timedelta(days=(week-1)*7+day-1)
@@ -785,31 +810,11 @@ def _build_upcoming_classes(schedule, semester_start, now, period_times, current
                 course_start = course_date.replace(hour=start_h, minute=start_m, second=0, microsecond=0)
                 course_end = course_date.replace(hour=end_h, minute=end_m, second=0, microsecond=0)
 
-            if course_end < now:
-                continue
-
-            is_current = course_start <= now <= course_end
-            if not is_current and last_relevant_week is None:
+            if course_start > now and last_relevant_week is None:
                 # 生效课表按开始日期分周，找到下一堂课之后只需处理完当前周和该课所在周。
                 last_relevant_week = max(current_week, week)
-            start_delta = max(0, int((course_start - now).total_seconds() / 60))
-            remaining = max(0, int((course_end - now).total_seconds() / 60))
-            entries.append({
-                'type': 'class',
-                'title': str(course.get('课程名') or '课程'),
-                'location': location_of(course),
-                'time': f'{start_h:02d}:{start_m:02d}-{end_h:02d}:{end_m:02d}',
-                'date': course_date.strftime('%Y-%m-%d'),
-                'day': day,
-                'week': week,
-                'status': 'current' if is_current else 'upcoming',
-                'countdown': start_delta,
-                'remaining': remaining,
-                'start_at': course_start.isoformat(),
-                'end_at': course_end.isoformat(),
-                '_start_dt': course_start,
-                '_end_dt': course_end,
-            })
+            add_event('class', str(course.get('课程名') or '课程'), location_of(course),
+                      week, day, course_start, course_end)
 
     entries.sort(key=lambda item: item['_start_dt'])
     current_entries = [item for item in entries if item['status'] == 'current']
@@ -895,13 +900,26 @@ def get_urgent_event(username):
     period_times = get_schedule_period_times(username)
 
     content = b'{}' if schedule_cache_stale else _read_schedule_content(username)
-    schedule = effective_schedule(context_user(username), content, config, period_times)['schedule']
+    has_courses, schedule = school_schedule(username, content, config, period_times)
+    study_entries = []
+    study_unavailable = False
+    if semester_start and current_week <= 25:
+        first_week = max(1, current_week)
+        try:
+            from services.study_service import saved_study_entries
+            study_entries = saved_study_entries(
+                username, config, first_week, 25,
+                next_after=(current_week, now.isoweekday(), now.hour * 60 + now.minute))
+        except Exception:
+            logging.getLogger(__name__).warning('自习提醒读取失败，继续显示教务安排')
+            study_unavailable = True
     upcoming_info = _build_upcoming_classes(
         schedule,
         semester_start,
         now,
         period_times,
         current_week=current_week,
+        study_entries=study_entries,
     ) if semester_start else {
         'courses': [],
         'label': '今日安排',
@@ -984,6 +1002,8 @@ def get_urgent_event(username):
         'exams_cached_at': None if exams_cache_stale else cached_at('exams.json'),
         'current': current_class,
         'next': next_event,
+        'study_unavailable': study_unavailable,
+        'study_unchecked': bool(study_entries and not has_courses),
         'upcoming': upcoming_info['courses'],
         'upcoming_exams': upcoming_exams,
         'upcoming_label': upcoming_info['label'],
@@ -1219,20 +1239,19 @@ def get_schedule(username, week=None, config=None, *, copy_schedule=True):
     """读取课表。直接序列化响应时可借用只读课表，避免复制所有课程。"""
     config = config if config is not None else get_config()
     content = b'{}' if is_calendar_cache_stale(username, 'schedule', config) else _read_schedule_content(username)
-    result = effective_schedule(context_user(username), content, config, get_schedule_period_times(username))
-    cached = result['has_school_courses']
+    cached, schedule = school_schedule(username, content, config, get_schedule_period_times(username))
     reference = None
     if not cached and not is_calendar_cache_stale(username, 'schedule_reference', config):
         reference = load_json_file(user_data_file(username, 'schedule_reference.json')) or None
-    schedule = result['schedule']
     if week is not None:
         week_key = str(week)
         schedule = {week_key: schedule[week_key]} if week_key in schedule else {}
     if copy_schedule:
         schedule = copy.deepcopy(schedule)
-    return {'week':week, 'schedule':schedule, 'schedule_cached':cached, 'schedule_reference':reference,
-        'semester_start':config.get('semester_start','2026-03-02'),
-        'is_freshman':_is_freshman(username), 'revision':result['revision'], 'personal_schedule_notices':result['notices'] if cached else [], 'semester_key':result['semester_key'], 'owner_token':result['owner_token']}
+    return {
+        'week': week, 'schedule': schedule, 'schedule_cached': cached, 'schedule_reference': reference,
+        'semester_start': config.get('semester_start', '2026-03-02'), 'is_freshman': _is_freshman(username),
+    }
 
 
 def is_calendar_cache_stale(username, kind, config=None):
@@ -1266,11 +1285,13 @@ def get_exams(username):
             for week, exams in exams_data.items():
                 if isinstance(exams, list):
                     for exam in exams:
+                        if not isinstance(exam, dict):
+                            continue
                         result.append({
                             'exam_name': exam.get('考试名', ''),
                             'course': exam.get('课程', ''),
                             'time': exam.get('考试时间', ''),
-                            'week': exam.get('考试周次', ''),
+                            'week': exam.get('考试周次') or week,
                             'day': exam.get('考试星期', ''),
                             'location': exam.get('位置', ''),
                             'campus': exam.get('校区', ''),

@@ -17,6 +17,15 @@ test('removed cross-major schedule has no modal, state or callable entry', () =>
     assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../templates/index.html'), 'utf8'), /other-major-modal/);
 });
 
+test('schedule has no personal editing hooks, gestures or write actions', () => {
+    const source = readAppSource();
+    const template = fs.readFileSync(path.join(__dirname, '../templates/index.html'), 'utf8');
+    const main = fs.readFileSync(path.join(__dirname, '../static/js/main.js'), 'utf8');
+    assert.doesNotMatch(template, /schedule-add-course|schedule-course-editor|新增课程/);
+    assert.doesNotMatch(main, /schedule-editor|addScheduleCourse/);
+    assert.doesNotMatch(source, /mountScheduleEditor|schedule-course-draft|api\/schedule\/(personal|overrides|undo)/);
+});
+
 test('mobile schedule keeps the update action in the menu', () => {
     let externalUpdates = 0;
     const controls = { querySelector:()=>null, append(){} };
@@ -34,16 +43,16 @@ test('mobile schedule keeps the update action in the menu', () => {
 });
 
 test('desktop schedule puts every action including update in the more menu', () => {
-    const update={id:'update-schedule-btn'}, add={id:'schedule-add-course'}, moved=[];
+    const update={id:'update-schedule-btn'}, exams={id:'schedule-exams-btn'}, moved=[];
     const nav={children:[],querySelectorAll:()=>[]};
     const menu={querySelector:()=>({append:button=>moved.push(button)})};
     const nodes={sidebar:{querySelector:()=>nav},'desktop-navigation':{append(){}},'desktop-nav-more':menu,'schedule-more':menu};
     const document={addEventListener(){},getElementById:id=>nodes[id]||null,
-        querySelector:()=>({querySelectorAll:()=>[update,add],insertBefore(){throw Error('unexpected exposed action')}})};
+        querySelector:()=>({querySelectorAll:()=>[update,exams],insertBefore(){throw Error('unexpected exposed action')}})};
     const context=vm.createContext({document,window:{},console,TextEncoder,localStorage:{getItem(){return null}}});
     vm.runInContext(readAppSource(),context);
     context.createDesktopWorkspaceLayout({listen(){}})(true);
-    assert.deepEqual(moved,[update,add]);
+    assert.deepEqual(moved,[update,exams]);
 });
 
 test('switching to an empty week hides the header message and retains the grid', async () => {
@@ -204,4 +213,18 @@ test('mini program a late unauthorized response cannot clear a newer login token
     complete({ statusCode: 401 });
     await currentRequest;
     assert.equal(token, '');
+});
+
+test('school course times still match grid rows, details and exam conflicts', async () => {
+    const { exactCoursesForWeek, courseClockLabel, hasCourseTimeConflict } =
+        await import('../static/js/modules/schedule-time.js');
+    const periods = [{start: '08:20', end: '09:05'}, {start: '09:15', end: '10:00'}];
+    const raw = { start_at: '2026-09-28T08:20:00+08:00', end_at: '2026-09-28T10:00:00+08:00' };
+    const [course] = exactCoursesForWeek({4: [raw]}, 4, '2026-09-07', periods);
+    assert.equal(course.day, 1);
+    assert.equal(course.section, 1);
+    assert.equal(course.duration, 2);
+    assert.equal(courseClockLabel(raw), '08:20–10:00');
+    assert.equal(hasCourseTimeConflict(course, [course], course.date, periods), false);
+    assert.equal(hasCourseTimeConflict(course, [course, {kind: 'exam', time: '09:30-10:30'}], course.date, periods), true);
 });

@@ -38,6 +38,200 @@ def api_urgent_event(user):
         return jsonify({'success': False, 'message': str(e)})
 
 
+@data_bp.get('/api/classrooms')
+@require_binding
+def api_classrooms(user):
+    from datetime import date, datetime, timedelta
+    from services.classroom_service import query_classrooms
+    from services.urp_service import CHINA, _parse_semester_start, get_schedule_period_times
+
+    config = get_config()
+    semester = _parse_semester_start(config.get('semester_start'))
+    if not semester:
+        return jsonify(success=False, message='学期开始日期未配置或无效，请联系管理员。'), 503
+    first = semester.date()
+    last = first + timedelta(weeks=25, days=-1)
+    now = datetime.now(CHINA)
+    periods = get_schedule_period_times(user['username'])
+    current = next((i for i, (_, stop) in periods.items() if stop > (now.hour, now.minute)), None)
+    default_date = now.date() if current else now.date() + timedelta(days=1)
+    try:
+        if request.args:
+            target = date.fromisoformat(request.args['date'])
+            start = int(request.args['start'])
+            end = int(request.args['end'])
+        else:
+            target = min(last, max(first, default_date))
+            start = end = current if target == now.date() and current else 1
+        if not (first <= target <= last and 1 <= start <= end <= 10):
+            raise ValueError
+    except (KeyError, ValueError):
+        return jsonify(success=False, message='请选择本学期内的日期和有效的起止节次。'), 400
+
+    week = (target - first).days // 7 + 1
+    try:
+        data = query_classrooms(config, week, target.isoweekday(), start, end)
+    except Exception:
+        logging.exception('空教室汇总读取失败')
+        return jsonify(success=False, message='暂时无法读取教室安排，请稍后重试。'), 503
+    return jsonify(success=True, data={
+        **data, 'date': target.isoformat(), 'week': week, 'day': target.isoweekday(),
+        'start': start, 'end': end, 'first': first.isoformat(), 'last': last.isoformat(),
+    })
+
+
+@data_bp.post('/api/study-plan/preview')
+@data_bp.route('/api/study-plan', methods=['GET', 'PUT'])
+@require_binding(auth_error=True)
+def api_study_plan(user):
+    """仅 PUT 提交计划。预览与读取均不修改已确认的记录。"""
+    from services.study_plan_service import PlanConflict, read_plan, save_plan, validate_slots
+    from services.study_service import resolve_study_week, study_context
+
+    config = get_config()
+    username = user['username']
+    try:
+        reading = request.method == 'GET'
+        saving = request.method == 'PUT'
+        payload = request.args if reading else request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            raise ValueError('自习计划格式错误。')
+        if not reading and payload.get('account') != username:
+            raise PlanConflict('登录账号已更换，请重新打开自习计划。')
+        if saving and 'week' not in payload:
+            # 兼容旧版重复计划；不能覆盖已单独确认的周。
+            plan = save_plan(username, config, payload.get('first'), payload.get('revision'), payload.get('slots'))
+        else:
+            plan = read_plan(username, config)
+            weeks = plan.pop('weeks', {})
+            if not reading or 'week' in payload:
+                week = payload.get('week', type=int) if reading else payload.get('week')
+                if type(week) is not int or not 1 <= week <= 25:
+                    raise ValueError('请选择有效教学周。')
+                if payload.get('first') != plan['first']:
+                    raise PlanConflict('学期已切换，请重新进入日程表。')
+                if not reading and (type(payload.get('revision')) is not int
+                                    or payload['revision'] != plan['revision']):
+                    raise PlanConflict('计划已在其他设备更新，请刷新计划。')
+                confirmed = str(week) in weeks or bool(plan['slots'])
+                slots = weeks.get(str(week), plan['slots'])
+                ctx = None
+                if not reading:
+                    if 'slots' in payload or saving:
+                        slots = validate_slots(payload.get('slots'))
+                        confirmed = False
+                    elif not confirmed or payload.get('replace') is True:
+                        bounds = validate_slots([dict(payload, day=1)])[0]
+                        ctx = study_context(config, username)
+                        slots = ctx.generate(week, bounds['start'], bounds['end'],
+                                             bounds['campus'], bounds['building'])
+                        confirmed = False
+                if slots and ctx is None:
+                    ctx = study_context(config, username)
+                details = resolve_study_week(ctx, week, slots)
+                if not reading and not confirmed and details['skipped']:
+                    item = details['skipped'][0]
+                    day = '一二三四五六日'[item['day'] - 1]
+                    raise ValueError(f"周{day}{item['reason']}，请调整自习时段。")
+                if saving:
+                    plan = save_plan(username, config, plan['first'], plan['revision'], slots, week=week)
+                    confirmed = True
+                plan.update(details, slots=slots, confirmed=confirmed)
+    except ValueError as err:
+        return jsonify(success=False, message=str(err)), 400
+    except PlanConflict as err:
+        return jsonify(success=False, message=str(err)), 409
+    except Exception:
+        logging.exception('处理自习计划失败')
+        return jsonify(success=False, message='暂时无法同步自习计划，请稍后重试。'), 503
+    return jsonify(success=True, account=username, data=plan), 200, {'Cache-Control': 'no-store'}
+
+
+def _study_slot(item):
+    if not isinstance(item, dict):
+        raise ValueError
+    start, end = item.get('start'), item.get('end')
+    campus, building = item.get('campus', ''), item.get('building', '')
+    if (type(start) is not int or type(end) is not int or not 360 <= start < end <= 1380
+            or any(not isinstance(label, str) or len(label) > 60 for label in (campus, building))):
+        raise ValueError
+    return start, end, campus, building
+
+
+@data_bp.post('/api/classrooms/study')
+@require_binding
+def api_study_rooms(user):
+    """按分钟查询单日方案，或为指定教学周预览自习偏好。"""
+    from datetime import date, datetime, timedelta
+    from services.study_service import resolve_study_week, study_context
+    from services.urp_service import CHINA, _parse_semester_start, get_schedule_period_times
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(success=False, message='请检查自习时间设置。'), 400
+    config = get_config()
+    semester = _parse_semester_start(config.get('semester_start'))
+    if not semester:
+        return jsonify(success=False, message='学期开始日期未配置或无效，请联系管理员。'), 503
+    first = semester.date()
+    last = first + timedelta(days=174)
+    username = user['username']
+    now = datetime.now(CHINA)
+    periods = [[h * 60 + m for h, m in pair] for pair in get_schedule_period_times(username).values()]
+    weekly = 'slots' in payload
+    try:
+        if weekly:
+            week, slots = payload.get('week'), payload['slots']
+            if (type(week) is not int or not 1 <= week <= 25 or payload.get('first') != first.isoformat()
+                    or not isinstance(slots, list) or not 1 <= len(slots) <= 21):
+                raise ValueError
+            requests_by_day = []
+            for item in slots:
+                args = _study_slot(item)
+                day = item.get('day')
+                if type(day) is not int or not 1 <= day <= 7:
+                    raise ValueError
+                requests_by_day.append((day, *args))
+        else:
+            if not payload:
+                minute = now.hour * 60 + now.minute
+                tomorrow = minute >= periods[-1][1]
+                target = min(last, max(first, now.date() + timedelta(days=int(tomorrow))))
+                index = next((i for i, (_, stop) in enumerate(periods) if minute < stop), 0)
+                if target != now.date():
+                    index = 0
+                start = periods[index][0]
+                end = periods[min(index + (1 - index % 2), len(periods) - 1)][1]
+                campus = building = ''
+            else:
+                target = date.fromisoformat(payload['date'])
+                start, end, campus, building = _study_slot(payload)
+            if not first <= target <= last:
+                raise ValueError
+            week = (target - first).days // 7 + 1
+    except (ValueError, KeyError, TypeError):
+        return jsonify(success=False, message='请检查学期、日期和时间，结束时间须晚于开始时间。'), 400
+
+    try:
+        ctx = study_context(config, username)
+        if weekly:
+            preview = [dict(day=d, start=a, end=b, campus=c, building=building)
+                       for d, a, b, c, building in sorted(requests_by_day)]
+            data = resolve_study_week(ctx, week, preview)
+            for segment in data['entries']:
+                segment.pop('week')  # 预览接口在外层提供周次
+        else:
+            data = ctx.plan(week, target.isoweekday(), start, end, campus, building)
+            data.update(date=target.isoformat(), week=week, day=target.isoweekday(), start=start, end=end,
+                        first=first.isoformat(), last=last.isoformat(), today=now.date().isoformat(),
+                        campuses=ctx.campuses, buildings=ctx.buildings, periods=periods,
+                        total=ctx.total, updated_at=ctx.updated_at)
+    except Exception:
+        logging.exception('自习教室匹配失败')
+        return jsonify(success=False, message='暂时无法匹配自习教室，请稍后重试。'), 503
+    return jsonify(success=True, data=data, account=username), 200, {'Cache-Control': 'no-store'}
+
+
 @data_bp.route('/api/schedule', methods=['GET'])
 @require_binding
 def api_schedule(user):
@@ -50,6 +244,15 @@ def api_schedule(user):
         schedule['exams'] = [exam for exam in exams if week is None or str(exam.get('week')) == str(week)]
         schedule['exams_cache_stale'] = is_calendar_cache_stale(user['username'], 'exams', config)
         schedule['semester_start'] = config.get('semester_start', '')
+        if request.headers.get('X-Include-Study') == '1':
+            from services.study_service import saved_study_entries
+            try:
+                schedule['study_entries'] = saved_study_entries(
+                    user['username'], config, week if week is not None else 1, week if week is not None else 25)
+            except Exception:
+                logging.exception('读取导出所需的自习计划失败')
+                return jsonify(success=False, message='暂时无法读取自习安排，请稍后重试导出。'), 503
+
         return jsonify({'success': True, 'data': schedule, 'account': user['username']})
     except Exception as e:
         return jsonify({'success': False, 'message': str(e)})
@@ -455,34 +658,3 @@ def api_course_selection_drop(user):
         return jsonify({'success': False, 'message': str(e)}), 400
     except Exception as e:
         return _course_selection_error_response('退课', e, request_id=req_id, is_drop=True)
-
-
-@data_bp.route('/api/schedule/personal', methods=['POST'])
-@data_bp.route('/api/schedule/personal/<event_id>', methods=['PATCH', 'DELETE'])
-@data_bp.route('/api/schedule/overrides/<event_id>', methods=['PUT', 'DELETE'])
-@data_bp.route('/api/schedule/undo', methods=['POST'])
-@require_binding
-def api_personal_schedule(user, event_id=None):
-    from services.personal_schedule_service import mutate_schedule, ScheduleError
-    from services.urp_service import read_raw_schedule, get_schedule_period_times
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict):
-        return jsonify({'success':False,'message':'请求格式错误'}),400
-    payload = dict(payload)
-    if event_id: payload['event_id'] = event_id
-    if request.path == '/api/schedule/undo':
-        action = 'undo'
-    elif '/overrides/' in request.path:
-        action = 'restore' if request.method == 'DELETE' else 'override'
-    else:
-        action = {'POST':'create','PATCH':'update','DELETE':'delete'}[request.method]
-    try:
-        config = get_config()
-        raw = read_raw_schedule(user['username'], config)
-        result = mutate_schedule(user, action, payload, raw, config, get_schedule_period_times(user['username']))
-        if not any(raw.values()):
-            result['notices'] = []
-        message = '已撤销刚才的修改' if action=='undo' else '课程已保存' if action not in ('delete','restore') else '课表已更新'
-        return jsonify({'success':True,'message':message,'data':result})
-    except ScheduleError as exc:
-        return jsonify({'success':False,'message':str(exc)}),exc.status

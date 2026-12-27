@@ -93,9 +93,8 @@ class ScheduleUpdateFallbackTests(unittest.TestCase):
         self.assertEqual([call[2]['data']['zxjxjhh'] for call in calls[1:]], ['', FUTURE, LATEST, OLDER])
         self.assertEqual(json.loads(self.cache.read_text(encoding='utf-8')), original)
 
-    def view(self, adjustments=()):
-        with patch('services.personal_schedule_service.read_personal_schedule', return_value=(adjustments, 1)):
-            return get_schedule('student', config={'semester_start': '2026-09-07'})
+    def view(self):
+        return get_schedule('student', config={'semester_start': '2026-09-07'})
 
     def test_nonempty_primary_uses_only_the_original_endpoint(self):
         data, calls = self.update(DETAIL_TABLE, '')
@@ -107,10 +106,10 @@ class ScheduleUpdateFallbackTests(unittest.TestCase):
         self.update(DETAIL_TABLE.replace('501', '缓存测试教室'), '')
         with patch('services.personal_schedule_service.identify_schedule', wraps=identify_schedule) as prepare:
             first = self.view()
-            first['schedule']['2'][0]['extra_fields'].append({'name': 'local', 'value': 'only'})
+            first['schedule']['2'][0]['教室'] = 'local'
             second = self.view()
 
-        self.assertEqual(second['schedule']['2'][0]['extra_fields'], [])
+        self.assertEqual(second['schedule']['2'][0]['教室'], '缓存测试教室')
         self.assertEqual(prepare.call_count, 1)
 
     def test_replaced_schedule_is_visible_even_when_its_size_and_mtime_stay_the_same(self):
@@ -125,8 +124,7 @@ class ScheduleUpdateFallbackTests(unittest.TestCase):
     def test_school_schedule_uses_current_semester_dates_even_with_unchanged_file(self):
         self.update(DETAIL_TABLE, '')
         self.assertEqual(self.view()['schedule']['2'][0]['start_at'], '2026-09-14T08:20:00+08:00')
-        with patch('services.personal_schedule_service.read_personal_schedule', return_value=([], 1)):
-            new_term = get_schedule('student', config={'semester_start': '2027-03-01'})
+        new_term = get_schedule('student', config={'semester_start': '2027-03-01'})
 
         self.assertEqual(new_term['schedule']['2'][0]['start_at'], '2027-03-08T08:20:00+08:00')
 
@@ -196,29 +194,29 @@ class ScheduleUpdateFallbackTests(unittest.TestCase):
         self.assertEqual(result['schedule_reference']['semester'], LATEST)
         self.assertEqual(result['schedule_reference']['courses'][0]['课程名'], '机械制造基础C')
 
-    def test_adjustment_survives_the_outage_and_reattaches_when_detailed_data_returns(self):
-        original, _ = self.update(DETAIL_TABLE, '')
-        periods = get_schedule_period_times('student')
-        event = identify_schedule(original, '2026-09-07', periods)['14'][0]
-        source_id = event['event_id']
-        event.update(start_at='2026-12-08T08:20:00+08:00', end_at='2026-12-08T10:00:00+08:00')
-        row = {'id': source_id, 'source_id': source_id, 'kind': 'override',
-               'series_id': event['series_id'], 'original_week': 14,
-               'version': 1, 'event_json': json.dumps(event)}
+    def test_school_schedule_and_reminders_skip_personal_tables(self):
+        from services.urp_service import get_urgent_event
 
-        self.assertEqual(self.view()['schedule']['14'][0]['星期'], 1)
-        self.assertEqual(self.view([row])['schedule']['14'][0]['星期'], 2)
+        self.update(DETAIL_TABLE, '')
+        with patch('services.personal_schedule_service.get_db', side_effect=AssertionError('读取了个人课表')), \
+             patch('services.study_service.saved_study_entries', return_value=[]), \
+             patch('services.urp_service.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 9, 14, 8, 31, tzinfo=CHINA)
+            result = self.view()
+            event = get_urgent_event('student')
+        self.assertFalse({'revision', 'personal_schedule_notices', 'semester_key', 'owner_token'} & result.keys())
+        self.assertEqual(result['schedule']['2'][0]['星期'], 1)
+        self.assertEqual(event['current']['title'], '机械制造基础C')
+        self.assertEqual(event['current']['time'], '08:20-10:00')
 
-        self.cache.write_text('{}')
-        self.update(EMPTY_TABLE, OPTIONS + GRID)
-        self.assertEqual(self.view([row])['personal_schedule_notices'], [])
-
-        self.update(EMPTY_TABLE, OPTIONS + GRID + DETAIL_TABLE)
-        restored = self.view([row])
-        self.assertIsNone(restored['schedule_reference'])
-        self.assertEqual(restored['personal_schedule_notices'], [])
-        self.assertEqual(restored['schedule']['14'][0]['event_id'], source_id)
-        self.assertEqual(restored['schedule']['14'][0]['星期'], 2)
+    def test_personal_write_endpoints_are_removed(self):
+        app = Flask(__name__)
+        app.register_blueprint(data_bp)
+        client = app.test_client()
+        for method, path in [('POST', 'personal'), ('PATCH', 'personal/id'), ('DELETE', 'personal/id'),
+                             ('PUT', 'overrides/id'), ('DELETE', 'overrides/id'), ('POST', 'undo')]:
+            with self.subTest(method=method, path=path):
+                self.assertEqual(client.open('/api/schedule/' + path, method=method).status_code, 404)
 
     def test_both_sources_empty_preserves_cache_and_reports_failure(self):
         original, _ = self.update(DETAIL_TABLE, '')

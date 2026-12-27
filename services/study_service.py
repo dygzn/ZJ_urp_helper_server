@@ -1,0 +1,287 @@
+"""从收录的原始课表中推算连续自习方案。时间用北京时间当天的分钟数表示。"""
+
+import re
+from collections import defaultdict
+from datetime import datetime
+from functools import lru_cache
+
+from services.classroom_service import _index, course_slot, period_minutes, room_parts
+from services.personal_schedule_service import CHINA
+from services.urp_service import get_exams, is_calendar_cache_stale, read_raw_schedule
+
+
+def _merge(spans):
+    """两次排课间的短课间不能作为自习窗口，午休和晚餐时段可以。"""
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1] + 15:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _occupied(mask, clocks):
+    spans = []
+    while mask > 0:
+        bit = (mask & -mask).bit_length() - 1
+        spans.append(clocks[bit // 10][bit % 10])
+        mask &= mask - 1
+    return _merge(spans)
+
+
+@lru_cache(maxsize=4096)
+def _number(room):
+    match = re.search(r'([0-9]{3,4})(?![0-9])', room)
+    return divmod(int(match[1]), 100) if match else None
+
+
+def _distance(a, b):
+    """无地图，仅按房号相似程度估计换室代价，分值不表示米数。"""
+    if not a or not b or a == b:
+        return 0
+    if a[0] != b[0]:
+        return 10000
+    if not a[1] or a[1] != b[1]:
+        return 1000
+    x, y = _number(a[2]), _number(b[2])
+    if not x or not y:
+        return 100
+    return 1 + abs(x[1] - y[1]) + min(8, abs(x[0] - y[0])) * 100
+
+
+def _transfer(windows, locations, start, end, before, after):
+    # 在每间教室可用区间的右端换室。状态是到达该时刻、离开该房间的最短路径。
+    # 仅尝试能延长覆盖的区间，因而时刻严格递增，不会在重叠窗口间循环。
+    paths = defaultdict(dict)
+    paths[start][None] = (0, 0, 0, ())
+    for at in sorted({start, *(stop for _, stop, _ in windows if stop < end)}):
+        if at not in paths:
+            continue
+        for begin, stop, name in windows:
+            if not begin <= at < stop:
+                continue
+            target = locations[name]
+            best = paths[stop].get(name)
+            for previous, (cost, count, first_stop, path) in paths[at].items():
+                origin = locations[previous] if previous else before
+                if previous and (origin[0] != target[0] or
+                                 (not target[0] and (not target[1] or target[1] != origin[1]))):
+                    continue
+                score = cost + _distance(origin, target)
+                if stop == end:
+                    score += _distance(target, after)
+                # 距离相等时优先少换教室、尽量延长首段。
+                rank = (score, count + 1, first_stop if count else -stop)
+                if best is None or rank < best[:3]:
+                    best = (*rank, path + ((at, stop, name),))
+                    paths[stop][name] = best
+    if not paths[end]:
+        return []
+    path = min(paths[end].values())[-1]
+    return [dict(name=name, start=a, end=b) for a, b, name in path]
+
+
+def _agenda(config, username, periods):
+    entries = defaultdict(list)
+    for week, courses in read_raw_schedule(username, config).items():
+        if not isinstance(courses, list) or not re.fullmatch(r'[1-9]|1[0-9]|2[0-5]', str(week)):
+            continue
+        for course in courses:
+            slot = course_slot(course)
+            if slot:
+                day, first, last = slot
+                entries[int(week), day].append((periods[first - 1][0], periods[last - 1][1], room_parts(course)))
+    if not is_calendar_cache_stale(username, 'exams', config):
+        for exam in get_exams(username):
+            if not isinstance(exam, dict):
+                continue
+            match = re.search(r'([01]?\d|2[0-3]):([0-5]\d)\s*[-–—~至]\s*([01]?\d|2[0-3]):([0-5]\d)',
+                              str(exam.get('time')))
+            if match:
+                h1, m1, h2, m2 = map(int, match.groups())
+                try:
+                    key = int(exam['week']), int(exam['day'])
+                except (KeyError, ValueError, TypeError, OverflowError):
+                    continue
+                if (h1, m1) < (h2, m2):
+                    entries[key].append((h1 * 60 + m1, h2 * 60 + m2, None))
+    return entries
+
+
+def _reason(room, before, after):
+    for nearby, label in ((before, '上一节课'), (after, '下一节课')):
+        if nearby and nearby == room:
+            return f'与{label}同一教室'
+    for nearby, label in ((before, '上一节课'), (after, '下一节课')):
+        if nearby and room[1] and room[:2] == nearby[:2]:
+            return f'与{label}同楼，按房号就近推荐'
+    return '整段未见排课'
+
+
+class StudyContext:
+    def __init__(self, snapshot, agenda, periods):
+        self._breaks = [(a[1], b[0]) for a, b in zip(periods, periods[1:]) if 0 < b[0] - a[1] <= 15]
+        self.updated_at = snapshot['updated_at']
+        self.available_weeks = snapshot['available_weeks']
+        self._agenda = agenda
+        self._locations = {name: tuple(parts) for name, parts in snapshot['locations'].items()}
+        self._occupancy = snapshot['occupancy']
+        self.total = len(self._occupancy)
+        self._clocks = snapshot['clocks']
+        self._busy = {}
+        self._coverage = defaultdict(set)
+        buildings = defaultdict(set)
+        for name, days in self._occupancy.items():
+            campus, building, _ = self._locations[name]
+            if building:
+                buildings[campus].add(building)
+            self._coverage[campus].update(int(slot.split('-')[0]) for slot in days)
+        self.campuses = sorted(campus for campus in self._coverage if campus)
+        self.buildings = {campus: sorted(names) for campus, names in buildings.items()}
+
+    def _rooms(self, week, day, campus, building):
+        own = defaultdict(list)
+        for a, b, room in self._agenda.get((week, day), []):
+            if room:
+                own[room].append((a, b))
+        key = f'{week}-{day}'
+        for name, days in self._occupancy.items():
+            room = self._locations[name]
+            if ((campus and campus != room[0]) or (building and building != room[1])
+                    or week not in self._coverage[room[0]]):
+                continue
+            mask = days.get(key, 0)
+            if mask not in self._busy:
+                self._busy[mask] = _occupied(mask, self._clocks)
+            busy = self._busy[mask]
+            # 本人刚更新的教务课表可补充当天占用，但不增加候选房间。
+            yield name, room, _merge(busy + own[room]) if room in own else busy
+
+    def generate(self, week, start, end, campus, building):
+        """先扣除个人课程、考试与短课间，再求各校区教室空档的并集。"""
+        slots = []
+        for day in range(1, 8):
+            agenda = self._agenda.get((week, day), [])
+            occupied = _merge((a, b) for a, b, _ in agenda)
+            zones = defaultdict(set)
+            for name, room, busy in self._rooms(week, day, campus, building):
+                zone = (room[0], '') if room[0] else ('', room[1] or name)
+                cursor = start
+                for a, b in sorted(occupied + busy):
+                    if a >= end:
+                        break
+                    if cursor < a:
+                        zones[zone].add((cursor, a))
+                    cursor = max(cursor, b)
+                if cursor < end:
+                    zones[zone].add((cursor, end))
+
+            # 仅在同一校区内合并连续窗口，不能把没有任何教室可用的空缺填平。
+            spans = []
+            for windows in zones.values():
+                merged = []
+                for a, b in sorted(windows):
+                    if merged and a <= merged[-1][1]:
+                        merged[-1] = (merged[-1][0], max(b, merged[-1][1]))
+                    else:
+                        merged.append((a, b))
+                spans.extend(merged)
+            last = start
+            for a, b in sorted(set(spans), key=lambda pair: (pair[0], -pair[1])):
+                # 不同校区可用窗口有重叠时，只保留尚未排入的部分，分别显示地点。
+                a = max(a, last)
+                if a >= b or any(x <= a and b <= y for x, y in self._breaks):
+                    continue
+                slots.append(dict(day=day, start=a, end=b, campus=campus, building=building))
+                last = b
+        return slots
+
+    def plan(self, week, day, start, end, campus='', building=''):
+        if not (1 <= week <= 25 and 1 <= day <= 7 and 0 <= start < end <= 1440):
+            raise ValueError('自习日期或时间超出范围')
+        agenda = self._agenda.get((week, day), [])
+        conflict = any(a < end and b > start for a, b in _merge((a, b) for a, b, _ in agenda))
+        result = dict(segments=[], rooms=[], conflict=conflict, reason='')
+        if any(a <= start and end <= b for a, b in self._breaks):
+            result['reason'] = '所选时间仅包含短课间，请延长自习时段'
+            return result
+        if week not in self.available_weeks or (campus and week not in self._coverage.get(campus, ())):
+            result['reason'] = '所选校区本周暂无排课记录' if campus else '本周暂无排课记录'
+            return result
+        before = max(((b, room) for _, b, room in agenda if room and 0 <= start - b <= 120),
+                     default=(None, None))[1]
+        after = min(((a, room) for a, _, room in agenda if room and 0 <= a - end <= 120),
+                    default=(None, None))[1]
+        windows, choices = [], []
+        for name, room, busy in self._rooms(week, day, campus, building):
+            cursor = start
+            for a, b in busy:
+                if a >= end:
+                    break
+                if cursor < a:
+                    windows.append((cursor, a, name))
+                cursor = max(cursor, b)
+            if cursor == start:
+                distance = _distance(before, room) + _distance(room, after)
+                upcoming = next((a for a, _ in busy if a >= end), 1440)
+                choices.append((distance, -upcoming, name))
+            elif cursor < end:
+                windows.append((cursor, end, name))
+
+        if choices:
+            result['rooms'] = [
+                dict(name=name, next=-negative if negative != -1440 else None,
+                     reason=_reason(self._locations[name], before, after))
+                for _, negative, name in sorted(choices)
+            ]
+            first = result['rooms'][0]
+            result['segments'] = [dict(name=first['name'], start=start, end=end)]
+            result['reason'] = first['reason']
+        else:
+            segments = _transfer(windows, self._locations, start, end, before, after)
+            result['segments'] = segments
+            result['reason'] = (f'全程需换 {len(segments) - 1} 次教室，按楼栋、楼层和房号估算'
+                                if segments else '没有可覆盖整个时段的同校区方案')
+        return result
+
+
+def study_context(config, username):
+    periods = period_minutes(username)
+    return StudyContext(_index(config, datetime.now(CHINA)), _agenda(config, username, periods), periods)
+
+
+def resolve_study_week(ctx, week, slots):
+    """预览、日程表、首页和日历导出共用同一套冲突判定。"""
+    entries, skipped = [], []
+    for slot in slots:
+        day, start, end = slot['day'], slot['start'], slot['end']
+        plan = ctx.plan(week, day, start, end, slot['campus'], slot['building'])
+        if plan['conflict'] or not plan['segments']:
+            reason = '与课程或考试冲突' if plan['conflict'] else plan['reason']
+            skipped.append(dict(day=day, start=start, end=end, reason=reason))
+        else:
+            entries.extend(dict(segment, day=day, week=week) for segment in plan['segments'])
+    return {'entries': entries, 'week': week, 'skipped': skipped}
+
+
+def saved_study_entries(username, config, first_week, last_week, *, next_after=None):
+    """一次读取账号偏好与占用索引，按实际收录周次生成，不改动教务缓存。"""
+    from services.study_plan_service import read_plan
+
+    saved = read_plan(username, config)
+    weeks = saved.get('weeks', {})
+    if not saved['slots'] and not any(weeks.values()):
+        return []
+    ctx = study_context(config, username)
+    entries = []
+    for week in ctx.available_weeks:
+        if first_week <= week <= last_week:
+            slots = weeks.get(str(week), saved['slots'])
+            week_entries = resolve_study_week(ctx, week, slots)['entries']
+            entries.extend(week_entries)
+            # 首页需同时保留正在进行的自习和下一项。跳过无数据或整周冲突的周次。
+            if next_after is not None and any(
+                    (week, item['day'], item['start']) > next_after for item in week_entries):
+                break
+    return entries

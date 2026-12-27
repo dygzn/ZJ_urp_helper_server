@@ -1,0 +1,171 @@
+@layer components.workspace {
+.study-range {
+    min-width: 0;
+    font-variant-numeric: tabular-nums;
+    color: var(--ui-ink);
+}
+.study-range-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+    align-items: end;
+    column-gap: 8px;
+    font-size: var(--ui-text-sm);
+}
+.study-range-fields label {
+    min-width: 0;
+    font-weight: 550;
+}
+.study-range-fields input[type="text"] {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    height: 44px;
+    margin: 4px 0 0;
+    padding: 4px;
+    font: inherit;
+    font-size: 16px;
+    text-align: center;
+    color: var(--ui-ink);
+}
+.study-range-fields > span,
+.study-range-fields output {
+    line-height: 44px;
+    white-space: nowrap;
+}
+.study-range-fields > span { color: var(--ui-muted); }
+.study-range-fields output {
+    width: 6.6em;
+    text-align: right;
+    color: var(--ui-accent);
+    font-weight: 600;
+}
+.study-range-error {
+    color: var(--ui-danger);
+    font-size: var(--ui-text-sm);
+}
+.study-range-error:not(:empty) { margin-top: 6px; }
+
+/* Native range tracks share one scale. Each side owns taps up to the midpoint. */
+.study-track {
+    position: relative;
+    height: 44px;
+    margin-top: 4px;
+    direction: ltr;
+}
+.study-track-line {
+    position: absolute;
+    inset: 19px 12px;
+    background: linear-gradient(to right,
+        var(--ui-control-line) var(--study-start),
+        var(--ui-accent) var(--study-start) var(--study-end),
+        var(--ui-control-line) var(--study-end));
+    border-radius: 6px;
+    pointer-events: none;
+}
+.study-track input[type="range"] {
+    appearance: none;
+    -webkit-appearance: none;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 44px;
+    min-width: 0;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    border-radius: 0;
+    cursor: ew-resize;
+    touch-action: pan-y;
+    box-shadow: none;
+}
+.study-track input[type="range"]:first-of-type {
+    clip-path: inset(0 calc(100% - var(--study-middle)) 0 0);
+}
+.study-track input[type="range"]:last-of-type {
+    clip-path: inset(0 0 0 var(--study-middle));
+}
+.study-track input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    box-sizing: border-box;
+    height: 24px;
+    width: 24px;
+    border-radius: 50%;
+    border: 3px solid var(--ui-accent);
+    background: var(--ui-surface);
+}
+.study-track input[type="range"]::-moz-range-thumb {
+    box-sizing: border-box;
+    height: 24px;
+    width: 24px;
+    border-radius: 50%;
+    border: 3px solid var(--ui-accent);
+    background: var(--ui-surface);
+}
+.study-track input[type="range"]:focus-visible::-webkit-slider-thumb {
+    outline: 2px solid var(--ui-accent);
+    outline-offset: 2px;
+}
+.study-track input[type="range"]:focus-visible::-moz-range-thumb {
+    outline: 2px solid var(--ui-accent);
+    outline-offset: 2px;
+}
+.study-range-scale {
+    position: relative;
+    display: flex;
+    justify-content: space-between;
+    margin: -4px 12px 12px;
+    color: var(--ui-muted);
+    font-size: var(--ui-text-xs);
+}
+.study-range-scale span:first-child { margin-left: -12px; }
+.study-range-scale span:last-child { margin-right: -12px; }
+.study-range-scale span:nth-child(2),
+.study-range-scale span:nth-child(3) {
+    position: absolute;
+    transform: translateX(-50%);
+}
+.study-range-scale span:nth-child(2) { left: 35.294%; }
+.study-range-scale span:nth-child(3) { left: 70.588%; }
+.study-range-presets {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+}
+.study-range-presets button {
+    min-height: 44px;
+    padding: 4px;
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-control-line);
+    color: var(--ui-ink);
+    border-radius: var(--ui-radius-sm);
+    font: inherit;
+    cursor: pointer;
+}
+.study-range-presets button:hover { background: var(--ui-surface-soft); }
+.study-range-presets button[aria-pressed="true"] {
+    color: var(--ui-accent);
+    background: var(--ui-accent-soft);
+    border-color: var(--ui-accent);
+    font-weight: 600;
+}
+.study-periods summary {
+    cursor: pointer;
+    line-height: 44px;
+    font-size: var(--ui-text-sm);
+    color: var(--ui-accent);
+}
+.study-periods:not([open]) { margin-bottom: -12px; }
+.study-range-presets button:active { transform: scale(.98); }
+}
+
+@layer components.appearance {
+.study-track input[type="range"] {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
+}

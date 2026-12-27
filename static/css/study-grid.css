@@ -1,0 +1,36 @@
+@layer components.workspace {
+    .study-card, .study-overflow {
+        --course-color: var(--ui-success);
+    }
+
+    .study-card .course-card-name,
+    .study-overflow strong {
+        color: var(--ui-success);
+    }
+
+    .study-clock {
+        font-size: var(--ui-text-xs);
+        color: var(--ui-muted);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+    }
+
+    .study-overflow {
+        align-items: center;
+        min-height: 44px;
+        border-inline-start: 3px solid var(--course-color);
+        font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
+    }
+
+    .study-notice {
+        margin: 12px 0 0;
+        color: var(--ui-muted);
+        font-size: var(--ui-text-sm);
+    }
+
+    @media (max-width: 900px), (max-height: 680px) {
+        .study-clock { display: none; }
+        .study-card .course-card-location { margin-block-end: auto; }
+    }
+}

@@ -123,6 +123,29 @@ function buildScheduleCalendarEvents(schedule, semesterStart, periodTimes) {
     return { events, skipped };
 }
 
+// 自习按匹配时段逐段导出，避免把换教室、午休等时间强行对齐教学节次。
+function buildStudyCalendarEvents(entries, semesterStart) {
+    const events = [];
+    let skipped = 0;
+    const clock = minutes => [Math.floor(minutes / 60), minutes % 60]
+        .map(value => String(value).padStart(2, '0')).join(':');
+    for (const entry of Array.isArray(entries) ? entries : []) {
+        const { week, day, start, end, name } = entry || {};
+        const date = getCalendarDate(semesterStart, week, day);
+        if (!date || !calendarPositiveInteger(week, 25) || typeof name !== 'string' || !name.trim()
+            || !Number.isInteger(start) || !Number.isInteger(end) || start < 360 || end > 1380 || start >= end) {
+            skipped++;
+            continue;
+        }
+        events.push({
+            id: JSON.stringify(['study', date, start]),
+            date, start: clock(start), end: clock(end), summary: '自习', location: name.trim(),
+            description: `第${week}周 星期${day}，${clock(start)}–${clock(end)}。教室根据已收录课表推算，请以现场为准。`,
+        });
+    }
+    return { events, skipped };
+}
+
 function buildExamCalendarEvents(exams, semesterStart) {
     const events = [];
     let skipped = 0;
@@ -230,6 +253,7 @@ if (typeof module !== 'undefined' && module.exports) {
         parseCalendarExamTime,
         buildScheduleCalendarEvents,
         buildExamCalendarEvents,
+        buildStudyCalendarEvents,
         serializeCalendar,
     };
 }

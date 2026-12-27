@@ -1,0 +1,56 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const {readAppSource} = require('./helpers/app-source');
+const first = '2026-09-07';
+const slot = {day:2,start:500,end:715,campus:'',building:''};
+const key = JSON.stringify(['urp-study-v1','student',first,null]);
+
+function setup(revision=0) {
+    const memory = new Map([[key, JSON.stringify([slot])]]);
+    const localStorage = {getItem:k=>memory.get(k),removeItem:k=>memory.delete(k)};
+    const app = vm.createContext({localStorage,URLSearchParams,getDeviceId:()=> 'device'});
+    vm.runInContext(readAppSource(['study-plan']), app);
+    app.currentUsername = 'student';
+    const writes = [];
+    const scope = {fetch: async(url, opts) => {
+        if (opts.method === 'PUT') {
+            const payload = JSON.parse(opts.body);
+            assert.equal(payload.revision,revision);
+            writes.push(payload);
+            revision++;
+        }
+        return {ok:true, json:async()=>({success:true,account:'student',data:{revision,first,entries:[]}})};
+    }};
+    return {app,memory,writes,scope};
+}
+
+test('legacy preferences never save automatically on opening a timetable', async () => {
+    const {app,memory,writes,scope} = setup();
+    await app.loadStudyWeek(1,first,scope);
+    assert.equal(writes.length,0);
+    assert.equal(memory.size,1);
+    assert.equal(app.legacyStudySlots(first).length,1);
+    assert.equal(app.legacyStudySlots('2027-03-01').length,0);
+    app.currentUsername = 'other';
+    assert.equal(app.legacyStudySlots(first).length,0);
+});
+
+test('old binding and old semester never overwrite a different plan', async () => {
+    const {app,scope,writes} = setup();
+    const pending = app.loadStudyWeek(1,first,scope);
+    app.currentUsername = 'another';
+    await assert.rejects(pending,/账号已切换/);
+    app.currentUsername = 'student';
+    await app.loadStudyWeek(1,'2027-03-01',scope);
+    assert.equal(writes.length,0);
+});
+
+test('temporary login uses server and stale saves surface a conflict', async () => {
+    const {app,scope,writes} = setup();
+    app.temporarySessionExpiresAt = '2026-09-08';
+    await app.saveStudyPlan(scope, {first,revision:0}, [slot]);
+    assert.equal(writes.length,1);
+    const bad = {fetch:async()=>({ok:false,status:409,json:async()=>({success:false,message:'刷新计划'})})};
+    await assert.rejects(app.saveStudyPlan(bad, {first,revision:0}, []), {status:409});
+});

@@ -1,0 +1,119 @@
+"""按教务账号和开学日期保存每周自习时段，不保存推算出的教室。"""
+
+import json
+from datetime import datetime
+
+from database import get_db
+
+
+class PlanConflict(RuntimeError):
+    """客户端仍基于旧学期或旧版本编辑计划。"""
+
+
+def _identity(username, config):
+    if not isinstance(username, str) or not username or len(username) > 64 or username != username.strip():
+        raise ValueError('教务账号无效，请重新登录。')
+    try:
+        start = datetime.strptime(str(config.get('semester_start', '')).strip(), '%Y-%m-%d').date()
+        if start.weekday() != 0:
+            raise ValueError
+    except ValueError:
+        raise ValueError('学期开始日期未配置或无效，请联系管理员。') from None
+    return username, start.isoformat()
+
+
+def _location(value):
+    if not isinstance(value, str) or len(value) > 60 or not value.isprintable():
+        raise ValueError('请选择有效的校区和教学楼。')
+    return value.strip()
+
+
+def validate_slots(slots, limit=128):
+    if not isinstance(slots, list) or len(slots) > limit:
+        raise ValueError(f'每周最多保存 {limit} 个自习时段。')
+    checked = []
+    for item in slots:
+        if not isinstance(item, dict):
+            raise ValueError('自习时段格式错误。')
+        day, start, end = item.get('day'), item.get('start'), item.get('end')
+        if type(day) is not int or not 1 <= day <= 7:
+            raise ValueError('请选择有效的星期。')
+        if type(start) is not int or type(end) is not int or not 360 <= start < end <= 1380:
+            raise ValueError('请选择 06:00 至 23:00 之间的时间，结束时间须晚于开始时间。')
+        checked.append(dict(day=day, start=start, end=end,
+                            campus=_location(item.get('campus', '')),
+                            building=_location(item.get('building', ''))))
+    checked.sort(key=lambda s: (s['day'], s['start']))
+    for previous, current in zip(checked, checked[1:]):
+        if previous['day'] == current['day'] and previous['end'] > current['start']:
+            raise ValueError('同一天的自习时段不能重叠。')
+    return checked
+
+
+def read_plan(username, config):
+    key = _identity(username, config)
+    with get_db(config) as conn:
+        row = conn.execute('''SELECT revision, slots_json FROM study_plans
+                              WHERE username=? AND semester_start=?''', key).fetchone()
+    if row is None:
+        return dict(first=key[1], revision=0, slots=[])
+    data = json.loads(row['slots_json'])
+    if isinstance(data, list):  # 旧版以每周重复的数组保存
+        return dict(first=key[1], revision=row['revision'], slots=data)
+    weeks = {}
+    for week, items in data['weeks'].items():
+        weeks[week] = [dict(day=d, start=a, end=b, campus=data['places'][loc][0],
+                            building=data['places'][loc][1]) for d, a, b, loc in items]
+    return dict(first=key[1], revision=row['revision'], slots=data['slots'], weeks=weeks)
+
+
+def _serialize(slots, weeks):
+    if not weeks:
+        return json.dumps(slots, ensure_ascii=False, separators=(',', ':'))
+    # 同一地点每学期只记一次，按周保存空列表也代表已确认的选择。
+    places, packed = {}, {}
+    for week, items in weeks.items():
+        packed[week] = [[s['day'], s['start'], s['end'],
+                         places.setdefault((s['campus'], s['building']), len(places))]
+                        for s in items]
+    encoded = json.dumps(dict(slots=slots, weeks=packed, places=list(places)),
+                         ensure_ascii=False, separators=(',', ':'))
+    if len(encoded.encode('utf-8')) > 65535:
+        raise ValueError('本学期自习计划过长，请减少零散时段。')
+    return encoded
+
+
+def save_plan(username, config, first, revision, slots, *, week=None):
+    key = _identity(username, config)
+    if first != key[1]:
+        raise PlanConflict('学期已切换，请刷新计划后再试。')
+    if type(revision) is not int or not 0 <= revision < 2**53 - 1:
+        raise ValueError('自习计划版本无效，请刷新后再试。')
+    checked = validate_slots(slots, limit=21 if week is None else 128)
+    weeks, recurring = {}, checked
+    if revision:
+        existing = read_plan(username, config)
+        if existing['revision'] != revision:
+            raise PlanConflict('自习计划已在其他页面或设备更新，请刷新后再试。')
+        weeks = existing.get('weeks', {})
+        if week is not None:
+            recurring = existing['slots']
+    elif week is not None:
+        recurring = []
+    if week is not None:
+        if type(week) is not int or not 1 <= week <= 25:
+            raise ValueError('请选择有效教学周。')
+        weeks[str(week)] = checked
+    encoded = _serialize(recurring, weeks)
+    # 首次创建依赖唯一键，后续写入只接受调用者刚读到的版本。
+    # 清空时保留空列表和递增版本，防止旧设备用初始版本恢复已删除的计划。
+    with get_db(config) as conn:
+        if revision == 0:
+            result = conn.execute('''INSERT OR IGNORE INTO study_plans
+                (username, semester_start, revision, slots_json) VALUES (?, ?, 1, ?)''', (*key, encoded))
+        else:
+            result = conn.execute('''UPDATE study_plans SET revision=revision+1, slots_json=?
+                WHERE username=? AND semester_start=? AND revision=?''', (encoded, *key, revision))
+        if result.rowcount != 1:
+            raise PlanConflict('自习计划已在其他页面或设备更新，请刷新后再试。')
+    return dict(first=first, revision=revision + 1, slots=checked)

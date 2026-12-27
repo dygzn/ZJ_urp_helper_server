@@ -754,7 +754,7 @@ class URP_query:
         semester = history['semester']
         different_semester = self._historical_semester_differs(semester, config.get('semester_start'))
         courses = [course for week in schedule.values() for course in week]
-        # 缺少标识字段的明细可能使现有调课无法匹配原课程。
+        # 缺少标识字段的明细仅用于兜底，避免覆盖已有的完整课表。
         has_identity = all(course['课程号'] and course['教师'] for course in courses)
         if schedule and not different_semester and (has_identity or not any(cached.values())):
             save_json_file(user_data_file(self.account, 'schedule.json'), schedule)

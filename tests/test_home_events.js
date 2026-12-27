@@ -307,3 +307,42 @@ test('course progress uses real duration and exam urgency follows Beijing days',
     assert.equal(examList.innerHTML.match(/exam-tomorrow/g).length, 1);
     assert.match(examList.innerHTML, /10月1日 周四/);
 });
+
+test('home shows a study transfer with one countdown and no duplicate followup', () => {
+    const {context, content} = homeContext();
+    const followup = {}, source = {};
+    const lookup = context.document.getElementById;
+    context.document.getElementById = id => ({'home-followup':followup, 'home-source':source}[id] || lookup(id));
+    const current = {type:'study', title:'自习', location:'教A 201', time:'08:20-15:50', remaining:5,
+        start_at:'2026-09-30T08:20:00+08:00', end_at:'2026-09-30T15:50:00+08:00'};
+    const next = {type:'study', title:'自习', location:'教A <202>', time:'2026-09-30 15:50', time_range:'15:50-17:45',
+        countdown:5, start_at:current.end_at, end_at:'2026-09-30T17:45:00+08:00', status:'upcoming'};
+    context.displayUrgentEvent({current, next, upcoming:[next, {...next, location:'教A 203',
+        time:'19:00-20:00', start_at:'2026-09-30T19:00:00+08:00'}]});
+    assert.match(content.innerHTML, /正在自习/);
+    assert.match(content.innerHTML, /后换教室/);
+    assert.match(content.innerHTML, /下一间教室/);
+    assert.match(content.innerHTML, /教A &lt;202&gt;/);
+    assert.match(content.innerHTML, /今天 15:50-17:45/);
+    assert.doesNotMatch(content.innerHTML, /后上课|后下课|next-remaining/);
+    assert.match(followup.innerHTML, /教A 203/);
+    assert.doesNotMatch(followup.innerHTML, /教A &lt;202&gt;/);
+    context.displayUrgentEvent({next});
+    assert.match(content.innerHTML, /下一段自习/);
+    assert.match(content.innerHTML, /后自习/);
+});
+
+test('returning to the home page picks up same-day study edits from another device', async () => {
+    const {context, content} = homeContext({success:true,event:{current:null,next:null}});
+    let resume;
+    context.document.addEventListener = (type, callback) => { if (type === 'visibilitychange') resume = callback; };
+    context.document.visibilityState = 'visible';
+    await context.mountHome();
+    context.fetch = async () => ({json: async () => ({success:true,event:{
+        next:{type:'study', title:'自习', location:'教学楼203', time:'2026-09-30 19:00', countdown:30},
+    }})});
+    resume();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(content.innerHTML,/下一段自习/);
+    assert.match(content.innerHTML,/教学楼203/);
+});

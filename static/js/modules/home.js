@@ -1,4 +1,4 @@
-import { chinaDateTime } from './schedule-editor-model.js';
+import { chinaDateTime } from './schedule-time.js';
 import { pageResources } from './lifecycle.js';
 import { state, store } from './store.js';
 import { getDeviceId } from './auth.js';
@@ -18,7 +18,10 @@ export function mountHome() {
     }
     loadHomeMemberPreview();
     resources.listen(document, 'visibilitychange', () => {
-        if (document.visibilityState === 'visible') syncHomeClock();
+        if (document.visibilityState !== 'visible') return;
+        // 回到前台时另一台设备可能刚改过计划。跨日或换室已触发的请求会自动合并。
+        syncHomeClock();
+        loadUrgentEvent();
     });
     return loadUrgentEvent();
 }
@@ -51,8 +54,8 @@ function renderHomeDate(eventData = {}) {
 
 export function renderHomeState(kind, message, stale = false) {
     const states = {
-        empty: { title: '暂无后续安排', message: '暂未查询到后续课程或考试。课表有变动时，可前往日程表更新。', icon: 'calendar', action: "openHomeShortcut('schedule')", button: stale ? '去更新课表' : '查看课表' },
-        guest: { title: '登录后查看你的安排', message: '课程、考试和上课地点会显示在这里。', icon: 'calendar', action: 'showLoginModal()', button: '登录教务账号' },
+        empty: { title: '暂无后续安排', message: '暂未查询到后续课程、考试或自习。课表有变动时，可前往日程表更新。', icon: 'calendar', action: "openHomeShortcut('schedule')", button: stale ? '去更新课表' : '查看课表' },
+        guest: { title: '登录后查看你的安排', message: '课程、考试和自习安排会显示在这里。', icon: 'calendar', action: 'showLoginModal()', button: '登录教务账号' },
         error: { title: '安排暂时未能读取', message: '请检查网络后重试。', icon: 'warning', action: 'refreshUrgentEvent()', button: '重试' },
     };
     const state = states[kind];
@@ -100,7 +103,7 @@ function examPriority(days) {
 function courseProgress(course) {
     const minutes = (Date.parse(course.end_at) - Date.parse(course.start_at)) / 60000;
     if (!(minutes > 0) || !Number.isFinite(course.remaining)) return '';
-    return `<progress id="home-course-progress" aria-label="本节课进度" max="${minutes}" value="${Math.max(0, minutes - course.remaining)}"></progress>`;
+    return `<progress id="home-course-progress" aria-label="${course.type === 'study' ? '自习进度' : '本节课进度'}" max="${minutes}" value="${Math.max(0, minutes - course.remaining)}"></progress>`;
 }
 
 function updateHomeProgress(left) {
@@ -196,7 +199,7 @@ export async function loadUrgentEvent() {
         }
     };
     setHomeRefreshing(true);
-    if (!retain) contentDiv.innerHTML = '<div class="home-events-loading" role="status" aria-label="正在读取课程和考试安排"><span></span><span></span><p>正在读取安排…</p></div>';
+    if (!retain) contentDiv.innerHTML = '<div class="home-events-loading" role="status" aria-label="正在读取课程、考试和自习安排"><span></span><span></span><p>正在读取安排…</p></div>';
 
     try {
         const response = await operation.wait(resources.fetch('/api/urgent_event', {
@@ -212,6 +215,13 @@ export async function loadUrgentEvent() {
             updateScheduleTimeline(data.event.is_freshman);
             displayUrgentEvent(data.event);
             homeSnapshot = request;
+            if (status && data.event.study_unavailable) {
+                status.textContent = '自习安排暂时无法读取，请稍后刷新提醒。';
+                status.hidden = false;
+            } else if (status && data.event.study_unchecked) {
+                status.textContent = '尚无本学期课表，无法核对自习与课程是否冲突。请前往日程表更新课表。';
+                status.hidden = false;
+            }
             const staleParts = [];
             if (data.event.schedule_cache_stale) staleParts.push('更新课程表');
             if (data.event.exams_cache_stale) staleParts.push('更新考试安排');
@@ -259,9 +269,10 @@ function renderHomeFollowup(data) {
     const source = document.getElementById('home-source');
     if (!list || !source) return;
     const later = (data.upcoming || []).filter(item => item.status === 'upcoming'
-        && !(data.next?.type === 'class' && item.start_at === data.next.start_at && item.title === data.next.title));
+        && !(['class', 'study'].includes(data.next?.type) && item.start_at === data.next.start_at
+            && item.title === data.next.title && (!item.type || item.type === data.next.type)));
     list.hidden = !later.length;
-    list.innerHTML = later.length ? `<h3>${escapeHtml(data.upcoming_label || '后续课程')}</h3>
+    list.innerHTML = later.length ? `<h3>${escapeHtml(data.upcoming_label || '后续安排')}</h3>
         <ol class="home-agenda-list">${later.slice(0, 3).map(item => `<li class="followup-item">
             <time>${escapeHtml(item.time)}</time><strong>${escapeHtml(item.title)}</strong>
             <span>${escapeHtml(item.location || '地点待确认')}</span></li>`).join('')}</ol>` : '';
@@ -329,12 +340,15 @@ export function displayUrgentEvent(eventData) {
         html += '<p class="rest-message">今天暂无后续安排</p>';
     }
 
-    // 正在进行的课程（保留倒计时）
+    const studying = current?.type === 'study';
+    const transfer = studying && next?.type === 'study' && current.end_at && current.end_at === next.start_at
+        && current.location !== next.location;
+    // 课程与自习共用进度和倒计时，换室时明确提示下一间教室。
     if (current) {
         html += `
             <div class="event-card event-card-current">
                 <div class="event-main">
-                    <div class="event-type"><span class="event-badge is-live"><span class="event-live-dot" aria-hidden="true"></span>正在上课</span></div>
+                    <div class="event-type"><span class="event-badge is-live"><span class="event-live-dot" aria-hidden="true"></span>${studying ? '正在自习' : '正在上课'}</span></div>
                     <div class="event-title">${escapeHtml(current.title)}</div>
                     <div class="event-facts">
                         <span class="event-location">${homeIcon('pin')}<span>${escapeHtml(current.location || '地点待确认')}</span></span>
@@ -343,7 +357,7 @@ export function displayUrgentEvent(eventData) {
                 </div>
                 <div class="event-countdown-box is-live">
                     <div class="countdown" id="current-remaining">${escapeHtml(String(current.remaining))}分钟</div>
-                    <div class="countdown-label">后下课</div>
+                    <div class="countdown-label">${transfer ? '后换教室' : studying ? '后结束自习' : '后下课'}</div>
                 </div>
                 ${courseProgress(current)}
             </div>
@@ -353,22 +367,24 @@ export function displayUrgentEvent(eventData) {
     // 下一个事件
     if (next) {
         const isExam = next.type === 'exam';
-        const typeText = isExam ? '下一场考试' : '下一节课';
+        const isStudy = next.type === 'study';
+        const typeText = isExam ? '下一场考试' : transfer ? '下一间教室' : isStudy ? '下一段自习' : '下一节课';
+        const action = isExam ? '考试' : isStudy ? '自习' : '上课';
         const seatHtml = next.seat ? `<span class="event-seat">座位号 ${escapeHtml(next.seat)}</span>` : '';
         const timeLabel = getTimeLabel(next.time);
         const days = getBeijingDiffDays(nextDateStr, todayStr);
         const dayBadge = formatRelativeDayBadge(days);
         let countdownBoxHtml = '';
-        if (nextIsToday && next.countdown != null) {
+        if (!transfer && nextIsToday && next.countdown != null) {
             const urgent = next.countdown <= 10;
             countdownBoxHtml = `<div class="event-countdown-box${isExam ? ' is-exam' : ''}${urgent ? ' is-urgent' : ''}">
                 <div class="countdown${urgent ? ' countdown-urgent' : ''}" id="next-remaining">${formatMinutes(next.countdown)}</div>
-                <div class="countdown-label">${isExam ? '后考试' : '后上课'}</div>
+                <div class="countdown-label">后${action}</div>
             </div>`;
         } else if (dayBadge && (isExam || days > 2)) {
             countdownBoxHtml = `<div class="event-countdown-box is-future${isExam ? ' is-exam' : ''}">
                 <div class="countdown">${escapeHtml(dayBadge)}</div>
-                <div class="countdown-label">${isExam ? '考试' : '上课'}</div>
+                <div class="countdown-label">${action}</div>
             </div>`;
         }
 
@@ -393,8 +409,9 @@ export function displayUrgentEvent(eventData) {
     contentDiv.innerHTML = html;
 
     // A single clock handles both countdowns and day changes, even on empty days.
-    const currentEnd = current ? Date.now() + Number(current.remaining) * 60000 : null;
-    const nextStart = nextIsToday && next.countdown != null ? Date.now() + Number(next.countdown) * 60000 : null;
+    const currentEnd = current ? Date.parse(current.end_at) || Date.now() + Number(current.remaining) * 60000 : null;
+    const nextStart = nextIsToday && next.countdown != null
+        ? Date.parse(next.start_at) || Date.now() + Number(next.countdown) * 60000 : null;
     syncHomeClock = () => {
         const now = Date.now();
         if (todayStr !== getCalendarChinaToday() || (currentEnd && now >= currentEnd) || (nextStart && now >= nextStart)) {

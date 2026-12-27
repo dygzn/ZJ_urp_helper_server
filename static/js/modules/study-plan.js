@@ -1,0 +1,58 @@
+import { state } from './store.js';
+import { getDeviceId } from './auth.js';
+
+async function sendStudy(scope, url, method, payload, signal) {
+    const account = state.currentUsername;
+    const device = getDeviceId();
+    const response = await scope.fetch(url, {
+        method, signal, cache: 'no-store',
+        headers: { 'X-Device-ID': device, ...(payload && { 'Content-Type': 'application/json' }) },
+        body: payload ? JSON.stringify(payload) : undefined,
+    });
+    const result = await response.json();
+    if (account !== state.currentUsername || device !== getDeviceId() || (result.success && result.account !== account)) {
+        throw new Error('账号已切换，请重新进入。');
+    }
+    if (!response.ok || !result.success) {
+        const error = new Error(result.message || '无法同步自习计划，请重试。');
+        error.status = response.status;
+        throw error;
+    }
+    return result.data;
+}
+
+export function requestStudy(scope, payload, signal) {
+    return sendStudy(scope, '/api/classrooms/study', 'POST', payload, signal);
+}
+
+export function previewStudyPlan(scope, plan, options) {
+    const {first, revision, week} = plan;
+    return sendStudy(scope, '/api/study-plan/preview', 'POST',
+        {...options, first, revision, week, account:state.currentUsername});
+}
+
+export function saveStudyPlan(scope, plan, slots) {
+    const { first, revision, week } = plan;
+    return sendStudy(scope, '/api/study-plan', 'PUT', {account: state.currentUsername, first, revision, week, slots});
+}
+
+export async function fetchStudyPlan(scope, first, week) {
+    const params = new URLSearchParams({first, week: String(week)});
+    const url = '/api/study-plan?' + params;
+    return sendStudy(scope, url, 'GET');
+}
+
+// 旧版浏览器偏好只允许主动载入预览，读取课表绝不提交计划。
+export function legacyStudySlots(first) {
+    if (!state.currentUsername || state.temporarySessionExpiresAt) return [];
+    const key = JSON.stringify(['urp-study-v1', state.currentUsername, first, null]);
+    try {
+        const slots = JSON.parse(localStorage.getItem(key));
+        return Array.isArray(slots) ? slots : [];
+    } catch { return []; }
+}
+
+export async function loadStudyWeek(week, first, scope) {
+    const data = await fetchStudyPlan(scope, first, week);
+    return data.entries.map(item => ({...item, revision:data.revision, first:data.first}));
+}

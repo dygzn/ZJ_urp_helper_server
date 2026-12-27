@@ -26,6 +26,9 @@ print(env.get_template('index.html').render(ad={'enabled': False}))
             const req = route.request(), url = new URL(req.url());
             if (url.pathname === '/') return route.fulfill({contentType:'text/html', body:html});
             if (url.pathname.startsWith('/static/')) return route.fulfill({path:path.join(root, url.pathname)});
+            if (url.pathname === '/api/study-plan') return route.fulfill({json:{
+                success:true, account:'student', data:{revision:0,first:'2026-09-07',slots:[],entries:[]}
+            }});
             if (url.pathname.startsWith('/api/update_')) {
                 posts.push([req.method(), url.pathname]);
                 assert.ok(req.headers()['x-device-id']);
@@ -43,6 +46,17 @@ print(env.get_template('index.html').render(ad={'enabled': False}))
         await page.locator('#page-home').waitFor();
         await page.evaluate(() => switchPage('schedule', {scheduleWeek:4}));
         await page.locator('.is-current .course-card').first().waitFor();
+        assert.equal(await page.evaluate(() => typeof window.addScheduleCourse), 'undefined');
+        const card = page.locator('.is-current .course-card').first();
+        await card.click({delay: 450});
+        const detail = page.locator('#course-detail-modal');
+        await detail.waitFor();
+        assert.match(await detail.innerText(), /高等数学/);
+        assert.doesNotMatch(await detail.innerText(), /编辑课程|修改时间|删除课程|恢复教务时间/);
+        await page.keyboard.press('Escape');
+        await detail.waitFor({state:'hidden'});
+        await page.locator('.is-current [data-schedule-column-day="3"]').dblclick();
+        assert.equal(await page.locator('.schedule-course-draft, #schedule-course-editor, .schedule-course-drag-preview').count(), 0);
         const desktop = page.locator('#schedule-more');
         const summary = desktop.locator('summary');
         const sheet = page.locator('#schedule-action-menu');
@@ -51,7 +65,7 @@ print(env.get_template('index.html').render(ad={'enabled': False}))
         };
         await summary.click();
         await capture('desktop');
-        const labels = ['更新课表', '更新考试', '新增课程', '考试安排', '导出课表/考试', '历年课表'];
+        const labels = ['更新课表', '更新考试', '考试安排', '导出课表/考试', '历年课表'];
         assert.deepEqual(await desktop.locator('button').allTextContents(), labels);
         for (const theme of ['workspace', 'glass', 'paper', 'garden', 'clay']) {
             for (const scheme of ['light', 'dark']) {

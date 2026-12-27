@@ -31,7 +31,7 @@ export function getAvailablePageNames() {
 
     return [
         'home', 'schedule', 'exams', 'grades', 'more', 'evaluation',
-        'lab', 'course-selection', 'service-status', 'feedback', 'member',
+        'lab', 'course-selection', 'classrooms', 'service-status', 'feedback', 'member',
     ].filter(pageName => document.getElementById(`page-${pageName}`));
 }
 
@@ -81,6 +81,7 @@ export function switchPage(pageName, params = {}) {
         'more': '更多功能',
         'evaluation': '教学评估',
         'service-status': '找我做事',
+        'classrooms': '空教室查询',
         'feedback': '反馈建议',
         'lab': '实验提交',
         'course-selection': '网上选课',
@@ -112,7 +113,7 @@ export function switchPage(pageName, params = {}) {
 
     const desktopMore = document.getElementById('desktop-nav-more');
     if (desktopMore) {
-        const isDesktopMorePage = ['chat', 'feedback'].includes(selectedNavPage);
+        const isDesktopMorePage = ['chat', 'feedback', 'classrooms'].includes(selectedNavPage);
         toggleUiClass(desktopMore, 'has-active-child', isDesktopMorePage);
     }
 
@@ -201,7 +202,7 @@ export function setPageAccessLock(pageName, locked) {
 }
 
 export function loadPageData(pageName, params = {}) {
-    const gatedPages = ['schedule', 'exams', 'grades', 'evaluation', 'lab', 'course-selection', 'feedback', 'member', 'chat'];
+    const gatedPages = ['schedule', 'exams', 'grades', 'evaluation', 'lab', 'course-selection', 'feedback', 'member', 'chat', 'classrooms'];
     if (gatedPages.includes(pageName)) {
         const locked = Boolean(state.isGuestMode || (pageName === 'chat' && (!state.currentUsername || state.chatSessionStale)));
         setPageAccessLock(pageName, locked);

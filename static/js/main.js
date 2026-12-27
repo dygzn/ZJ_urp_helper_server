@@ -1,5 +1,3 @@
-// Refresh the versioned entry after removing cross-major schedule modules and state.
-import * as scheduleEditor from './modules/schedule-editor.js';
 import { state, store } from './modules/store.js';
 import * as auth from './modules/auth.js';
 import * as router from './modules/router.js';
@@ -18,11 +16,12 @@ import * as member from './modules/member.js';
 import * as evaluation from './modules/evaluation.js';
 import * as service from './modules/service.js';
 import * as lab from './modules/lab.js?v=8';
+import { mountClassrooms } from './modules/classrooms.js';
 import * as courseSelection from './modules/course-selection.js';
 import * as ad from './modules/ad.js';
 import { initializeChatIndicators, mountChat, unmountChat } from './modules/chat.js';
 
-const domains = { auth, router, schedule: { ...scheduleGestures, ...schedule, ...scheduleEditor }, grades, home, exams, calendar, ui, navigation,
+const domains = { auth, router, schedule: { ...scheduleGestures, ...schedule }, grades, home, exams, calendar, ui, navigation,
     announcements, miniapp, feedback, member, evaluation, service, lab, courseSelection, ad };
 
 // Modules communicate through imports. This bridge serves existing HTML attributes
@@ -45,6 +44,7 @@ router.registerPage('schedule', { mount: schedule.mountSchedule, unmount: schedu
 router.registerPage('grades', { mount: grades.mountGrades, unmount: grades.unmountGrades });
 router.registerPage('evaluation', { mount: evaluation.mountEvaluation, unmount: evaluation.unmountEvaluation });
 router.registerPage('service-status', { mount: service.mountService, unmount: service.unmountService });
+router.registerPage('classrooms', { mount: mountClassrooms });
 router.registerPage('feedback', { mount: feedback.mountFeedback, unmount: feedback.unmountFeedback });
 router.registerPage('member', { mount: member.mountMember, unmount: member.unmountMember });
 router.registerPage('lab', { mount: lab.mountLab, unmount: lab.unmountLab });

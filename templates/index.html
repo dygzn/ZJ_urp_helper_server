@@ -11,6 +11,9 @@
 {% macro admin_icon() -%}
 <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M14 17H5" /><path d="M19 7h-9" /><circle cx="17" cy="17" r="3" /><circle cx="7" cy="7" r="3" /></svg>
 {%- endmacro %}
+{% macro classroom_icon() -%}
+<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16M15 12h.01"/></svg>
+{%- endmacro %}
 {% macro chat_icon() -%}
 <svg class="nav-icon chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#message-square"/></svg>
 {%- endmacro %}
@@ -45,6 +48,9 @@
     <link rel="stylesheet" href="{{ static_versioned('css/taste-theme.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/ui-components.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/nova-workspace.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/study.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/study-range.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/study-grid.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/home-tools.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/grades.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/grade-picker.css') }}">
@@ -87,6 +93,7 @@
   <path d="M6.453 15h11.094" />
   <path d="M8.5 2h7" /></svg><span>实验提交</span></a>
             <a href="#" class="nav-item" data-page="evaluation" data-desktop-slot="primary"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /></svg><span>教学评估</span></a>
+            <a href="#" class="nav-item" data-page="classrooms" data-desktop-slot="more">{{ classroom_icon() }}<span>空教室查询</span></a>
             <span class="sidebar-nav-group" aria-hidden="true">交流与会员</span>
             {% if chat_enabled | default(false) %}
             <a href="#page-chat" class="nav-item" data-page="chat" data-desktop-slot="more">{{ chat_icon() }}<span>公共聊天室</span></a>
@@ -178,6 +185,9 @@
                         <a href="#" class="nav-item more-feature" data-page="exams"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M10.5 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v6" />
   <path d="M14 2v5a1 1 0 0 0 1 1h5" />
   <path d="m14 20 2 2 4-4" /></svg></span><span><strong>考试安排</strong><small>查看考试时间、考场与座位</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
+                    </nav>
+                    <nav class="more-list" aria-label="自习工具">
+                        <a href="#" class="nav-item more-row" data-page="classrooms">{{ classroom_icon() }}<span>空教室查询</span><span class="more-row-detail">找教室、排自习</span><span class="more-arrow" aria-hidden="true">›</span></a>
                     </nav>
                 </section>
                 <section class="more-section" aria-labelledby="more-messages-heading">
@@ -433,7 +443,6 @@
                             <details id="schedule-more" class="desktop-only desktop-menu"><summary>更多</summary><div class="desktop-menu-items"></div></details>
                             <button id="update-schedule-btn" data-schedule-action="update" class="btn-secondary" type="button" onclick="updateScheduleData(event)">更新课表</button>
                             <button id="schedule-update-exams" data-schedule-action="update-exams" class="btn-secondary" type="button" onclick="updateExamsData()">更新考试</button>
-                            <button id="schedule-add-course" data-schedule-action="add" class="btn-secondary" type="button" onclick="addScheduleCourse()">新增课程</button>
                             <button id="schedule-exams-btn" data-schedule-action="exams" class="btn-secondary" type="button" onclick="openScheduleExams()">考试安排</button>
                             <button class="btn-secondary" data-schedule-action="export" type="button" onclick="openCalendarExport('all')">导出课表/考试</button>
                             <button class="btn-secondary" data-schedule-action="history" type="button" onclick="showHistoricalSchedule()">历年课表</button>
@@ -575,6 +584,78 @@
                 </div>
             </div>
 
+            <div id="page-classrooms" class="page">
+                <div class="page-access-gate" data-page-access-gate hidden></div>
+                <section class="classroom-panel">
+                    <header class="study-heading">
+                        <h2>空教室查询</h2>
+                        <div class="study-mode" role="group" aria-label="自习方式">
+                            <button type="button" aria-pressed="true" data-mode="once">单次查询</button>
+                            <button type="button" aria-pressed="false" data-mode="weekly">每周自习</button>
+                        </div>
+                    </header>
+                    <div class="study-layout">
+                        <div class="study-controls">
+                            <div data-once>
+                                <div class="study-date-line">
+                                    <label for="study-date">自习日期</label>
+                                    <span class="study-week"></span>
+                                </div>
+                                <div class="study-date-line">
+                                    <input id="study-date" type="date" required>
+                                    <button type="button" class="btn-secondary" data-offset="0">今天</button>
+                                    <button type="button" class="btn-secondary" data-offset="1">明天</button>
+                                </div>
+                            </div>
+                            <div data-weekly hidden>
+                                <label>计划周<select class="study-week-select"></select></label>
+                                <p class="study-edit-label"></p>
+                            </div>
+                            <div class="study-time"></div>
+                            <div class="study-place">
+                                <label>校区<select id="study-campus"></select></label>
+                                <label>教学楼<select id="study-building"></select></label>
+                            </div>
+                            <button type="button" class="btn-primary study-query" data-once>查询空教室</button>
+                            <div data-weekly hidden>
+                                <button type="button" class="btn-primary study-generate">一键生成自习计划</button>
+                                <button type="button" class="btn-secondary study-import" hidden>预览本机旧计划</button>
+                                <button type="button" class="btn-primary study-apply" hidden>应用到预览</button>
+                            </div>
+                            <button type="button" class="btn-secondary study-cancel" hidden>取消</button>
+                            <p class="study-error" role="alert"></p>
+                        </div>
+                        <div class="study-results">
+                            <section data-once>
+                                <h3 class="study-status" role="status"></h3>
+                                <p class="study-description"></p>
+                                <div class="study-route"></div>
+                                <label class="study-filter" hidden>筛选教室<input type="search" placeholder="输入房号或楼名"></label>
+                                <ul class="study-alternatives"></ul>
+                                <button class="btn-secondary study-more" type="button" hidden>显示更多教室</button>
+                            </section>
+                            <section data-weekly hidden>
+                                <div class="study-plan-heading">
+                                    <h3>自习计划预览</h3>
+                                    <button type="button" class="btn-secondary study-refresh">刷新计划</button>
+                                </div>
+                                <p class="study-plan-note"></p>
+                                <p role="status" class="study-feedback"></p>
+                                <ul class="study-saved"></ul>
+                                <div class="study-confirm">
+                                    <button type="button" class="btn-primary study-submit" hidden>确认保存</button>
+                                    <button type="button" class="btn-secondary study-discard" hidden>放弃预览</button>
+                                </div>
+                                <button type="button" class="btn-secondary study-view">查看日程表</button>
+                            </section>
+                        </div>
+                    </div>
+                    <footer class="study-notes">
+                        <span class="study-meta"></span>
+                        <p>仅按已收录的教务课表推算，未计入调课、临时占用和考场安排。请以现场为准。</p>
+                    </footer>
+                </section>
+            </div>
             <div id="page-feedback" class="page">
                 <div class="page-access-gate" data-page-access-gate hidden></div>
                 <div class="feedback-container">
@@ -919,6 +1000,8 @@
     {% call login_info('login-privacy-modal', '隐私说明') %}
         <p>临时登录最多可用 10 分钟。服务器临时保留设备标识、学号、登录状态和查询数据，到期后清理。提前失效时需重新登录。</p>
         <p>长期登录会将账号关联到当前浏览器，教务密码加密保存在服务器上。解绑仅解除当前设备关联，不会删除账号和已保存的密码。</p>
+        <p>主动保存的自习时间、校区和教学楼偏好会按教务账号和学期保存在服务器，临时登录结束后仍保留。可在「空教室查询 → 每周自习」中调整或移除。</p>
+        <p>空教室查询会汇总服务器长期保存的原始课表中的教室和排课时段。汇总结果不含学号、姓名、课程名或教师信息，不使用临时登录的课表。</p>
         <p>为了统计近 7 日活跃人数，服务器保存账号的哈希摘要和最近活跃日期，定期清理超过统计期的记录。登录页只展示汇总数字。</p>
     {% endcall %}
     {% call login_info('login-contact-modal', '联系开发者') %}
@@ -1071,7 +1154,7 @@
             <p id="calendar-export-description" class="modal-desc"></p>
             <form onsubmit="downloadCalendarExport(event)">
                 <div class="form-group"><label for="calendar-export-start">学期首周的星期一</label><input id="calendar-export-start" type="date" required></div>
-                <p class="calendar-export-hint">请核对日期，尤其是新学期。课程和考试按北京时间写入 .ics 文件，可导入手机、Google 或 Outlook 日历。</p>
+                <p class="calendar-export-hint">请核对日期，尤其是新学期。日程按北京时间写入 .ics 文件，可导入手机、Google 或 Outlook 日历。</p>
                 <p id="calendar-export-error" class="calendar-export-error" role="alert" hidden></p>
                 <button class="btn-primary btn-full" type="submit">下载 .ics 文件</button>
             </form>
