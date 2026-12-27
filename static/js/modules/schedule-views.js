@@ -3,11 +3,11 @@ import { state, store } from './store.js';
 import { currentSemesterStartValue } from './calendar.js';
 import { closeUiModal, focusUiElement } from './ui.js';
 import { setScheduleExamVisible } from './exams.js';
-import { changeWeek, jumpToWeek, showCourseDetail, PERIOD_TIMES_DEFAULT, PERIOD_TIMES_FRESHMAN } from './schedule.js';
+import { mountDayStrip } from './schedule-day-strip.js';
+import { jumpToWeek, showCourseDetail, PERIOD_TIMES_DEFAULT, PERIOD_TIMES_FRESHMAN } from './schedule.js';
 import { SCHEDULE_MIN_WEEK, SCHEDULE_MAX_WEEK, finishScheduleSwipeTransition } from './schedule-gestures.js';
 
 const resources = pageResources('schedule');
-const weekdayNames = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
 function todayIndex() {
     return new Date(getCalendarChinaToday() + 'T00:00:00Z').getUTCDay() || 7;
@@ -39,17 +39,19 @@ export function scheduleDayItems(map, week, day, times) {
     return items.sort((a, b) => (a.start || '99').localeCompare(b.start || '99'));
 }
 
-function agendaItem({id, course, start, end}, day) {
+function agendaItem({id, course, start, end}, day, preview) {
     const exam = course.kind === 'exam';
     const title = exam && !course.name.endsWith('考试') ? course.name + '考试' : course.name;
     const place = course.location || [course.campus, course.building, course.room].filter(Boolean).join('') || '地点待确认';
     const seat = exam && course.seat ? ' · ' + course.seat + ' 号座位' : '';
     const subtitle = course.teacher ? place + ' · ' + course.teacher : place + seat;
     const tone = exam ? 'var(--ui-exam-ink)' : course.color || 'var(--ui-success)';
-    return `<button type="button" class="agenda-item${exam ? ' agenda-exam' : ''}" data-course-id="${escapeHtml(id)}" data-day="${day}" aria-haspopup="dialog" style="--course-color:${escapeHtml(tone)}">
+    const tag = preview ? 'div' : 'button';
+    const control = preview ? '' : `type="button" data-course-id="${escapeHtml(id)}" data-day="${day}" aria-haspopup="dialog"`;
+    return `<${tag} ${control} class="agenda-item${exam ? ' agenda-exam' : ''}" style="--course-color:${escapeHtml(tone)}">
         <span class="agenda-time"><strong>${escapeHtml(start || '待定')}</strong><span>${escapeHtml(end)}</span></span>
         <span class="agenda-info"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(subtitle)}</span>${course.conflict ? '<span class="agenda-warning">时间重叠</span>' : ''}</span>
-    </button>`;
+    </${tag}>`;
 }
 
 function mountScheduleTools(board) {
@@ -109,7 +111,6 @@ export function mountScheduleViews() {
     const closeTools = mountScheduleTools(board);
     const weekView = board.querySelector('#schedule-content');
     const dayView = board.querySelector('#schedule-day-view');
-    const days = dayView.querySelector('.agenda-days');
     const list = dayView.querySelector('.agenda-list');
     const hint = board.querySelector('#schedule-hint');
     const period = board.querySelector('.schedule-period');
@@ -129,17 +130,27 @@ export function mountScheduleViews() {
     let view;
     let status = 'loading';
     let studyStatus = '';
-    let renderedWeek;
-    const strip = weekdayNames.map((label, i) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.dataset.agendaDay = i + 1;
-        button.innerHTML = '<span>' + label + '</span><strong></strong>';
-        return button;
+    let renderedDate;
+    let requestedWeek;
+    const strip = mountDayStrip(dayView, resources.capture(), {
+        minWeek: SCHEDULE_MIN_WEEK,
+        maxWeek: SCHEDULE_MAX_WEEK,
+        displayWeek,
+        preview: (week, day) => dayContents(week, day, true),
+        commit(week, day) {
+            selected = day;
+            // 课表请求返回的是整个学期。读取期间记住最后选择，避免重复请求和回跳。
+            if (status === 'loading' && !state.cachedSchedule) {
+                requestedWeek = week;
+                select.value = String(week);
+                render();
+            } else if (week !== state.currentWeek) jumpToWeek(week);
+            else render();
+        },
     });
-    days.replaceChildren(...strip);
 
     resources.listen(picker, 'click', () => {
+        if (view === 'day') strip.cancel();
         if (state.scheduleSwipeTransition) finishScheduleSwipeTransition();
         const start = currentSemesterStartValue();
         const today = getCalendarChinaToday();
@@ -170,7 +181,7 @@ export function mountScheduleViews() {
         if (week && Number(week) !== state.currentWeek) jumpToWeek(Number(week));
     });
 
-    function dates(week) {
+    function displayWeek(week) {
         const monday = currentSemesterStartValue();
         const date = d => monday ? getCalendarDate(monday, week, d) : '';
         const today = getCalendarChinaToday();
@@ -181,20 +192,38 @@ export function mountScheduleViews() {
         board.querySelector('#schedule-week-caption').textContent = (current ? '本周 · ' : '') + '第 ' + week + ' 周';
         board.querySelector('#schedule-date-range').textContent = first && last
             ? first.slice(5).replace('-', '/') + ' – ' + last.slice(5).replace('-', '/') : '学期日期待确认';
-        board.querySelector('#schedule-this-week').hidden = !inTerm || current;
+        board.querySelector('#schedule-this-week').hidden = view === 'day' || !inTerm || current;
         board.querySelector('#schedule-prev-week').disabled = week <= SCHEDULE_MIN_WEEK;
         board.querySelector('#schedule-next-week').disabled = week >= SCHEDULE_MAX_WEEK;
-        strip.forEach((btn, i) => {
-            const value = date(i + 1);
-            btn.firstElementChild.textContent = value === today ? '今天' : weekdayNames[i];
-            btn.lastElementChild.textContent = value ? Number(value.slice(8)) : '';
-            btn.setAttribute('aria-label', dayCaption(value) + weekdayNames[i]);
-        });
+    }
+
+    function dates(week) {
+        if (view === 'day') {
+            strip.sync(requestedWeek ?? week, selected, currentSemesterStartValue(), getCalendarChinaToday());
+            displayWeek(strip.week);
+        } else displayWeek(week);
+    }
+
+    function dayContents(week, day, preview = false) {
+        const times = state.userIsFreshman ? PERIOD_TIMES_FRESHMAN : PERIOD_TIMES_DEFAULT;
+        const rows = scheduleDayItems(state.currentScheduleMap, week, day, times);
+        let message = '';
+        if (status === 'loading' && !state.cachedSchedule) message = '正在读取日程…';
+        else if (status === 'error') message = '课表暂时无法读取';
+        else if (state.scheduleReference) message = '历年参考课程仅在周课表中显示';
+        else if (!rows.length && state.scheduleExamsStale) message = '考试安排待更新，请在「考试安排」中更新考试。';
+        // 相邻周的课和考试已读入，未读取自习前不能断言全天为空。
+        const study = week === state.currentWeek ? studyStatus : rows.length ? '' : '正在切换日程…';
+        const empty = !rows.length && !message && !study && status === 'ready' && state.cachedSchedule;
+        return rows.map(row => agendaItem(row, day, preview)).join('')
+            + (message ? '<p>' + message + '</p>' : '')
+            + (study ? '<p>' + study + '</p>' : '')
+            + (empty ? '<p>这天没有安排</p>' : '');
     }
 
     function render() {
-        const week = state.currentWeek;
-        hint.textContent = view === 'exams' ? '' : view === 'week' ? '点课程看详情' : '点日期切换';
+        const week = requestedWeek ?? state.currentWeek;
+        hint.textContent = view === 'exams' ? '' : view === 'week' ? '点课程看详情' : '左右滑动或点选日期';
         const loading = status === 'loading' && !state.cachedSchedule;
         // 只有课程与自习均读取完成，才可以将空白网格标为无安排。
         const settled = status === 'ready' && !studyStatus && state.cachedSchedule
@@ -202,32 +231,23 @@ export function mountScheduleViews() {
         emptyWeek.hidden = !loading && (!settled || Array.from(state.currentScheduleMap.values()).some(item => item.week === week));
         if (!emptyWeek.hidden) emptyWeek.textContent = loading ? '正在读取日程…' : '第 ' + week + ' 周暂无安排';
         if (view !== 'day') return;
-        strip.forEach((btn, i) => btn.setAttribute('aria-pressed', String(selected === i + 1)));
-        const times = state.userIsFreshman ? PERIOD_TIMES_FRESHMAN : PERIOD_TIMES_DEFAULT;
-        const rows = scheduleDayItems(state.currentScheduleMap, week, selected, times);
-        const date = dayCaption(getCalendarDate(currentSemesterStartValue(), week, selected));
-        const message = loading ? '正在读取日程…' : status === 'error' ? '课表暂时无法读取'
-            : state.scheduleReference ? '历年参考课程仅在周课表中显示'
-            : !rows.length && state.scheduleExamsStale ? '考试安排待更新，请在「考试安排」中更新考试。' : '';
-        const empty = !rows.length && settled;
-        const html = `<h3>${date} ${weekdayNames[selected - 1]}</h3>`
-            + rows.map(row => agendaItem(row, selected)).join('')
-            + (message ? '<p>' + message + '</p>' : '')
-            + (studyStatus ? '<p>' + studyStatus + '</p>' : '')
-            + (empty ? '<p>这天没有安排</p>' : '');
+        strip.sync(week, selected, currentSemesterStartValue(), getCalendarChinaToday());
+        const html = dayContents(week, selected);
         const active = document.activeElement;
         const opener = state.uiModalState.returnFocus;
         const focused = list.contains(active) ? active.dataset.courseId : null;
         const returnId = list.contains(opener) ? opener.dataset.courseId : null;
         list.innerHTML = html;
-        if (focused) focusUiElement(list.querySelector('[data-course-id="' + focused + '"]'));
-        if (returnId) state.uiModalState.returnFocus = list.querySelector('[data-course-id="' + returnId + '"]') || strip[selected - 1];
-        if (renderedWeek !== week) list.scrollTop = 0;
-        renderedWeek = week;
+        if (focused) focusUiElement(list.querySelector('[data-course-id="' + focused + '"]') || strip.activeButton);
+        if (returnId) state.uiModalState.returnFocus = list.querySelector('[data-course-id="' + returnId + '"]') || strip.activeButton;
+        const key = week + ':' + selected;
+        if (renderedDate !== key) list.scrollTop = 0;
+        renderedDate = key;
     }
 
     function choose(next, day) {
         closeTools();
+        strip.cancel();
         if (state.scheduleSwipeTransition) finishScheduleSwipeTransition();
         if (day) {
             selected = day;
@@ -246,18 +266,19 @@ export function mountScheduleViews() {
         board.querySelector('#update-schedule-btn').hidden = exams;
         board.querySelector('#schedule-update-exams').hidden = !exams;
         board.querySelector('[data-schedule-action="history"]').hidden = exams;
+        displayWeek(requestedWeek ?? state.currentWeek);
         if (exams !== wasExams) setScheduleExamVisible(exams);
         render();
-        if (day) focusUiElement(strip[day - 1]);
+        if (day) focusUiElement(strip.activeButton);
     }
 
     resources.listen(board, 'click', event => {
         const button = event.target.closest('button');
         if (!button) return;
-        const {scheduleView, scheduleDay, agendaDay, courseId} = button.dataset;
+        const {scheduleView, scheduleDay, courseId} = button.dataset;
         if (scheduleView && view !== scheduleView) choose(scheduleView);
-        else if (scheduleDay || agendaDay) choose('day', Number(scheduleDay || agendaDay));
-        else if (courseId && dayView.contains(button)) showCourseDetail(button);
+        else if (scheduleDay) choose('day', Number(scheduleDay));
+        else if (courseId && dayView.contains(button) && !strip.moving) showCourseDetail(button);
     });
     resources.listen(goDay, 'click', () => {
         const week = Number(goDay.dataset.week);
@@ -271,25 +292,9 @@ export function mountScheduleViews() {
         focusUiElement(usePicker ? picker : select);
     });
 
-    // 单日列表仍可纵向滚动，只有明确的水平滑动才切周。
-    let start;
-    resources.listen(dayView, 'touchstart', e => {
-        start = e.touches.length === 1 ? e.touches[0] : null;
-    }, {passive:true});
-    resources.listen(dayView, 'touchcancel', () => { start = null; });
-    resources.listen(dayView, 'touchend', e => {
-        if (!start) return;
-        const dx = e.changedTouches[0].clientX - start.clientX;
-        const dy = e.changedTouches[0].clientY - start.clientY;
-        start = null;
-        if (Math.abs(dx) > Math.max(55, Math.abs(dy) * 1.8)) {
-            if (e.cancelable) e.preventDefault();
-            changeWeek(dx > 0 ? -1 : 1);
-        }
-    }, {passive:false});
-
     resources.addCleanup(store.subscribe((_, key) => {
         if (key === 'academicCacheGeneration') {
+            strip.cancel();
             closeTools();
             if (state.uiModalState.activeModal?.id === 'course-detail-modal') {
                 closeUiModal(state.uiModalState.activeModal, {restoreFocus:false, animate:false});
@@ -298,6 +303,7 @@ export function mountScheduleViews() {
             list.replaceChildren();
             status = 'loading';
             studyStatus = '';
+            requestedWeek = undefined;
             selected = todayIndex();
         }
     }));
@@ -305,13 +311,17 @@ export function mountScheduleViews() {
         if (dialog.open) dialog.close();
         emptyWeek.remove();
         list.replaceChildren();
-        days.replaceChildren();
     });
-    dates(state.currentWeek);
     choose('week');
     return {
-        dates, get view() { return view; },
-        setStatus(value) { status = value; studyStatus = ''; render(); },
+        dates, shiftDayWeek: strip.shiftWeek, get view() { return view; },
+        get requestedWeek() { return requestedWeek; },
+        setStatus(value) {
+            requestedWeek = undefined;
+            status = value;
+            studyStatus = '';
+            render();
+        },
         study(message) { studyStatus = message; render(); },
     };
 }

@@ -160,6 +160,17 @@ async function checkActions() {
         await page.setViewportSize({width:390,height:844});
         await assertWeekActions();
         await capture('mobile');
+        await view('day').click();
+        for (const theme of ['workspace', 'glass', 'paper', 'garden', 'clay']) {
+            const geometry = await page.evaluate(theme => {
+                document.documentElement.dataset.uiTemplate = theme;
+                const box = selector => document.querySelector(selector).getBoundingClientRect();
+                return [box('.schedule-status-bar-background').bottom, box('#page-schedule').top];
+            }, theme);
+            assert.equal(geometry[0], geometry[1], theme + ' 日程表应紧接系统安全区');
+            assert.ok(await page.locator('#schedule-week-picker').isVisible());
+        }
+        await page.evaluate(() => { document.documentElement.dataset.uiTemplate = 'workspace'; });
         await view('exams').click();
         await inline.getByText(/大学英语/).first().waitFor();
         assert.ok(await page.locator('#exams-modal').isHidden());

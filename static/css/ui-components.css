@@ -3326,7 +3326,7 @@ padding-bottom: 12px;
 }
 
 :where(body.urp-app) .main-content:has([id="page-schedule"].active) {
-    --schedule-top-inset: max(12px, env(safe-area-inset-top));
+    --schedule-top-inset: env(safe-area-inset-top, 0px);
     bottom: var(--mobile-nav-height);
     height: calc(100dvh - var(--mobile-nav-height));
 }
@@ -4797,7 +4797,7 @@ margin: 0;
 }
 
 :where(html[data-ui-template="glass"]) :where(body.urp-app) .header:has(.header-ad-slot:not([hidden])) {
-padding: 14px 14px 0;
+padding: max(14px, var(--schedule-top-inset, 0px)) 14px 0;
 }
 
 :where(html[data-ui-template="glass"]) :where(body.urp-app) .mobile-bottom-nav {
@@ -4839,7 +4839,11 @@ padding-bottom: max(16px, env(safe-area-inset-bottom));
 }
 
 :where(html[data-ui-template="glass"]) :where(body.urp-app) .content-wrapper {
-padding-top: max(22px, env(safe-area-inset-top));
+padding-top: var(--schedule-top-inset, max(22px, env(safe-area-inset-top)));
+}
+
+:where(html[data-ui-template="glass"] body.urp-app) .main-content:has(.header-ad-slot:not([hidden])) .content-wrapper:has(> [id="page-schedule"].active) {
+    padding-top: 8px;
 }
 
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) .event-card {

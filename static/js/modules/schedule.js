@@ -235,6 +235,7 @@ export async function loadSchedule(week = null, autoFetched = false) {
 
     // 从缓存渲染指定周次
     function renderFromCache(allSchedule, w) {
+        w = scheduleViews?.requestedWeek ?? w;
         state.currentWeek = w;
         try { localStorage.setItem('current_week', w); } catch {}
 
@@ -700,6 +701,10 @@ export function closeCourseDetail() {
 }
 
 export function changeWeek(delta, animate = false) {
+    if (animate && scheduleViews?.view === 'day') {
+        scheduleViews.shiftDayWeek(delta);
+        return;
+    }
     const buttonSwipe = resolveScheduleButtonSwipe({
         delta,
         currentWeek: state.currentWeek,
@@ -708,7 +713,7 @@ export function changeWeek(delta, animate = false) {
     });
     const newWeek = state.currentWeek + delta;
 
-    if (animate && scheduleViews?.view !== 'day' && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    if (animate && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
         const swipe = ensureScheduleSwipePanels();
         if (!buttonSwipe.shouldChange || !swipe || state.scheduleSwipeTransition || scheduleSwipeGesture.pointerId !== null) return;
 

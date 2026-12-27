@@ -502,8 +502,19 @@
                         </div>
                     </div>
                     <section id="schedule-day-view" class="schedule-agenda" aria-label="按天查看安排" hidden>
-                        <div class="agenda-days" role="group" aria-label="选择日期"></div>
-                        <div class="agenda-list" aria-live="polite"></div>
+                        <div class="agenda-days" role="group" aria-label="选择日期，左右滑动或按方向键切换">
+                            <div class="agenda-track"></div>
+                        </div>
+                        <div class="agenda-date-bar">
+                            <h3><label class="agenda-date-picker">
+                                <span id="schedule-day-caption"></span>
+                                <input id="schedule-day-date" type="date" aria-label="跳到指定日期">
+                            </label></h3>
+                            <button id="schedule-day-today" type="button" hidden>回到今天</button>
+                        </div>
+                        <div class="agenda-pages">
+                            <div class="agenda-list" aria-live="polite" aria-atomic="true"></div>
+                        </div>
                     </section>
                     <section id="schedule-exam-view" class="schedule-exam-panel" aria-label="考试安排" hidden></section>
                 </div>
