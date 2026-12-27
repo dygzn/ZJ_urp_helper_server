@@ -339,6 +339,8 @@ class GradeAlertBackendTest(unittest.TestCase):
                 json={'email': 'student@example.com', 'code': code, 'consent': True, 'include_scores': False},
             )
         self.assertEqual(res.status_code, 503)
+        self.assertEqual(res.get_json()['code'], 'BASELINE_UNAVAILABLE')
+        self.assertIn('上游超时', res.get_json()['message'])
         self.assertEqual(self.client.get('/api/grade-alerts', headers={'X-Device-ID': 'dev-v1'}).get_json()['state'], 'off')
 
         # 合法空成绩列表 [] -> 成功建立空基线并启用！
@@ -757,7 +759,7 @@ class GradeAlertBackendTest(unittest.TestCase):
                 urp_service.mark_urp_query_route_unavailable('http://192.168.16.207:9001/', 100.0)
             mock_quarantine.assert_not_called()
 
-        # 验证订阅者在前台主动查分：本人不重复收邮件，但免费触发同教学班队友的定向复查！
+        # 前台主动查分时，本人提醒入队，同时触发同教学班同学的定向复查。
         import time as _time
         base_ts = int(_time.time())
         self._bind_member('dev-fg1', '2415108201', days=30)
@@ -781,8 +783,11 @@ class GradeAlertBackendTest(unittest.TestCase):
              patch('routes.data_routes.get_current_semester_grades', return_value=live_grades):
             resp = self.client.get('/api/grades/current', headers={'X-Device-ID': 'dev-fg1'})
         self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.get_json()['success'])
+        self.assertEqual(self._pending_recipients(), ['2415108201'])
+        self.assertEqual(self.mailbox.sent, [])
 
-        # 队友 2 已有成绩，下一轮调度应立即通过扇出通知队友 2，而不再打扰刚自己看过的用户 1！
+        # 下一轮调度复查同学 2，两人各收到一封提醒。
         self.mock_grades['2415108201'] = live_grades
         self.mock_grades['2415108202'] = [{'course_no': '00555', 'course_seq': '01', 'course': '数据结构', 'credit': '4.0', 'score': '89'}]
         sched_cfg = grade_alert_scheduler.SchedulerConfig(
@@ -792,7 +797,7 @@ class GradeAlertBackendTest(unittest.TestCase):
             scheduler_config=sched_cfg, urp_fetcher=self._make_fetcher(), mail_transport=self.mailbox, now_ts=base_ts + 20,
         )
         self.assertEqual(res['fanout_checks'], 1)
-        self.assertEqual({m['To'] for m in self.mailbox.sent}, {'2415108202@example.com'})
+        self.assertCountEqual([m['To'] for m in self.mailbox.sent], ['2415108201@example.com', '2415108202@example.com'])
 
     def test_mysql_schema_and_migration_table_definitions(self):
         # 校验 MySQL DDL 语法生成与 MIGRATION_TABLES 覆盖全部新建表
@@ -941,6 +946,11 @@ class GradeAlertBackendTest(unittest.TestCase):
     def _row(self, table='subscriptions', name='alice'):
         with database.get_db() as conn:
             return dict(conn.execute(f'SELECT * FROM grade_alert_{table} WHERE username=?', (name,)).fetchone())
+
+    def _pending_recipients(self):
+        with database.get_db() as conn:
+            rows = conn.execute("SELECT username FROM grade_alert_deliveries WHERE status='pending'").fetchall()
+            return [row['username'] for row in rows]
 
     def _queue(self, name='alice', course='X'):
         self.mock_grades[name] = [{'course': course, 'course_no': course, 'course_seq': '01', 'score': '85'}]
@@ -1240,10 +1250,12 @@ class GradeAlertBackendTest(unittest.TestCase):
             query = factory.return_value
             query.score_current_semester.side_effect = RuntimeError('本学期成绩查询未打开')
             query.get_semesters.return_value = ['2025-2026学年第二学期','未知']
+            query.score_failed.return_value = {'current': [], 'past': []}
             snap = s.fetch_trusted_grade_snapshot('alice','secret')
             self.assertEqual((snap.source, snap.items), ('unconfirmed', ()))
             query.score_by_semester.assert_not_called()
-            query.score_failed.assert_not_called()
+            query.score_failed.assert_called_once()
+            query.score_failed.reset_mock()
             query.get_semesters.return_value.append('2026-2027学年第一学期')
             query.score_by_semester.return_value = [{'课程名':'X','成绩':'85.0','course_no':'001'}]
             query.score_failed.return_value = {'current':[
@@ -1304,11 +1316,12 @@ class GradeAlertBackendTest(unittest.TestCase):
         self.mock_grades['bob'] = [{'course':'X','course_no':'X','score':'--'}]
         self._tick(1200)
         self.assertEqual(self._row('fanout_tasks','bob')['status'],'pending')
+        self.assertEqual([m['To'] for m in self.mailbox.sent], ['alice@example.com'])
         self.mock_grades['bob'][0]['score'] = '85.00'
         self._tick(2100)
         self.assertEqual(self._row('fanout_tasks','bob')['status'],'done')
         self.assertEqual(self._row('baselines','bob')['score'],'')
-        self.assertEqual(len(self.mailbox.sent),1)
+        self.assertEqual([m['To'] for m in self.mailbox.sent], ['alice@example.com', 'bob@example.com'])
 
     def test_expired_subscription_before_smtp_stops_all_pending(self):
         self._activate()
@@ -1354,14 +1367,189 @@ class GradeAlertBackendTest(unittest.TestCase):
         grade_alert_service.deliver_pending_emails(now_ts=1300)
         self.assertEqual(grade_alert_service.cleanup_grade_alert_records(now_ts=1300+31*86400)['deliveries'],1)
 
-    def test_unconfirmed_first_open_cannot_become_an_empty_baseline(self):
-        self._bind_member('device','alice')
-        user = {'username':'alice'}
-        grade_alert_service.send_verification_code(user,'alice@example.com',now_ts=1000)
-        with self.assertRaises(grade_alert_service.GradeAlertError):
-            grade_alert_service.enable_grade_alert(user,email='alice@example.com',consent=True,now_ts=1010,
-                code=_extract_code(self.mailbox.sent[-1]),urp_fetcher=lambda *args:GradeSnapshot('2026-2027-1','',(),'unconfirmed'))
-        self.assertEqual(self._row()['baseline_ready'],0)
+    def test_missing_semester_anchors_require_independent_empty_grade_pages(self):
+        s = grade_alert_service
+        with patch.object(s, '_ensure_background_urp_login', return_value='https://a.test/'), \
+             patch.object(s, 'URP_query') as factory:
+            query = factory.return_value
+            query.score_current_semester.side_effect = RuntimeError('本学期成绩查询未打开')
+            query.get_semesters.side_effect = s.GradePageError(page_type='missing_semesters')
+            query.score_failed.return_value = {'current': [], 'past': []}
+            query.score_gpa.return_value = {'学期绩点明细': [], '学分绩点': '0.00'}
+            self.assertTrue(s.fetch_trusted_grade_snapshot('alice', 'pw').waiting_for_term)
+            query.score_gpa.return_value['学分绩点'] = '3.45'
+            with self.assertRaises(GradeAlertFetchError):
+                s.fetch_trusted_grade_snapshot('alice', 'pw')
+            query.score_gpa.reset_mock()
+            query.score_failed.return_value = {'current': [{}], 'past': []}
+            with self.assertRaises(GradeAlertFetchError):
+                s.fetch_trusted_grade_snapshot('alice', 'pw')
+            query.score_gpa.assert_not_called()
+            query.score_failed.reset_mock()
+            query.get_semesters.side_effect = s.GradePageError(page_type='truncated_grade_page')
+            with self.assertRaises(GradeAlertFetchError):
+                s.fetch_trusted_grade_snapshot('alice', 'pw')
+            query.score_failed.assert_not_called()
+
+    def test_waiting_for_first_result_does_not_exhaust_scheduler_failure_budget(self):
+        for name in ('alice', 'bob', 'carol', 'dave'):
+            self.mock_grades[name] = lambda *args: GradeSnapshot('2026-2027-1', '', (), 'unconfirmed')
+            self._activate(name)
+        result = self._tick(90000)
+        self.assertFalse(result['aborted_transient'])
+        self.assertEqual(result['personal_checks'], 4)
+        self.assertEqual(self._row()['last_checked_at'], grade_alert_service._now_iso(90000))
+        self.assertIsNone(self._row()['next_check_after'])
+        self.assertFalse(self.mailbox.sent)
+
+    def test_waiting_classmate_recheck_backs_off_and_finishes(self):
+        self._activate('alice', 'X')
+        self.mock_grades['bob'] = lambda *args: GradeSnapshot('2026-2027-1', '', (), 'unconfirmed')
+        self._activate('bob', 'X')
+        grade_alert_service.record_active_grade_observation('alice',
+            [{'course':'X','course_no':'X','course_seq':'01','score':'80'}], now_ts=1120)
+        self.assertEqual(self._tick(1200)['fanout_checks'], 1)
+        task = self._row('fanout_tasks', 'bob')
+        self.assertEqual((task['attempt'], task['due_at']), (1, 2100))
+        self.assertEqual(self._tick(1500)['fanout_checks'], 0)
+        self.assertEqual(self._tick(2100)['fanout_checks'], 1)
+        self.assertEqual(self._tick(4800)['fanout_checks'], 1)
+        self.assertEqual(self._row('fanout_tasks', 'bob')['status'], 'done')
+        self.assertEqual([m['To'] for m in self.mailbox.sent], ['alice@example.com'])
+
+    def test_unconfirmed_first_open_delivers_first_current_and_overview_results(self):
+        s = grade_alert_service
+        sem = '2026-2027-1'
+        with patch.object(s, '_ensure_background_urp_login', return_value='https://a.test/'), \
+             patch.object(s, 'URP_query') as factory:
+            query = factory.return_value
+            query.score_current_semester.side_effect = RuntimeError('本学期成绩查询未打开')
+            query.get_semesters.side_effect = [['2025-2026学年第二学期'], []]
+            query.score_failed.return_value = {'current': [], 'past': []}
+            for name in ('alice', 'bob'):
+                self._bind_member(name, name)
+                headers = self._headers(name)
+                email = name + '@example.com'
+                sent = self.client.post('/api/grade-alerts/send-code', headers=headers, json={'email': email})
+                self.assertEqual(sent.status_code, 200, sent.get_json())
+                code = _extract_code(self.mailbox.sent.pop())
+                response = self.client.post('/api/grade-alerts/enable', headers=headers,
+                    json={'email': email, 'code': code, 'consent': True})
+                self.assertEqual(response.status_code, 200, response.get_json())
+                self.assertIn('首门成绩', response.get_json()['message'])
+                self.assertEqual(self.client.get('/api/grade-alerts', headers=headers).get_json()['state'], 'active')
+                self.assertEqual(self._row(name=name)['baseline_semester'], sem)
+                self.assertIsNotNone(self._row('verification_codes', name)['used_at'])
+            query.score_by_semester.assert_not_called()
+            self.assertEqual(query.score_failed.call_count, 2)
+        with database.get_db() as conn:
+            self.assertIsNone(conn.execute('SELECT 1 FROM grade_alert_baselines').fetchone())
+            self.assertIsNone(conn.execute('SELECT 1 FROM grade_alert_deliveries').fetchone())
+
+        grades = [{'course': '高等数学', 'score': '91'}, {'course': '大学物理', 'score': '82'}]
+        self.mock_grades['alice'] = grades
+        items = normalize_grade_items(grades, semester_key=sem, source='passed')
+        self.mock_grades['bob'] = lambda *args: GradeSnapshot(sem, sem, items, 'overview')
+        now = s._now_epoch() + 90000
+        self.assertEqual(self._tick(now)['deliveries']['sent'], 2)
+        self.assertEqual(self._tick(now + 90000)['deliveries']['sent'], 0)
+        self.assertCountEqual([m['To'] for m in self.mailbox.sent], ['alice@example.com', 'bob@example.com'])
+        for message in self.mailbox.sent:
+            self.assertIn('高等数学', message.get_content())
+            self.assertIn('大学物理', message.get_content())
+
+    def test_first_result_can_be_failed_even_if_passed_overview_is_previous_term(self):
+        s = grade_alert_service
+        term = '2025-2026学年第二学期'
+        old = {'课程名': '往年挂科', '成绩': '45', '考试时间': '2025-11-01'}
+        first = {'课程名': '本学期课程', '成绩': '52', '考试时间': '2026-11-01'}
+        self.mock_grades['alice'] = lambda *args: GradeSnapshot('2026-2027-1', '', (), 'unconfirmed')
+        self._activate()
+        with patch.object(s, '_ensure_background_urp_login', return_value='https://a.test/'), \
+             patch.object(s, 'URP_query') as factory:
+            query = factory.return_value
+            query.score_current_semester.side_effect = RuntimeError('本学期成绩查询未打开')
+            query.get_semesters.return_value = [term]
+            query.score_failed.return_value = {'current': [old, first]}
+            snap = s.fetch_trusted_grade_snapshot('alice', 'pw')
+            query.score_by_semester.assert_not_called()
+            self.assertEqual([i.course_name for i in snap.items], ['本学期课程'])
+            query.get_semesters.return_value = ['2026-2027学年第一学期']
+            query.score_by_semester.return_value = [dict(first, 成绩='--')]
+            with_placeholder = s.fetch_trusted_grade_snapshot('alice', 'pw')
+            self.assertEqual(with_placeholder.items, snap.items)
+            query.get_semesters.side_effect = s.GradePageError(page_type='missing_semesters')
+            without_anchors = s.fetch_trusted_grade_snapshot('alice', 'pw')
+            self.assertEqual(without_anchors.items, snap.items)
+        self.mock_grades['alice'] = self.mock_grades['bob'] = lambda *args: snap
+        self._activate('bob')
+        for name, expected in [('alice', 1), ('bob', 0)]:
+            result = s.record_active_grade_observation(name, [{'course':'往年及格','score':'90'}],
+                source='overview', semester=term, failed_items=[old, first], now_ts=1200)
+            self.assertEqual(result['new_count'], expected)
+        self._tick(90000)
+        self.assertEqual([m['To'] for m in self.mailbox.sent], ['alice@example.com'])
+        self.assertNotIn('往年', self.mailbox.sent[0].get_content())
+
+    def test_unconfirmed_first_open_requires_verified_empty_current_semester(self):
+        s = grade_alert_service
+        self._bind_member('device', 'alice')
+        user = {'username': 'alice', 'device_id': 'device'}
+        s.send_verification_code(user, 'alice@example.com', now_ts=1000)
+        code = _extract_code(self.mailbox.sent.pop())
+
+        def enable(submitted=code, fetcher=None):
+            s.enable_grade_alert(user, email='alice@example.com', consent=True, code=submitted,
+                                 urp_fetcher=fetcher, now_ts=1010)
+
+        with patch.object(s, '_ensure_background_urp_login', return_value='https://a.test/'), \
+             patch.object(s, 'URP_query') as factory:
+            with self.assertRaises(s.GradeAlertError) as wrong:
+                enable(f'{(int(code) + 1) % 1000000:06}')
+            self.assertEqual(wrong.exception.code, 'CODE_MISMATCH')
+            factory.assert_not_called()
+            query = factory.return_value
+            query.score_current_semester.side_effect = RuntimeError('本学期成绩查询未打开')
+            for exc, error in [(TimeoutError(), 'BASELINE_UNAVAILABLE'),
+                               (s.GradeEvaluationRequiredError(), 'EVALUATION_REQUIRED')]:
+                query.get_semesters.side_effect = exc
+                with self.assertRaises(s.GradeAlertError) as failure:
+                    enable()
+                self.assertEqual(failure.exception.code, error)
+
+        sem = '2026-2027-1'
+        items = normalize_grade_items([{'course': 'X', 'score': '85'}], semester_key=sem)
+        for key, rows in [('2025-2026-2', ()), ('', ()), (sem, items)]:
+            with self.subTest(key=key):
+                with self.assertRaises(s.GradeAlertError) as invalid:
+                    enable(fetcher=lambda *args: GradeSnapshot(key, '', rows, 'unconfirmed'))
+                self.assertEqual(invalid.exception.code, 'BASELINE_UNAVAILABLE')
+        self.assertEqual(s.get_alert_status(user)['state'], 'off')
+        self.assertIsNone(self._row('verification_codes')['used_at'])
+
+    def test_unconfirmed_first_foreground_result_excludes_history_and_deduplicates_background(self):
+        s = grade_alert_service
+        sem = '2026-2027-1'
+        self.mock_grades['alice'] = lambda *args: GradeSnapshot(sem, '', (), 'unconfirmed')
+        self._activate()
+        before = self._row()
+        old = [{'course': '往年课程', 'score': '66'}]
+        result = s.record_active_grade_observation('alice', old, semester='2025-2026-2',
+                                                   source='overview', now_ts=1100)
+        self.assertFalse(result['observed'])
+        grades = [{'course': '数据结构', 'score': '85'}]
+        result = s.record_active_grade_observation('alice', grades, semester=sem, source='overview',
+            failed_items=[{'课程名': '往年挂科', '成绩': '45', '考试时间': '2025-11-10'}], now_ts=1200)
+        self.assertEqual(result['new_count'], 1)
+        self.assertEqual(self._pending_recipients(), ['alice'])
+        self.assertEqual(self._row()['baseline_source'], before['baseline_source'])
+        self.assertEqual(self._row()['last_checked_at'], before['last_checked_at'])
+        self.mock_grades['alice'] = grades
+        self.assertEqual(self._tick(90000)['personal_checks'], 1)
+        self.assertEqual(len(self.mailbox.sent), 1)
+        body = self.mailbox.sent[0].get_content()
+        self.assertIn('数据结构', body)
+        self.assertNotIn('往年', body)
 
     def test_ambiguous_transport_disconnect_requires_reconciliation(self):
         self._activate()
@@ -1424,6 +1612,83 @@ class GradeAlertBackendTest(unittest.TestCase):
         self.assertEqual(self._row()['baseline_source'],'current')
         self.assertIsNotNone(self._queue())
 
+    def test_foreground_cross_source_queues_only_new_courses_and_keeps_background_clock(self):
+        s = grade_alert_service
+        old = {'course': '已出分课程', 'score': '88'}
+        self.mock_grades['alice'] = [old]
+        self._activate()
+        before = self._row()
+        for source, course in [('overview', '高等数学'), ('passed', '大学物理')]:
+            with self.subTest(source=source):
+                new = {'course': course, 'score': '91'}
+                for score, expected in [('91', 1), ('91', 0), ('93', 0)]:
+                    new['score'] = score
+                    result = s.record_active_grade_observation('alice', [old, new],
+                        semester='2026-2027学年第一学期', source=source, now_ts=1200)
+                    self.assertEqual(result['new_count'], expected)
+                self.mock_grades['alice'].append(new)
+        after = self._row()
+        for field in ('baseline_source', 'last_checked_at', 'last_attempt_at'):
+            self.assertEqual(after[field], before[field])
+        self.assertEqual(self.mailbox.sent, [])
+        self.assertEqual(self._tick(90000)['detected_items'], 0)
+        self.assertEqual(len(self.mailbox.sent), 2)
+        bodies = [message.get_content() for message in self.mailbox.sent]
+        for course in ('高等数学', '大学物理'):
+            self.assertEqual(sum(course in body for body in bodies), 1)
+        self.assertFalse(any('已出分课程' in body for body in bodies))
+
+    def test_foreground_and_worker_race_queues_one_email(self):
+        self._activate()
+        grades = [{'course': '微积分', 'course_no': '0001', 'score': '80'}]
+        start = threading.Barrier(3, timeout=5)
+
+        def background_fetch(*args):
+            start.wait()
+            return GradeSnapshot('2026-2027-1', '', normalize_grade_items(
+                grades, semester_key='2026-2027-1'), 'current')
+
+        def foreground():
+            start.wait()
+            return grade_alert_service.record_active_grade_observation(
+                'alice', grades, semester='2026-2027-1', source='overview', now_ts=90000)
+
+        self.mock_grades['alice'] = background_fetch
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            jobs = [pool.submit(foreground), pool.submit(foreground), pool.submit(self._tick, 90000)]
+            a, b, tick = [job.result(timeout=10) for job in jobs]
+        self.assertTrue(a['observed'] and b['observed'])
+        self.assertEqual(a['new_count'] + b['new_count'] + tick['detected_items'], 1)
+        self.mock_grades['alice'] = grades
+        self._tick(180000)
+        self.assertEqual(len(self.mailbox.sent), 1)
+        with database.get_db() as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM grade_alert_deliveries').fetchone()[0], 1)
+
+    def test_reenable_missing_previous_course_does_not_renotify_corrected_grade(self):
+        s = grade_alert_service
+        user = self._activate(scores=True)
+        self._queue()
+        s.deliver_pending_emails(now_ts=1200)
+        s.disable_grade_alert(user, now_ts=1300)
+        self.mock_grades['alice'] = []
+        s.send_verification_code(user, 'alice@example.com', now_ts=1400)
+        s.enable_grade_alert(user, email='alice@example.com', consent=True,
+                             code=_extract_code(self.mailbox.sent[-1]), urp_fetcher=self._make_fetcher(), now_ts=1410)
+        self.mailbox.sent.clear()
+        self.assertEqual(self._row('baselines')['score'], '')
+        self.mock_grades['alice'] = [{'course': 'X', 'course_no': 'X', 'course_seq': '01', 'score': '93'}]
+        self._tick(90000)
+        self.assertFalse(self.mailbox.sent)
+
+    def test_foreground_pending_mail_cancelled_on_disable(self):
+        user = self._activate()
+        grade_alert_service.record_active_grade_observation('alice', [{'course': 'X', 'score': '85'}], now_ts=1120)
+        self.assertEqual(self._pending_recipients(), ['alice'])
+        grade_alert_service.disable_grade_alert(user, now_ts=1130)
+        self._tick(1200)
+        self.assertEqual(self._row('deliveries')['status'], 'cancelled')
+        self.assertEqual(self.mailbox.sent, [])
 
     def test_migration_replay_preserves_opt_out_and_sent_delivery(self):
         import sqlite3

@@ -410,7 +410,18 @@ def _process_single_user_check(
             snapshot = fetch_trusted_grade_snapshot(
                 username, stored_password, config=app_config, urp_fetcher=urp_fetcher,
             )
-        if snapshot.source == 'unconfirmed' or not snapshot.semester_key:
+        if snapshot.waiting_for_term:
+            # 预先开通的账号尚无本学期入口是正常结果，不占用连续故障预算。
+            # 已经取过完整快照的账号若突然缺学期，仍按异常退避。
+            with get_db() as conn:
+                waiting = conn.execute(
+                    "SELECT 1 FROM grade_alert_subscriptions WHERE username=? AND version=? "
+                    "AND baseline_semester=? AND baseline_source='unconfirmed'",
+                    (username, version, snapshot.semester_key),
+                ).fetchone()
+            if not waiting:
+                raise GradeAlertFetchError('transient', '本学期成绩暂时不可查询。')
+        elif snapshot.source == 'unconfirmed' or not snapshot.semester_key:
             raise GradeAlertFetchError('transient', '学期尚未确认')
     except URPRequestCancelled:
         return {'checked': True, 'reason': 'cancelled', 'detected': 0, 'fanout': 0, 'transient': False}
@@ -442,9 +453,13 @@ def _process_single_user_check(
             "WHERE username = ?",
             (1 if role == 'sentinel' else 0, iso, iso, iso, username),
         )
-        detected, delivery_id = diff_snapshot_and_queue_delivery(
-            conn, username, snapshot, now_ts=ts, notify_self=True, expected_version=reason,
-        )
+        if snapshot.waiting_for_term:
+            conn.execute('UPDATE grade_alert_subscriptions SET last_checked_at=? WHERE username=?', (iso, username))
+            detected, delivery_id = [], None
+        else:
+            detected, delivery_id = diff_snapshot_and_queue_delivery(
+                conn, username, snapshot, now_ts=ts, expected_version=version,
+            )
         fanout_enqueued = 0
         if detected:
             fanout_enqueued = enqueue_fanout_for_detected(

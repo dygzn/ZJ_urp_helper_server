@@ -173,6 +173,12 @@ class GradeSnapshot:
     items: tuple
     source: str
 
+    @property
+    def waiting_for_term(self):
+        """本学期入口关闭、总览尚未列出本学期。绝不以此快照覆盖已查到的成绩。"""
+        return (self.source == 'unconfirmed' and not self.semester_label and not self.items
+                and is_canonical_semester_key(self.semester_key))
+
 
 def _resolve_epoch(now_ts=None):
     if now_ts is None:
@@ -1105,6 +1111,60 @@ def _ensure_background_urp_login(username, stored_password, *, config=None, forc
                 _release_account_relogin_slot(username, owner, blocked)
 
 
+def _current_failed_courses(rows, cfg):
+    """尚未通过的记录跨学期返回，只有明确的本学期考试日期可用。"""
+    return [row for row in rows if isinstance(row, dict)
+            and _exam_in_current_semester(row.get('考试时间') or row.get('exam_time'), cfg)]
+
+
+def _overview_snapshot(query, cfg, target_sem):
+    """本学期入口关闭后，分别核对及格成绩的学期和未通过记录的考试日期。"""
+    check_urp_request()
+    try:
+        semesters = query.get_semesters()
+    except GradePageError as error:
+        # 新生可能连学期锚点都没有。仅采信独立页面带本学期日期的成绩，
+        # 若也查不到这些成绩，需核对未通过记录和绩点页，不能将异常页直接视为空。
+        if error.page_type != 'missing_semesters' or error.session_expired:
+            raise
+        check_urp_request()
+        records = query.score_failed()
+        failed = _current_failed_courses(records['current'], cfg)
+        items = normalize_grade_items(failed, semester_key=target_sem, source='failed')
+        if any(item.score for item in items):
+            return GradeSnapshot(target_sem, target_sem, items, 'overview')
+        if records != {'current': [], 'past': []}:
+            raise
+        check_urp_request()
+        gpa = query.score_gpa()
+        if gpa.get('学期绩点明细') != [] or any(
+            normalize_decimal_text(gpa.get(field)) not in ('', '0')
+            for field in ('学分绩点', '学位绩点', '加权学分学位绩点')
+        ):
+            raise
+        return GradeSnapshot(target_sem, '', (), 'unconfirmed')
+
+    terms = {normalize_semester_key(label, cfg, strict=True): label for label in semesters if label}
+    label = terms.get(target_sem, '')
+    known = [key for key in terms if is_canonical_semester_key(key)]
+    if not label and terms and (not known or max(known) > target_sem):
+        raise GradeAlertFetchError('transient', '教务系统返回的学期与当前学期不符。')
+    passed = []
+    if label:
+        check_urp_request()
+        passed = query.score_by_semester(label)
+    check_urp_request()
+    failed = _current_failed_courses(query.score_failed()['current'], cfg)
+    passed_items = normalize_grade_items(passed, semester_key=target_sem, source='passed')
+    merged = {item.course_key: item for item in passed_items if item.score}
+    for item in normalize_grade_items(failed, semester_key=target_sem, source='failed'):
+        if item.score:
+            merged.setdefault(item.course_key, item)
+    if not label and not merged:
+        return GradeSnapshot(target_sem, '', (), 'unconfirmed')
+    return GradeSnapshot(target_sem, label or target_sem, tuple(merged.values()), 'overview')
+
+
 def fetch_trusted_grade_snapshot(username, stored_password, *, config=None, urp_fetcher=None):
     """拉取可信完整当前学期成绩快照；切源时严格限定当前学期，绝不混入旧学期及历史挂科。"""
     cfg = config if config is not None else get_config()
@@ -1131,36 +1191,8 @@ def fetch_trusted_grade_snapshot(username, stored_password, *, config=None, urp_
                 except RuntimeError as exc:
                     if '本学期成绩查询未打开' not in str(exc):
                         raise
-                    # 切源回退：仅当总览中存在明确对应当前学期的条目才读取及格成绩；绝不回退旧学期！
-                    check_urp_request()
-                    semesters = [s for s in query.get_semesters() if s]
-                    matched_label = next(
-                        (s for s in semesters if normalize_semester_key(s, cfg, strict=True) == target_sem),
-                        '',
-                    )
-                    if not matched_label:
-                        return GradeSnapshot(target_sem, '', (), 'unconfirmed')
-                    check_urp_request()
-                    passed_raw = query.score_by_semester(matched_label)
-                    # 仅纳入考试日期明确落在当前学期时间窗内的尚不及格记录，绝不混入全部历史挂科！
-                    check_urp_request()
-                    raw_failed = (query.score_failed() or {}).get('current', [])
-                    filtered_failed = [
-                        row for row in raw_failed
-                        if isinstance(row, dict) and _exam_in_current_semester(row.get('考试时间') or row.get('exam_time'), cfg)
-                    ]
-                    passed_items = normalize_grade_items(passed_raw, semester_key=target_sem, source='passed')
-                    failed_items = normalize_grade_items(filtered_failed, semester_key=target_sem, source='failed')
-                    merged = {item.course_key: item for item in passed_items}
-                    for item in failed_items:
-                        merged.setdefault(item.course_key, item)
-                    return GradeSnapshot(
-                        semester_key=target_sem,
-                        semester_label=matched_label or target_sem,
-                        items=tuple(merged.values()),
-                        source='overview',
-                    )
-            except URPRequestCancelled:
+                    return _overview_snapshot(query, cfg, target_sem)
+            except (URPRequestCancelled, GradeAlertFetchError):
                 raise
             except URPSessionExpiredError:
                 if attempt == 0:
@@ -1348,9 +1380,11 @@ def enable_grade_alert(
             raise GradeAlertError(f'无法建立成绩基线（{exc}），提醒未开启。', status=409, code='EVALUATION_REQUIRED') from exc
         if exc.kind == 'access_denied':
             raise GradeAlertError(f'无法建立成绩基线（{exc}），提醒未开启。', status=403, code='GRADE_ACCESS_DENIED') from exc
-        raise GradeAlertError(f'暂时无法拉取完整成绩基线（{exc}），提醒未开启，请稍后重试。', status=503, code='BASELINE_UNAVAILABLE') from exc
+        reason = str(exc).rstrip('。')
+        raise GradeAlertError(f'提醒未开启。{reason}。验证码有效期内可直接重试。', status=503, code='BASELINE_UNAVAILABLE') from exc
 
-    if (snapshot.source == 'unconfirmed' or not is_canonical_semester_key(snapshot.semester_key)
+    if ((snapshot.source == 'unconfirmed' and not snapshot.waiting_for_term)
+            or not is_canonical_semester_key(snapshot.semester_key)
             or snapshot.semester_key != current_semester_key()):
         raise GradeAlertError('无法识别当前学期，提醒未开启，请稍后重试。', status=503, code='BASELINE_UNAVAILABLE')
 
@@ -1374,10 +1408,9 @@ def enable_grade_alert(
         # 写入基线：过滤掉空占位成绩；隐藏分数时不持久化明文 score
         sync_user_courses_from_schedule(conn, username, config=cfg, now_ts=ts_end, force=True)
         published_items = _published_items(conn, username, snapshot)
-        conn.execute(
-            'DELETE FROM grade_alert_baselines WHERE username = ? AND semester = ?',
-            (username, snapshot.semester_key),
-        )
+        # 重开时合并当前结果，保留暂时缺失的课程，防止改分后重复通知。
+        if existing and not include_scores:
+            conn.execute("UPDATE grade_alert_baselines SET score='' WHERE username=? AND score<>''", (username,))
         if published_items:
             conn.executemany(
                 '''INSERT OR REPLACE INTO grade_alert_baselines
@@ -1424,7 +1457,9 @@ def enable_grade_alert(
 
         _sync_courses_from_items(conn, username, snapshot.semester_key, published_items, now_iso=iso_end)
 
-    return {'ok': True, 'message': f'出成绩邮件提醒已开启（已建立初始成绩基线，共 {len(published_items)} 门课程）。'}
+    if not published_items:
+        return {'ok': True, 'message': '出分提醒已开启。查到本学期首门成绩后，我们会发邮件通知你。'}
+    return {'ok': True, 'message': f'出分提醒已开启。已公布的 {len(published_items)} 门成绩不会重复通知。'}
 
 
 @_retry_short_transaction
@@ -1574,7 +1609,7 @@ def diff_snapshot_and_queue_delivery(
     snapshot,
     *,
     now_ts=None,
-    notify_self=True,
+    foreground=False,
     expected_version=None,
 ):
     """将本人快照与基线比对（过滤空占位、未知学期不发、跨源校准基线、去重合并入队）。"""
@@ -1601,6 +1636,12 @@ def diff_snapshot_and_queue_delivery(
         'SELECT * FROM grade_alert_baselines WHERE username = ? AND semester = ?',
         (username, snapshot.semester_key),
     ).fetchall())
+    # 前台和后台共享课程去重。只有后台完整快照才能更新检查时间和查分来源。
+    # 提前开通且尚无成绩时，首次看到的成绩就是需要通知的成绩。
+    calibrate = sub['baseline_semester'] != snapshot.semester_key or (
+        not foreground and bool(existing_rows) and sub['baseline_source'] != 'unconfirmed'
+        and sub['baseline_source'] != snapshot.source
+    )
 
     # 过滤空占位成绩（'' / '--' / '暂未公布' 等），仅对已公布真实成绩做新增判定与基线更新
     published_items = _published_items(conn, username, snapshot)
@@ -1662,15 +1703,14 @@ def diff_snapshot_and_queue_delivery(
             # 已发布课程仅更新基线，改分或旧摘要校准不触发通知。
 
     _sync_courses_from_items(conn, username, snapshot.semester_key, published_items, now_iso=iso)
-    if notify_self:
+    if not foreground:
         conn.execute(
             'UPDATE grade_alert_subscriptions SET last_checked_at=?, baseline_semester=?, '
             'baseline_source=?, baseline_updated_at=?, updated_at=? WHERE username=? AND version=?',
             (iso, snapshot.semester_key, snapshot.source, iso, iso, username, sub_version),
         )
 
-    # 当前成绩与总览的覆盖范围不同。切换时先校准已有成绩，下一次同源变化才通知。
-    if sub['baseline_source'] != snapshot.source or sub['baseline_semester'] != snapshot.semester_key:
+    if calibrate:
         for item in detected:
             conn.execute(
                 'INSERT OR IGNORE INTO grade_alert_notified_items '
@@ -1701,15 +1741,6 @@ def diff_snapshot_and_queue_delivery(
 
     if not claimed:
         return detected, None
-
-    if not notify_self:
-        for item in claimed:
-            conn.execute(
-                'UPDATE grade_alert_notified_items SET delivery_id = 0 '
-                'WHERE username = ? AND semester = ? AND course_key = ? AND score_hash = ?',
-                (username, item.semester, item.course_key, item.score_hash),
-            )
-        return claimed, None
 
     # 隐藏分数时不将明文分数/学分写入 payload_json
     payload = json.dumps(
@@ -1820,12 +1851,16 @@ def record_active_grade_observation(username, raw_items, *, semester='', source=
         return {'observed': False, 'new_count': 0, 'fanout': 0}
     try:
         cfg = get_config()
+        target = current_semester_key(cfg)
         sem_key = normalize_semester_key(semester, cfg, strict=bool(semester) or source != 'current')
-        if not is_canonical_semester_key(sem_key) or sem_key != current_semester_key(cfg):
-            return {'observed': False, 'new_count': 0, 'fanout': 0}
         if source == 'overview':
-            raw_items = list(raw_items) + [row for row in failed_items if isinstance(row, dict)
-                and _exam_in_current_semester(row.get('考试时间') or row.get('exam_time'), cfg)]
+            failed = _current_failed_courses(failed_items, cfg)
+            if sem_key != target and failed:
+                # 及格总览可能仍指向上学期，不能把其中的课程当成本学期成绩。
+                raw_items, semester, sem_key = [], target, target
+            raw_items = list(raw_items) + failed
+        if not is_canonical_semester_key(sem_key) or sem_key != target:
+            return {'observed': False, 'new_count': 0, 'fanout': 0}
         items = normalize_grade_items(raw_items, semester_key=sem_key, source=source)
         snapshot = GradeSnapshot(
             semester_key=sem_key,
@@ -1856,7 +1891,7 @@ def _record_observation(username, snapshot, ts):
         if not has_persistent_binding(conn, username, locking=True)[0] or not check_grade_alert_membership(conn, username)[0]:
             return {'observed': False, 'new_count': 0, 'fanout': 0}
         detected, _ = diff_snapshot_and_queue_delivery(
-            conn, username, snapshot, now_ts=ts, notify_self=False,
+            conn, username, snapshot, now_ts=ts, foreground=True,
         )
         fanout = enqueue_fanout_for_detected(conn, username, sem_key, detected, now_ts=ts)
         return {'observed': True, 'new_count': len(detected), 'fanout': fanout}

@@ -718,6 +718,25 @@ test('invalid code stays local and a non-JSON failure does not blame the code', 
     h.context.resetGradeAlertsForAccountSwitch();
 });
 
+test('enable displays a 503 from the grade service and keeps the verified draft for retry', async () => {
+    const h = createGradeAlertsHarness();
+    const message = '提醒未开启。教务系统未返回有效的成绩页面，请稍后重试。验证码有效期内可直接重试。';
+    h.context.fetch = async url => url === '/api/grade-alerts/enable'
+        ? { status: 503, ok: false, json: async () => ({ ok: false, code: 'BASELINE_UNAVAILABLE', message }) }
+        : { json: async () => ({ ok: true, state: 'off' }) };
+    h.context.mountGradeAlerts();
+    await new Promise(resolve => setTimeout(resolve, 15));
+    h.openModal();
+    h.nodes.get('grade-alerts-email').value = 'student@example.com';
+    h.nodes.get('grade-alerts-code').value = '012345';
+    h.nodes.get('grade-alerts-consent').checked = true;
+    await h.context.gradeAlertsSubmitEnable();
+    assert.equal(h.nodes.get('grade-alerts-form-error').textContent, message);
+    assert.equal(h.nodes.get('grade-alerts-code').value, '012345');
+    assert.equal(h.nodes.get('grade-alerts-consent').checked, true);
+    h.context.resetGradeAlertsForAccountSwitch();
+});
+
 test('enable error preserves user input and account switch clears modal, draft and cooldown', async () => {
     const harness = createGradeAlertsHarness();
     harness.context.fetch = async (url, options = {}) => {
