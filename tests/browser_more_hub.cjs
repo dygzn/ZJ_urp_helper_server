@@ -55,14 +55,17 @@ async function withMore(browser, {chat=false,member=true,admin=false,temporary=f
                 // Only the simulated read receipts are accepted. No account mutation or submission.
                 return ok({success:/^\/api\/announcements\/\d+\/read$/.test(pathname)});
             }
+            // 聊天开启时模拟新版合并摘要，关闭时仍覆盖旧服务端的全量回退。
+            const announcement_summary = chat && request.headers()['x-announcement-summary'] === '1'
+                ? {success:true, unread_count:2, preview:{id:news[1].id, title:news[1].title}} : undefined;
             switch (pathname) {
             case '/api/check_bind':
                 return ok({bound:true,username,temporary,expires_at:clock.getTime()/1000+600,show_admin_entry:admin});
             case '/api/urgent_event': return ok({event:null});
-            case '/api/announcements': return ok({announcements:news});
+            case '/api/announcements': return ok(announcement_summary ? {announcement_summary} : {announcements:news});
             case '/api/member/status': return ok({data:status});
             case '/api/member/orders': return ok({orders:[]});
-            case '/api/chat/unread': return ok({data:{enabled:true,viewer_key:'demo-user',latest_id:2}});
+            case '/api/chat/unread': return ok({data:{enabled:true,viewer_key:'demo-user',latest_id:2}, announcement_summary});
             case '/api/chat/bootstrap': return ok({data:{
                 settings:{enabled:true,max_length:500,max_lines:12},viewer:{viewer_key:'demo-user',mute:{active:false}},
                 context:'offline',messages:[],next_after_id:2,latest_id:2,history_version:1,
@@ -197,6 +200,17 @@ async function checkAccount(page, more, temporary) {
 }
 
 async function checkAnnouncements(page, more, writes) {
+    const requests = [];
+    const collect = request => {
+        const path = new URL(request.url()).pathname;
+        if (['/api/chat/unread', '/api/announcements'].includes(path)) {
+            requests.push([path, request.headers()['x-announcement-summary']]);
+        }
+    };
+    page.on('request', collect);
+    await page.evaluate(() => URP.announcements.loadAnnouncementIndicator());
+    assert.deepEqual(requests, [['/api/chat/unread', '1']]);
+    assert.equal(await page.evaluate(() => URP.store.getState().announcementItems.length), 0);
     const trigger = more.locator('#announcement-trigger');
     const preview = trigger.locator('.mh-preview');
     const count = trigger.locator('.mh-count');
@@ -207,6 +221,8 @@ async function checkAnnouncements(page, more, writes) {
     assert.deepEqual(writes,[]);
     await trigger.click();
     await modal.getByText('最新公告正文').waitFor();
+    page.off('request', collect);
+    assert.deepEqual(requests[1], ['/api/announcements', undefined]);
     assert.equal(await modal.locator('#announcement-next').innerText(), '下一条未读');
     await count.filter({hasText:'1'}).waitFor();
     await escape(page,modal,trigger);

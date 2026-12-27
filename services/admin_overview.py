@@ -2,10 +2,12 @@
 from collections import Counter
 from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP, localcontext
+from functools import lru_cache
 from itertools import chain, groupby
 import logging
 
 from services import chat_service, urp_routing_store
+from services.stats_rollup import stats_snapshot, table_blocks
 from services.config_service import get_urp_routing
 from services.member_service import _payment_amount, beijing_datetime
 
@@ -87,23 +89,41 @@ def _reports(conn):
     """, (chat_service.ROOM,)).fetchone()['total']
 
 
-def _add_day(days, day, value):
-    previous = days.get(day, Decimal(0))
-    days[day] = previous + value if previous is not None and value is not None else None
+def _add_amount(totals, key, value):
+    previous = totals.get(key, Decimal(0))
+    totals[key] = previous + value if previous is not None and value is not None else None
 
 
-def _costs(conn, sql, earliest, now):
-    """只按实际记账日归集，不读领取凭证、提现，也不触发补发。"""
-    days, undated = {}, 0
-    for row in conn.execute(sql):
-        at = beijing_datetime(row['create_time'])
+@lru_cache(maxsize=128)
+def _cost_block(rows, earliest, today):
+    """只汇总已结束的记账日。当天和未来的记录仍以本次快照的精确时间判断。"""
+    closed, current, undated = {}, [], 0
+    for raw_time, amount in rows:
+        at = beijing_datetime(raw_time)
         if at is None:
             undated += 1
-        elif earliest <= at <= now:
-            # 邀请活动可配置零奖励，支付订单必须为正数。
-            value = Decimal(0) if str(row['amount']) in ('0', '0.0', '0.00') else _amount(row['amount'])
-            _add_day(days, at.date(), value)
-    # 无法把漏记日期的支出归入任何区间，不能将已知部分当作全部支出。
+        elif at >= earliest:
+            value = Decimal(0) if str(amount) in ('0', '0.0', '0.00') else _amount(amount)
+            if at < today:
+                _add_amount(closed, at.date(), value)
+            else:
+                current.append((at, value))
+    return closed, current, undated
+
+
+def _costs(conn, sql, earliest, now, boundary):
+    days, undated = {}, 0
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    for block in table_blocks(conn, sql, ('create_time', 'amount')):
+        closed, current, missing = _cost_block(block, earliest, today)
+        undated += missing
+        for day, amount in closed.items():
+            _add_amount(days, day, amount)
+        for at, value in current:
+            if at <= now:
+                _add_amount(days, at.date(), value)
+            else:
+                boundary[0] = min(boundary[0], at)
     return (None if undated else days), undated
 
 
@@ -119,13 +139,13 @@ def _sum_days(days, start, stop):
     return total
 
 
-def _financials(conn, receipts, undated_orders, starts, earliest, now):
+def _financials(conn, receipts, undated_orders, starts, earliest, now, boundary):
     """同一份逐日账目汇总当期和对照期。截止昨日的两个完整周不含今天。"""
     commissions, undated_commissions = _optional(
-        _costs, conn, 'SELECT amount, create_time FROM invitation_earnings', earliest, now
+        _costs, conn, 'SELECT create_time, amount FROM invitation_earnings', earliest, now, boundary
     ) or (None, None)
     bonuses, undated_rewards = _optional(
-        _costs, conn, 'SELECT amount, create_time FROM invitation_milestone_rewards', earliest, now
+        _costs, conn, 'SELECT create_time, amount FROM invitation_milestone_rewards', earliest, now, boundary
     ) or (None, None)
 
     def interval(start, stop):
@@ -157,7 +177,33 @@ def _financials(conn, receipts, undated_orders, starts, earliest, now):
     }
 
 
-def _payments(conn, today, week, now):
+@lru_cache(maxsize=256)
+def _order_block(rows, earliest, today):
+    """对比原始字段复用历史分块。只保留早期付款人和近期分日小计，不能按日期字符串求最小值。"""
+    prior, unknown, closed, current = set(), Counter(), {}, []
+    for name, raw_time, amount, level in rows:
+        at = beijing_datetime(raw_time)
+        if at is None:
+            unknown[name] += 1
+        elif at < earliest:
+            prior.add(name)
+        else:
+            value = _amount(amount)
+            level = level if level in ('basic', 'advanced') else 'other'
+            if at >= today:
+                current.append((at, name, level, value))
+                continue
+            day = at.date()
+            if day not in closed:
+                closed[day] = Counter(), Counter(), {}
+            buyers, counts, amounts = closed[day]
+            buyers[name] += 1
+            counts[level] += 1
+            _add_amount(amounts, level, value)
+    return prior, unknown, closed, current
+
+
+def _payments(conn, today, week, now, boundary):
     starts = {'today': today, 'week': week, 'month': today.replace(day=1)}
     earliest = min(starts['month'], today - timedelta(days=14))
     groups = {
@@ -165,36 +211,41 @@ def _payments(conn, today, week, now):
         for key in starts
     }
     customers = {key: Counter() for key in starts}
-    first, undated, receipts = {}, Counter(), {}
-    # 只读一次已付订单。历史最早支付需按北京时间比较，不能对混有时区的字符串直接取 MIN。
-    for row in conn.execute("SELECT username, pay_time, amount, member_type FROM orders WHERE status = 'paid'"):
-        name = row['username']
-        at = beijing_datetime(row['pay_time'])
-        if at is None:
-            undated[name] += 1
-            continue
-        if at > now:
-            continue
-        first[name] = min(first.get(name, at), at)
-        if at < earliest:
-            continue
-        level = row['member_type'] if row['member_type'] in ('basic', 'advanced') else 'other'
-        value = _amount(row['amount'])
-        _add_day(receipts, at.date(), value)
-        for key, start in starts.items():
-            if at >= start:
-                customers[key][name] += 1
-                bucket = groups[key][level]
-                bucket['orders'] += 1
-                total = bucket['amount']
-                bucket['amount'] = total + value if total is not None and value is not None else None
+    prior, first, undated, receipts = set(), {}, Counter(), {}
 
-    result = _financials(conn, receipts, sum(undated.values()), starts, earliest, now)
+    def merge(day, buyers, counts, amounts):
+        for name in buyers:
+            first[name] = min(first.get(name, day), day)
+        for amount in amounts.values():
+            _add_amount(receipts, day, amount)
+        for key, start in starts.items():
+            if day < start.date():
+                continue
+            customers[key].update(buyers)
+            for level, orders in counts.items():
+                bucket = groups[key][level]
+                bucket['orders'] += orders
+                _add_amount(bucket, 'amount', amounts[level])
+
+    sql = "SELECT username, pay_time, amount, member_type FROM orders WHERE status = 'paid'"
+    for block in table_blocks(conn, sql, ('username', 'pay_time', 'amount', 'member_type')):
+        old, missing, closed, current = _order_block(block, earliest, today)
+        prior.update(old)
+        undated.update(missing)
+        for day, summary in closed.items():
+            merge(day, *summary)
+        for at, name, level, value in current:
+            if at <= now:
+                merge(at.date(), {name: 1}, {level: 1}, {level: value})
+            else:
+                boundary[0] = min(boundary[0], at)
+
+    result = _financials(conn, receipts, sum(undated.values()), starts, earliest, now, boundary)
     for key, start in starts.items():
         buyers = customers[key]
         # 区间内多次付费也只分组一次。无法排除更早有支付记录时，不将其认作首付。
-        repeat = sum(first[name] < start for name in buyers)
-        unknown = sum(name in undated and first[name] >= start for name in buyers)
+        repeat = sum(name in prior or first[name] < start.date() for name in buyers)
+        unknown = sum(name in undated and name not in prior and first[name] >= start.date() for name in buyers)
         levels = groups[key]
         count = sum(level['orders'] for level in levels.values())
         amounts = [level['amount'] for level in levels.values()]
@@ -309,19 +360,37 @@ def _routing(now):
 
 
 def admin_overview(conn, now):
+    with stats_snapshot(conn) as snapshot:
+        return _overview(conn, now, snapshot)
+
+
+def _overview(conn, now, snapshot):
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     week = today - timedelta(days=6)
     with localcontext() as context:
         context.prec = 56  # 金额字段最多 32 位，另为累加和均价预留精度。
-        payments, paid = _optional(_payments, conn, today, week, now) or (None, None)
+        # 同一数据库版本也要处理跨日、时钟回拨、现有记录到达记账时点。
+        previous = snapshot.get('sales')
+        if previous and previous[0] <= now < previous[1]:
+            payments, paid = previous[2:]
+        else:
+            boundary = [today + timedelta(days=1)]
+            payments, paid = _optional(_payments, conn, today, week, now, boundary) or (None, None)
+            if (payments and payments['undated_commissions'] is not None
+                    and payments['undated_rewards'] is not None):
+                snapshot['sales'] = now, boundary[0], payments, paid
         withdrawals, amount = _optional(_withdrawals, conn) or (None, None)
+    if 'feedback' not in snapshot:
+        feedback = _optional(_feedback, conn)
+        if feedback is not None:
+            snapshot['feedback'] = feedback
     return {
         'date': today.date().isoformat(),
         'generated_at': now.isoformat(timespec='seconds'),
         'payments': payments,
         'membership_week': _optional(_membership_week, conn, week, now, paid),
         'tasks': {
-            'feedback': _optional(_feedback, conn),
+            'feedback': snapshot.get('feedback'),
             'withdrawals': withdrawals,
             'withdrawal_amount': amount,
             'reports': _optional(_reports, conn),

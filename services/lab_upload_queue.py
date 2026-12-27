@@ -248,7 +248,7 @@ def _serialize_task(row):
     }
 
 
-def _recover_stale_active_slot(conn, slot, now_sec, now_ms):
+def _recover_stale_active_slot(conn, slot, now_sec, now_ms, cleanup_after_commit):
     row = conn.execute(
         'SELECT * FROM lab_upload_tasks WHERE active_slot = ?',
         (slot,),
@@ -270,7 +270,7 @@ def _recover_stale_active_slot(conn, slot, now_sec, now_ms):
             ),
         ).rowcount
         if updated:
-            _cleanup_staging_dir(row['staging_relpath'])
+            cleanup_after_commit.append(row['staging_relpath'])
             return None
     elif status == 'queued':
         age_sec = (now_ms - int(row['created_at'])) / 1000.0
@@ -289,7 +289,7 @@ def _recover_stale_active_slot(conn, slot, now_sec, now_ms):
                 (code, msg, detail, now_ms, now_ms, row['task_id']),
             ).rowcount
             if updated:
-                _cleanup_staging_dir(row['staging_relpath'])
+                cleanup_after_commit.append(row['staging_relpath'])
                 return None
     return row
 
@@ -393,12 +393,12 @@ def enqueue_upload_task(
 
     staging_relpath = _write_staging_files(task_id, data, attachment_bytes)
     duplicate_conflict = False
+    cleanup_after_commit = []
     created = None
     try:
         with get_db() as conn:
-            existing = _recover_stale_active_slot(conn, slot, now_sec, now_ms)
+            existing = _recover_stale_active_slot(conn, slot, now_sec, now_ms, cleanup_after_commit)
             if existing is not None:
-                _cleanup_staging_dir(staging_relpath)
                 raise LabUploadInProgress(IN_PROGRESS_MESSAGE, task=_serialize_task(existing))
             try:
                 conn.execute(
@@ -441,6 +441,8 @@ def enqueue_upload_task(
         _cleanup_staging_dir(staging_relpath)
         raise
 
+    for old_path in cleanup_after_commit:
+        _cleanup_staging_dir(old_path)
     if duplicate_conflict:
         _cleanup_staging_dir(staging_relpath)
         # 在独立新事务中查询最新活跃任务，避免 MySQL REPEATABLE READ 读到旧快照返回 None。
@@ -881,6 +883,7 @@ def cleanup_stale_tasks_and_staging(*, now=None):
     recovered = 0
     removed_dirs = 0
     pruned_rows = 0
+    cleanup_after_commit = []
 
     with get_db() as conn:
         # 1. 回收租约过期的 uploading 任务（绝不自动重发，置为 unverified）
@@ -904,7 +907,7 @@ def cleanup_stale_tasks_and_staging(*, now=None):
             ).rowcount
             if updated:
                 recovered += 1
-                _cleanup_staging_dir(row['staging_relpath'])
+                cleanup_after_commit.append(row['staging_relpath'])
 
         # 2. 回收超时排队任务或确认已退出的本机临时任务原进程
         queued_cutoff_ms = now_ms - QUEUED_TTL_SECONDS * 1000
@@ -935,7 +938,7 @@ def cleanup_stale_tasks_and_staging(*, now=None):
             ).rowcount
             if updated:
                 recovered += 1
-                _cleanup_staging_dir(row['staging_relpath'])
+                cleanup_after_commit.append(row['staging_relpath'])
 
         # 3. 清理超过保留期的终态任务记录
         retention_cutoff_ms = now_ms - TASK_RETENTION_SECONDS * 1000
@@ -951,6 +954,10 @@ def cleanup_stale_tasks_and_staging(*, now=None):
                 "SELECT staging_relpath FROM lab_upload_tasks WHERE status IN ('queued', 'uploading') AND staging_relpath != ''"
             ).fetchall()
         }
+
+    # 文件删除可能阻塞。提交成功后再执行，回滚时保留仍可用的原任务文件。
+    for relpath in cleanup_after_commit:
+        _cleanup_staging_dir(relpath)
 
     # 4. 扫描并清理孤儿或超时的暂存文件/目录
     if STAGING_ROOT.is_dir():

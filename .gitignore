@@ -1,6 +1,7 @@
 # Local runtime configuration and user data
 /data/
 /user_data/
+/static/releases/
 vpn_cookie.json
 .env
 .env.*
@@ -34,6 +35,28 @@ Thumbs.db
 /docs/
 /scripts/
 /tests/*
+!/tests/test_mysql_pool.py
+!/tests/test_sqlite_maintenance.py
+!/tests/test_grade_sql_performance.py
+!/tests/bench_grade_sql.py
+!/tests/bench_sqlite_concurrency.py
+!/tests/bench_sqlite_requests.py
+!/tests/bench_mysql_pool.py
+!/tests/test_grade_scheduler_performance.py
+!/tests/test_indicator_poll.py
+!/tests/test_indicator_poll.js
+!/tests/test_stats_rollup.py
+!/tests/bench_grade_scheduler.py
+!/tests/bench_admin_reads.py
+!/tests/bench_indicator_poll.py
+!/tests/test_exam_cache_publication.py
+!/tests/test_calendar_snapshot.py
+!/tests/test_calendar_snapshot.js
+!/tests/test_classroom_cache.py
+!/tests/test_grade_reads.py
+!/tests/test_read_pool.py
+!/tests/bench_read_paths.py
+!/tests/browser_lazy_pages.cjs
 !/tests/test_app_error_handling.py
 !/tests/test_course_selection_ui.js
 !/tests/test_home_events.js

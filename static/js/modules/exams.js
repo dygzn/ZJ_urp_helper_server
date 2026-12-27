@@ -4,6 +4,7 @@ import { rememberBoundUsername } from './auth.js';
 import { loadSchedule, setDetailDayAction } from './schedule.js';
 import { closeUiModal, focusUiElement, openUiModal, showUiToast } from './ui.js';
 import { currentSemesterStartValue } from './calendar.js';
+import { readCalendarSnapshot } from './calendar-snapshot.js';
 const resources = pageResources('exams');
 const examPanel = pageResources('schedule-exam-list');
 let examView = null;
@@ -229,10 +230,7 @@ export async function loadExams(autoFetched = false, owner = resources) {
     else if (!autoFetched) contentDiv.innerHTML = '<div class="loading">加载中</div>';
 
     try {
-        const response = await operation.wait(owner.api.request('/api/exams', {
-            signal: request.signal, cache: 'no-store',
-        }));
-        const data = await operation.wait(response.json());
+        const data = await operation.wait(readCalendarSnapshot(owner, request, '/api/exams', autoFetched));
         if (!request.isCurrent() || generation !== state.academicCacheGeneration) return;
         if (!data.success) throw new Error(data.message || '读取考试安排失败，请重试。');
 

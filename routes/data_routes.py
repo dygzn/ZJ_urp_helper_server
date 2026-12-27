@@ -10,6 +10,7 @@ from auth import require_login, require_binding, require_member, require_grade_l
 from urp.login import URPSessionExpiredError
 from urp.query import GradeAccessDeniedError, GradeEvaluationRequiredError, GradePageError
 from database import get_db
+from services.calendar_snapshot import calendar_version, complete_calendar_read
 from services.config_service import get_config
 from services.urp_service import (
     get_urgent_event, get_schedule, get_exams, is_calendar_cache_stale,
@@ -335,12 +336,46 @@ def api_study_rooms(user):
     return jsonify(success=True, data=data, account=username), 200, {'Cache-Control': 'no-store'}
 
 
+def _calendar_response(user, kind, read):
+    """仅在绑定检查之后处理可选校验头。导出、按周请求仍返回完整结果。"""
+    try:
+        config = get_config()
+        requested = request.headers.get('X-Calendar-Version')
+        version = None
+        if requested and not request.args and request.headers.get('X-Include-Study') != '1':
+            version = calendar_version(user, kind, config)
+        unchanged = bool(version and requested == version)
+        if unchanged:
+            payload = dict(success=True, unchanged=True, account=user['username'])
+        else:
+            payload = read(config)
+            if isinstance(payload, tuple):  # 导出自习失败，保留原错误状态码。
+                return payload
+        if unchanged and kind == 'exams':
+            # 单文件原子发布，命中时以本次 stat 为读取点，沿用请求内学期快照。
+            payload['version'] = version
+        elif version:
+            # 课表跨多个文件。并发发布或切换学期时重读一次，不签发可复用版本。
+            complete = unchanged or complete_calendar_read(user['username'], payload.get('data', payload))
+            latest = get_config(fresh=True)
+            if version != calendar_version(user, kind, latest):
+                payload = read(latest)
+            elif complete:
+                payload['version'] = version
+        response = jsonify(payload)
+        if requested:
+            response.headers['Cache-Control'] = 'private, no-store'
+        return response
+    except Exception as e:
+        return jsonify({'success': False, 'message': str(e)})
+
+
 @data_bp.route('/api/schedule', methods=['GET'])
 @require_binding
 def api_schedule(user):
     week = request.args.get('week', type=int)
-    try:
-        config = get_config()
+
+    def read(config):
         schedule = get_schedule(user['username'], week, config, copy_schedule=False)
         schedule['cache_stale'] = is_calendar_cache_stale(user['username'], 'schedule', config)
         exams = get_exams(user['username'])
@@ -356,9 +391,9 @@ def api_schedule(user):
                 logging.exception('读取导出所需的自习计划失败')
                 return jsonify(success=False, message='暂时无法读取自习安排，请稍后重试导出。'), 503
 
-        return jsonify({'success': True, 'data': schedule, 'account': user['username']})
-    except Exception as e:
-        return jsonify({'success': False, 'message': str(e)})
+        return {'success': True, 'data': schedule, 'account': user['username']}
+
+    return _calendar_response(user, 'schedule', read)
 
 
 @data_bp.route('/api/update_schedule', methods=['POST'])
@@ -400,18 +435,17 @@ def api_historical_schedule(user):
 @data_bp.route('/api/exams', methods=['GET'])
 @require_binding
 def api_exams(user):
-    try:
+    def read(config):
         exams = get_exams(user['username'])
-        config = get_config()
-        return jsonify({
+        return {
             'success': True,
             'exams': exams,
             'account': user['username'],
             'semester_start': config.get('semester_start', ''),
             'cache_stale': is_calendar_cache_stale(user['username'], 'exams', config),
-        })
-    except Exception as e:
-        return jsonify({'success': False, 'message': str(e)})
+        }
+
+    return _calendar_response(user, 'exams', read)
 
 
 @data_bp.route('/api/update_exams', methods=['POST'])

@@ -27,6 +27,7 @@ from services.temporary_session_service import user_data_file, current_temporary
 from services.config_service import get_urp_routing, normalize_urp_url, save_json_file
 from services.urp_transport import configure_urp_transport
 from urp.session_store import load_user_cookies
+from services.grade_reads import read_grade_page
 
 # 共享请求头（评教相关）
 _EVAL_HEADERS_BASE = {
@@ -379,6 +380,8 @@ class URP_query:
     def __init__(self, url, account):
         self.url = normalize_urp_url(url)
         self.account = account
+        temporary = current_temporary_session(account)
+        self._session_id = temporary and temporary['session_id']
         self.x = requests.session()
         allowed_transports = None
         if get_urp_routing().get('transport') == 'auto':
@@ -437,13 +440,21 @@ class URP_query:
 
     # ==================== 成绩查询 ====================
 
+    def _grade_page(self, method, url, **options):
+        def fetch():
+            response = self._request(method, url, **options)
+            html = _response_text(response)
+            return html, _response_body_bytes(response, html)
+
+        return read_grade_page(self, method, url, options, fetch)
+
     def _fetch_score_html(self):
         """获取成绩总览页面 HTML"""
         if not hasattr(self, '_score_html'):
             score_url = f"{self.url}gradeLnAllAction.do?type=ln&oper=qbinfo&"
-            response = self._request('GET', score_url, verify=False, timeout=10)
-            self._score_html = _response_text(response)
-            self._score_html_bytes = _response_body_bytes(response, self._score_html)
+            html, body_bytes = self._grade_page('GET', score_url, verify=False, timeout=10)
+            self._score_html = html
+            self._score_html_bytes = body_bytes
         return self._score_html
 
     def _score_overview(self):
@@ -485,11 +496,10 @@ class URP_query:
     @_grade_read
     def score_current_semester(self):
         """查询本学期成绩"""
-        response = self._request('GET', f'{self.url}bxqcjcxAction.do', params={
+        html, body_bytes = self._grade_page('GET', f'{self.url}bxqcjcxAction.do', params={
             'mytype': 'bxqcj', 'yzxh': self.account
         }, verify=False, timeout=10)
-        html = _response_text(response)
-        soup = _parse_grade_page(html, current=True, body_bytes=_response_body_bytes(response, html))
+        soup = _parse_grade_page(html, current=True, body_bytes=body_bytes)
         _check_grade_markup(soup, html)
         return _parse_grade_courses(
             soup,
@@ -500,11 +510,10 @@ class URP_query:
     @_grade_read
     def score_failed(self):
         """查询不及格成绩，分为尚不及格和曾不及格"""
-        response = self._request('GET', f'{self.url}gradeLnAllAction.do', params={
+        html, body_bytes = self._grade_page('GET', f'{self.url}gradeLnAllAction.do', params={
             'type': 'ln', 'oper': 'bjg', 'yzxh': self.account
         }, verify=False)
-        html = _response_text(response)
-        soup = _parse_grade_page(html, body_bytes=_response_body_bytes(response, html))
+        soup = _parse_grade_page(html, body_bytes=body_bytes)
         _check_grade_markup(soup, html, failed_records=True)
 
         def parse_table(table):
@@ -549,9 +558,8 @@ class URP_query:
     @_grade_read
     def score_gpa(self):
         """查询学分绩点、学位绩点和学期绩点明细"""
-        response = self._request('GET', f'{self.url}gradeLnAllAction.do', params={'oper': 'queryXfjd'}, verify=False)
-        html = _response_text(response)
-        soup = _parse_grade_page(html, body_bytes=_response_body_bytes(response, html))
+        html, body_bytes = self._grade_page('GET', f'{self.url}gradeLnAllAction.do', params={'oper': 'queryXfjd'}, verify=False)
+        soup = _parse_grade_page(html, body_bytes=body_bytes)
         _check_grade_markup(soup, html)
         inputs = soup.find_all('input', style=re.compile(r'(?:^|;)\s*width\s*:\s*60px\s*(?:;|$)', re.I))
         details = self._parse_gpa_detail_tables(soup)
@@ -567,12 +575,10 @@ class URP_query:
     @_grade_read
     def get_exam_sessions(self, timeout=10):
         """获取考试成绩查询页面的所有学期及考试名称列表"""
-        response = self._request('GET', f'{self.url}cjSearchAction.do', params={
+        html, body_bytes = self._grade_page('GET', f'{self.url}cjSearchAction.do', params={
             'oper': 'getKscjList', 'yzxh': self.account
         }, verify=False, timeout=timeout)
-        response.raise_for_status()
-        html = _response_text(response)
-        soup = _parse_grade_page(html, body_bytes=_response_body_bytes(response, html))
+        soup = _parse_grade_page(html, body_bytes=body_bytes)
         _check_grade_markup(soup, html)
         semesters = []
         select = soup.find('select', {'name': 'jxzxjh'})
@@ -595,12 +601,10 @@ class URP_query:
     @_grade_read
     def score_resit(self, jxzxjh, ksbh, timeout=10):
         """查询指定考试的成绩"""
-        response = self._request('POST', f'{self.url}cjSearchAction.do', params={'oper': 'tjcx'}, data={
+        html, body_bytes = self._grade_page('POST', f'{self.url}cjSearchAction.do', params={'oper': 'tjcx'}, data={
             'jxzxjh': jxzxjh, 'ksbh': ksbh, 'yzxh': self.account
         }, verify=False, timeout=timeout)
-        response.raise_for_status()
-        html = _response_text(response)
-        soup = _parse_grade_page(html, body_bytes=_response_body_bytes(response, html))
+        soup = _parse_grade_page(html, body_bytes=body_bytes)
         _check_grade_markup(soup, html)
         return _parse_grade_courses(
             soup,
@@ -1277,7 +1281,13 @@ class URP_query:
 
     # ==================== 考试查询 ====================
 
-    def exam_cx(self):
+    def exam_cx(self, *, update=None):
+        from services.exam_cache_service import begin_exam_update
+
+        temporary = current_temporary_session(self.account)
+        if self._session_id != (temporary and temporary['session_id']):
+            raise RuntimeError('考试查询账号或会话已变更，请重新查询。')
+        update = update or begin_exam_update(self.account)
         headers = {
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
             'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6',
@@ -1290,7 +1300,8 @@ class URP_query:
                                params={'oper': 'getKsapXx', 'yzxh': self.account},
                                headers=headers, verify=False)
         response.raise_for_status()
-        soup = BeautifulSoup(_response_text(response), 'html.parser')
+        html = _response_text(response)
+        soup = BeautifulSoup(html, 'html.parser')
 
         exam_table = next(
             (t for t in soup.find_all('table')
@@ -1301,13 +1312,32 @@ class URP_query:
         if not exam_table:
             raise Exception("未找到考试安排表格，学校可能暂未开放考试查询")
 
+        invalid_table = '考试安排表格不完整，请稍后重试'
+        # BeautifulSoup 会自动补齐截断的标签，不能据此判断空表。
+        if not re.search(r'</table\s*>', html[html.find('考试名'):], re.I):
+            raise ValueError(invalid_table)
         exams_by_week = {}
+        header_cells = [th for th in exam_table.find_all('th') if th.find_parent('table') is exam_table]
+        unknown_rows = False
+        empty_notice = False
         # 行样式不决定是否为考试；只读取该表自己的行和直接单元格。
         for row in exam_table.find_all('tr'):
             if row.find_parent('table') is not exam_table:
                 continue
             cols = row.find_all('td', recursive=False)
+            if not cols and row.find('th', recursive=False):
+                continue
             if len(cols) < 10:
+                notice = ''.join(row.stripped_strings)
+                if re.fullmatch(
+                    r'(?:(?:暂无|没有|未找到|未查询到|查无|无)(?:相关|任何)?(?:考试安排|考试|记录|数据)'
+                    r'|共0条(?:记录)?|No items found)[。.!！]?', notice, re.I,
+                ):
+                    empty_notice = True
+                elif len(cols) > 1:
+                    raise ValueError(invalid_table)
+                else:
+                    unknown_rows = True
                 continue
             exam = {
                 '考试名': cols[0].get_text(strip=True),
@@ -1322,10 +1352,13 @@ class URP_query:
             }
             exam['位置'] = f"{exam['校区']}{exam['教学楼']}{exam['教室']}"
             week = exam['考试周次']
+            if not (exam['课程'] or exam['考试名']):
+                raise ValueError(invalid_table)
             exams_by_week.setdefault(week, []).append(exam)
 
-        with open(user_data_file(self.account, 'exams.json'), 'w', encoding='utf-8') as f:
-            json.dump(exams_by_week, f, ensure_ascii=False, indent=2)
+        if not exams_by_week and (unknown_rows or (not empty_notice and len(header_cells) < 10)):
+            raise ValueError(invalid_table)
+        update.publish(self.account, exams_by_week)
 
         return exams_by_week
 

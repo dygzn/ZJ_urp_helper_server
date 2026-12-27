@@ -9,6 +9,7 @@ from flask import jsonify, request
 
 from services.config_service import get_current_urp_url, normalize_urp_url, urp_url_fingerprint
 from services.grade_cache import load_grade_snapshot, save_grade_snapshot
+from services.grade_reads import GradeReadBusy
 from services.urp_service import check_login_status, flag_grade_session, mark_login_verified
 from urp.login import URPSessionExpiredError, _limit_login_deadline
 from urp.query import GradeAccessDeniedError, GradePageError
@@ -118,6 +119,11 @@ def run_grade_query(user, url, action, check_login, expired):
             observed_version = user_cookie_version(username, url)
             try:
                 response = action()
+            except GradeReadBusy as error:
+                # 等待本机名额超时不标废 Cookie、不触发换线重登。
+                if verified:
+                    return _unavailable(username, key, fallback_message=str(error))[0]
+                return _no_store(jsonify(success=False, retryable=True, message=str(error)))
             except (GradeAccessDeniedError, GradePageError, requests.RequestException) as error:
                 status = getattr(getattr(error, 'response', None), 'status_code', None)
                 if isinstance(error, GradeAccessDeniedError) or status == 403:
@@ -199,6 +205,9 @@ def run_wechat_grade_recovery(account, action, *, check_login=None):
                         int((time.monotonic() - start) * 1000),
                     )
                 return result, None
+            except GradeReadBusy as error:
+                return None, (jsonify(success=False, code='URP_UNAVAILABLE', retryable=True,
+                                      message=str(error)), 503)
             except (GradeAccessDeniedError, GradePageError, requests.RequestException) as error:
                 status = getattr(getattr(error, 'response', None), 'status_code', None)
                 if isinstance(error, GradeAccessDeniedError) or status == 403:

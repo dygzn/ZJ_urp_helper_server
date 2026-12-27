@@ -31,7 +31,8 @@ class ChatDatabaseTests(unittest.TestCase):
         original_get_db = database.get_db
         physical_config = database.get_database_config(self.target_config)
 
-        def target():
+        def target(config):
+            self.assertEqual(config, {'database': {'type': 'mysql'}})
             return original_get_db(self.target_config)
 
         def config_for(config=None):

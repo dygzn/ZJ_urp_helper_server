@@ -54,6 +54,19 @@ class UrpApp(Flask):
 
 app = UrpApp(__name__)
 configure_app_security(app)
+LOCAL_READ_POOL = os.environ.get('URP_WORKER_ROLE') == 'local'
+app.config['LOCAL_READ_POOL'] = LOCAL_READ_POOL
+# 与 deploy/local-reads.conf 保持一致。绑定检查会启动日更，必须留在主池。
+LOCAL_READ_PATHS = frozenset({
+    '/api/urgent_event', '/api/schedule', '/api/exams', '/api/classrooms',
+    '/api/wechat/urgent_event', '/api/wechat/schedule', '/api/wechat/exams',
+})
+if os.environ.get('URP_STATIC_RELEASES') == '1' and not LOCAL_READ_POOL:
+    from services.static_release import publish_assets
+    try:
+        app.config['ASSET_RELEASE'] = publish_assets(app.static_folder)
+    except OSError:
+        app.logger.exception('无法发布静态资源，继续使用原始静态目录')
 init_database_connections(app)
 init_login_rate_limiting(app)
 INDEX_QUERY_ALLOWLIST = ('page', 'invite')
@@ -61,7 +74,10 @@ INDEX_QUERY_ALLOWLIST = ('page', 'invite')
 
 @app.template_global()
 def static_versioned(filename):
-    """使用纳秒级修改时间生成静态资源版本，文件更新后立即生效。"""
+    """发布模式使用整棵资源树的内容版本，默认使用单个文件的纳秒修改时间。"""
+    release = app.config.get('ASSET_RELEASE')
+    if release and filename in release[1]:
+        return url_for('static', filename=f'releases/{release[0]}/{filename}')
     try:
         version = os.stat(os.path.join(app.static_folder, filename)).st_mtime_ns
     except OSError:
@@ -83,22 +99,30 @@ def initialize_database():
         print(f"教务线路状态库初始化失败: {e}")
 
 
-# 初始化数据库
-initialize_database()
+# 仅主池初始化或迁移数据库，读取池复用同机主池的文件与数据库。
+if not LOCAL_READ_POOL:
+    initialize_database()
 
 @app.before_request
 def snapshot_request_urp_url():
+    if LOCAL_READ_POOL and (request.method not in ('GET', 'HEAD', 'OPTIONS')
+                            or request.path not in LOCAL_READ_PATHS):
+        return jsonify(success=False, message='该服务仅支持本地查询'), 404
     if request.endpoint != 'static':
         get_current_urp_url()
 
 
 def start_background_workers():
     """在当前服务进程内启动后台守护线程（幂等，含按 PID 防重复保护）。"""
+    if LOCAL_READ_POOL:
+        return
     start_temporary_session_cleanup()
     from services.urp_route_probe import start_route_probes
     start_route_probes()
     from services.lab_upload_queue import start_lab_upload_worker
     start_lab_upload_worker()
+    from services.classroom_service import start_classroom_prebuild
+    start_classroom_prebuild()
 
 
 def _register_uwsgi_postfork():
@@ -129,7 +153,7 @@ _register_uwsgi_postfork()
 
 @app.before_request
 def ensure_temporary_session_cleanup():
-    if request.endpoint != 'static':
+    if not LOCAL_READ_POOL and request.endpoint != 'static':
         start_background_workers()
 
 # 注册今日活跃及近七日去重计数

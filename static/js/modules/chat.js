@@ -1,4 +1,4 @@
-import { setChatUnreadIndicator } from './announcements.js';
+import { registerChatIndicator, setChatUnreadIndicator } from './announcements.js';
 import { expireChatSession } from './auth.js';
 import { pageResources } from './lifecycle.js';
 import { state, store } from './store.js';
@@ -87,65 +87,36 @@ function disableChat() {
 
 export function initializeChatIndicators() {
     if (!byId('page-chat')) return;
-    let request = null;
-    const refresh = async () => {
-        if (request || !enabled || !eligible() || document.hidden || state.currentPage === 'chat') return;
-        const username = state.currentUsername;
-        const expiry = state.temporarySessionExpiresAt;
-        const controller = new AbortController();
-        request = controller;
-        const timeout = indicatorResources.setTimeout(() => controller.abort(), 10000);
-        try {
-            const response = await indicatorResources.fetch('/api/chat/unread', {
-                cache: 'no-store', signal: controller.signal,
-                headers: { 'X-Device-ID': apiClient.getDeviceId() },
-            });
-            const payload = await response.json();
-            if (controller.signal.aborted || !eligible() || username !== state.currentUsername
-                || expiry !== state.temporarySessionExpiresAt || state.currentPage === 'chat' || document.hidden) return;
+    const refreshAccount = registerChatIndicator({
+        shouldPoll: () => enabled && eligible() && state.currentPage !== 'chat',
+        apply(payload, status) {
             if (payload.code === 'CHAT_DISABLED' || payload.data?.enabled === false) {
                 disableChat();
-            } else if (payload.success) {
+            } else if (payload.success && payload.data) {
                 viewerKey = payload.data.viewer_key;
                 latestUnreadId = payload.data.latest_id || 0;
                 setUnread(latestUnreadId > seenId(viewerKey));
-            } else if (response.status === 401) {
+            } else if (status === 401) {
                 latestUnreadId = 0;
                 setUnread(false);
             }
-        } catch {
-            // The next scheduled status check can recover silently.
-        } finally {
-            indicatorResources.clearTimeout(timeout);
-            if (request === controller) request = null;
-        }
-    };
+        },
+    });
     const syncAccount = () => {
         const entry = byId('home-chat-entry');
         if (entry) entry.hidden = !enabled || !eligible();
         viewerKey = '';
         latestUnreadId = 0;
         setUnread(false);
-        request?.abort();
-        request = null;
-        refresh();
+        refreshAccount();
     };
     indicatorResources.addCleanup(store.subscribe((_value, key) => {
-        if (['currentUsername', 'isGuestMode', 'temporarySessionExpiresAt', 'chatSessionStale'].includes(key)) syncAccount();
-        if (key === 'currentPage' && state.currentPage === 'chat') {
-            request?.abort();
-            request = null;
-        }
+        if (['user', 'currentUsername', 'isGuestMode', 'temporarySessionExpiresAt', 'chatSessionStale'].includes(key)) syncAccount();
+        if (key === 'currentPage' && state.currentPage === 'chat') refreshAccount();
     }));
-    indicatorResources.listen(document, 'visibilitychange', () => {
-        if (document.hidden) request?.abort();
-        else refresh();
-    });
-    indicatorResources.listen(window, 'pageshow', refresh);
     indicatorResources.listen(window, 'storage', event => {
         if (event.key === seenPrefix + viewerKey) setUnread(eligible() && latestUnreadId > seenId(viewerKey));
     });
-    indicatorResources.setInterval(refresh, 60_000);
     syncAccount();
 }
 

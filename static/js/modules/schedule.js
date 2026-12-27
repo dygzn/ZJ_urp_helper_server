@@ -4,6 +4,7 @@ import { switchPage, focusCurrentPage } from './router.js';
 import { mountScheduleViews } from './schedule-views.js';
 import { pageResources } from './lifecycle.js';
 import { currentSemesterStartValue } from './calendar.js';
+import { readCalendarSnapshot } from './calendar-snapshot.js';
 import { closeUiModal, openUiModal, showUiToast } from './ui.js';
 import { SCHEDULE_MAX_WEEK, SCHEDULE_MIN_WEEK, animateScheduleHeight, animateScheduleSwipeTo, cancelScheduleTransition, ensureScheduleSwipePanels, getScheduleDataSource, getSchedulePanelElements, getScheduleSwipeElements, getScheduleSwipeWidth, getScheduleWeekPayload, initScheduleSwipe, resetScheduleSwipeGesture, scheduleSwipeGesture, setScheduleSwipeTransform } from './schedule-gestures.js';
 import { state } from './store.js';
@@ -265,11 +266,10 @@ export async function loadSchedule(week = null, autoFetched = false) {
         return;
     }
 
-    // 没有缓存，请求全量数据（不传 week 参数）
+    // 重新进入页面时先向服务器确认当前绑定和整学期数据版本。
     scheduleViews?.setStatus('loading');
     try {
-        const response = await operation.wait(resources.api.request('/api/schedule', { signal: request.signal }));
-        const data = await operation.wait(response.json());
+        const data = await operation.wait(readCalendarSnapshot(resources, request, '/api/schedule', autoFetched));
         if (!request.isCurrent() || generation !== state.academicCacheGeneration) return;
 
         if (data.success && data.account && data.account !== state.currentUsername) {

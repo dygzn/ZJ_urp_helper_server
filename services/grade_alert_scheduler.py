@@ -5,6 +5,7 @@
 """
 from dataclasses import dataclass
 from datetime import datetime
+from heapq import heapify, heappop, heappush
 import threading
 import logging
 import os
@@ -30,6 +31,7 @@ from services.grade_alert_service import (
     _now_dt,
     _now_epoch,
     _now_iso,
+    _schedule_file_mtime_ns,
     check_grade_alert_membership,
     current_semester_key,
     deliver_pending_emails,
@@ -289,89 +291,85 @@ def _apply_fetch_failure(username, exc, *, cfg, now_ts, lease, version, password
 
 
 def _select_sentinel_plan(conn, semester_key, *, sentinel_interval, now_ts, urp_url):
-    """按 (学期, 课程号, 课序号) 教学班做贪心集合覆盖并温热+LRU 轮换；无课表者按经核实 7 位前缀兜底。"""
+    """需要完整有序名单的调用仍返回列表。"""
+    return list(_iter_sentinel_plan(conn, semester_key, sentinel_interval=sentinel_interval,
+                                    now_ts=now_ts, urp_url=urp_url))
+
+
+def _iter_sentinel_plan(conn, semester_key, *, sentinel_interval, now_ts, urp_url):
+    """一次读完订阅和教学班。返回的迭代器只使用内存快照，查分期间无需持有连接。"""
     subs = conn.execute(
         "SELECT username, last_checked_at, last_sentinel_at, next_check_after "
         "FROM grade_alert_subscriptions WHERE state = 'active' AND baseline_ready = 1"
     ).fetchall()
-    eligible_subs = {}
-    for row in subs:
-        if _parse_iso_epoch(row['next_check_after']) <= now_ts:
-            eligible_subs[row['username']] = row
-    if not eligible_subs:
-        return []
-
-    course_rows = conn.execute(
-        'SELECT username, course_no, course_seq FROM grade_alert_courses WHERE semester_key = ?',
-        (semester_key,),
-    ).fetchall()
+    eligible = {
+        row['username']: (_parse_iso_epoch(row['last_checked_at']), _parse_iso_epoch(row['last_sentinel_at']))
+        for row in subs if _parse_iso_epoch(row['next_check_after']) <= now_ts
+    }
+    if not eligible:
+        return iter(())
 
     user_groups = {}
-    group_members = {}
-    users_with_courses = set()
-    for row in course_rows:
-        uname = row['username']
-        if uname not in eligible_subs or not row['course_no'] or not row['course_seq']:
-            continue
-        users_with_courses.add(uname)
-        gkey = f"tc:{semester_key}:{row['course_no']}:{row['course_seq']}"
-        user_groups.setdefault(uname, set()).add(gkey)
-        group_members.setdefault(gkey, set()).add(uname)
+    for row in conn.execute(
+        'SELECT username, course_no, course_seq FROM grade_alert_courses WHERE semester_key = ?',
+        (semester_key,),
+    ):
+        name = row['username']
+        if name in eligible and row['course_no'] and row['course_seq']:
+            key = f"tc:{semester_key}:{row['course_no']}:{row['course_seq']}"
+            user_groups.setdefault(name, set()).add(key)
 
-    # 缺失教学班课表者：按经核实的前 7 位学号前缀分组（不符合规则的由个人 TTL 保底覆盖）
-    for uname in eligible_subs:
-        if uname in users_with_courses:
-            continue
-        prefix_group = verified_class_group(uname)
-        if prefix_group:
-            user_groups.setdefault(uname, set()).add(prefix_group)
-            group_members.setdefault(prefix_group, set()).add(uname)
-
-    # 仅筛选距本组最近一次检查已超过 sentinel_interval 的待查组
-    due_groups = set()
-    for gkey, members in group_members.items():
-        latest_group_check = max(
-            (_parse_iso_epoch(eligible_subs[m]['last_checked_at']) for m in members),
-            default=0,
-        )
-        if now_ts - latest_group_check >= sentinel_interval:
-            due_groups.add(gkey)
-
-    if not due_groups:
-        return []
-
-    # 贪心集合覆盖 + 温热 Cookie 优先 + 最久未当哨兵 (LRU) 轮换
-    uncovered = set(due_groups)
-    chosen = []
-    remaining_candidates = set(user_groups.keys())
-    cookie_warm_cache = {}
-
-    def _is_warm(uname):
-        if uname not in cookie_warm_cache:
-            cookie_warm_cache[uname] = bool(urp_url and user_cookie_exists(uname, urp_url))
-        return cookie_warm_cache[uname]
-
-    while uncovered and remaining_candidates:
-        best_user = None
-        best_score = None
-        best_cover = None
-        for uname in sorted(remaining_candidates):
-            cover = user_groups[uname] & uncovered
-            if not cover:
+    # 只要有一名组员近期查过，整个教学班就还没到期。无课表者使用经核实的学号前缀。
+    due, recent = set(), set()
+    for name, (checked, _) in eligible.items():
+        if name not in user_groups:
+            prefix = verified_class_group(name)
+            if not prefix:
                 continue
-            last_sentinel = _parse_iso_epoch(eligible_subs[uname]['last_sentinel_at'])
-            # 分值排序：先轮换，再优化覆盖和热 Cookie，避免交叉选课者长期独占
-            score = (-last_sentinel, len(cover), 1 if _is_warm(uname) else 0)
-            if best_score is None or score > best_score:
-                best_score = score
-                best_user = uname
-                best_cover = cover
-        if best_user is None:
-            break
-        chosen.append(best_user)
-        uncovered -= best_cover
-        remaining_candidates.discard(best_user)
-    return chosen
+            user_groups[name] = {prefix}
+        target = due if now_ts - checked >= sentinel_interval else recent
+        target.update(user_groups[name])
+    due.difference_update(recent)
+    return _rank_sentinels(user_groups, eligible, due, urp_url)
+
+
+def _rank_sentinels(user_groups, eligible, uncovered, urp_url):
+    if not uncovered:
+        return
+    # 最久未轮换、覆盖最多、热 Cookie、学号升序。热度在第一次选人前固定。
+    heap = []
+    for name, groups in user_groups.items():
+        count = len(groups & uncovered)
+        if count:
+            warm = bool(urp_url and user_cookie_exists(name, urp_url))
+            heap.append((eligible[name][1], -count, -int(warm), name))
+    heapify(heap)
+    while heap and uncovered:
+        last, negative_count, warmth, name = heappop(heap)
+        covered = user_groups[name] & uncovered
+        if not covered:
+            continue
+        # 剩余覆盖数只会变小，旧分数是上界。队首失效才重排，命中即为本轮最优。
+        if negative_count != -len(covered):
+            heappush(heap, (last, -len(covered), warmth, name))
+            continue
+        uncovered.difference_update(covered)
+        yield name
+
+
+def _sync_schedule_if_changed(row, semester_key, app_config, now_ts, lease):
+    # 每轮核对全员文件版本（含删除转为 0），不依赖进程缓存或前台更新通知。
+    name = row['username']
+    if row['schedule_semester'] and row['schedule_mtime_ns'] == _schedule_file_mtime_ns(name):
+        # 换学期后保留原学期标记，清理一次旧索引即可，不能重标旧文件或删除成绩补录的课程。
+        if row['schedule_semester'] == semester_key or not row['has_old_courses']:
+            return
+    with get_db() as conn:
+        _begin_write(conn)
+        lease.verify(conn)
+        _lock_account_row(conn, name)
+        sync_user_courses_from_schedule(conn, name, config=app_config, now_ts=now_ts,
+                                        expected_version=row['version'])
 
 
 def _process_single_user_check(
@@ -605,17 +603,19 @@ def run_scheduler_tick(
             lease.verify(conn)
             conn.execute("UPDATE grade_alert_fanout_tasks SET status='expired', updated_at=? "
                          "WHERE status='pending' AND semester_key<>?", (ts, semester_key))
-            rows = conn.execute("SELECT username,last_checked_at,next_check_after FROM grade_alert_subscriptions "
-                                "WHERE state='active' AND baseline_ready=1 ORDER BY COALESCE(last_attempt_at,last_checked_at,''),username").fetchall()
+            rows = conn.execute(
+                "SELECT username,last_checked_at,next_check_after,version,schedule_mtime_ns,schedule_semester, "
+                "CASE WHEN schedule_semester<>? THEN EXISTS (SELECT 1 FROM grade_alert_courses c "
+                "WHERE c.username=s.username AND c.semester_key<>?) ELSE 0 END AS has_old_courses "
+                "FROM grade_alert_subscriptions s WHERE state='active' AND baseline_ready=1 "
+                "ORDER BY COALESCE(last_attempt_at,last_checked_at,''),username", (semester_key, semester_key),
+            ).fetchall()
         personal = []
         for row in rows:
             if _parse_iso_epoch(row['next_check_after']) > ts:
                 continue
             name = row['username']
-            with get_db() as conn:
-                _begin_write(conn)
-                lease.verify(conn)
-                sync_user_courses_from_schedule(conn, name, config=app_config, now_ts=now_ts)
+            _sync_schedule_if_changed(row, semester_key, app_config, now_ts, lease)
             if not row['last_checked_at'] or ts - _parse_iso_epoch(row['last_checked_at']) >= cfg.personal_ttl_seconds * factor:
                 personal.append(name)
         # 留出至少一个最久未查的个人名额，剩余先给到期定向复查。
@@ -628,10 +628,11 @@ def run_scheduler_tick(
             check(name, 'personal')
         if available():
             with get_db() as conn:
-                sentinels = _select_sentinel_plan(conn, semester_key,
+                sentinels = _iter_sentinel_plan(conn, semester_key,
                     sentinel_interval=cfg.sentinel_interval_seconds * factor, now_ts=_now_epoch(now_ts), urp_url=urp_url)
-            for name in sentinels:
-                if not available():
+            while available():
+                name = next(sentinels, None)
+                if name is None:
                     break
                 check(name, 'sentinel')
         if summary['fanout_enqueued']:

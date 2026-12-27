@@ -1,19 +1,28 @@
 """汇总持久化的原始课表和考试占用，不读取个人编辑或临时会话。"""
 
+import logging
 import os
 import re
+import threading
+import time
 import unicodedata
+from collections import defaultdict
 from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
 
 from constants import DATA_DIR
-from services.config_service import load_json_file, save_json_file
+from services.config_service import get_config, load_json_file, save_json_file
 from services.personal_schedule_service import CHINA, schedule_semester_key
 from services.urp_service import get_schedule_period_times
 
 _ROOT = Path('user_data')
 _CACHE = Path(DATA_DIR) / 'classrooms.json'
+_index_lock = threading.Lock()
+_cached_index = None
+_prebuild_lock = threading.Lock()
+_prebuild_pid = None
 _NON_CLASSROOM = re.compile(r'待定|未定|线上|在线|网课|网络|虚拟|校外|操场|体育场|体育馆|球场|游泳池|田径场|国交楼|国际交流楼')
 _EXAM_TIME = re.compile(r'(?<!\d)([01]?\d|2[0-3]):([0-5]\d)\s*[-–—~至]\s*([01]?\d|2[0-3]):([0-5]\d)(?!\d)')
 
@@ -166,20 +175,86 @@ def _build_index(config):
             'clocks': clocks, 'locations': dict(sorted((names[k], parts) for k, parts in aliases.items()))}
 
 
+def _prepare_index(snapshot):
+    """公共索引和校区覆盖信息一起发布，旧请求可以继续只读使用上一版。"""
+    locations = {name: tuple(parts) for name, parts in snapshot['locations'].items()}
+    coverage = defaultdict(set)
+    buildings = defaultdict(set)
+    for name, (campus, building, _) in locations.items():
+        if building:
+            buildings[campus].add(building)
+        days = snapshot['occupancy'].get(name, {})
+        coverage[campus].update(int(slot.split('-')[0]) for slot in days)
+    return MappingProxyType({
+        'key': tuple(snapshot['key']),
+        'updated_at': snapshot['updated_at'],
+        'retry_at': snapshot.get('retry_at', 0),
+        'available_weeks': tuple(snapshot['available_weeks']),
+        'clocks': tuple(tuple(map(tuple, periods)) for periods in snapshot['clocks']),
+        'occupancy': MappingProxyType({
+            name: MappingProxyType(days) for name, days in snapshot['occupancy'].items()
+        }),
+        'exams': MappingProxyType({
+            name: MappingProxyType({day: tuple(map(tuple, spans)) for day, spans in days.items()})
+            for name, days in snapshot['exams'].items()
+        }),
+        'locations': MappingProxyType(locations),
+        'coverage': MappingProxyType({campus: frozenset(weeks) for campus, weeks in coverage.items()}),
+        'campuses': tuple(sorted(campus for campus in coverage if campus)),
+        'buildings': MappingProxyType({campus: tuple(sorted(names)) for campus, names in buildings.items()}),
+    })
+
+
+def _cache_stamp():
+    try:
+        stat = _CACHE.stat()
+    except FileNotFoundError:
+        return None
+    return (_CACHE, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _fresh(snapshot, key, now):
+    # 学期刚切换时，首份课表可能还没落盘。
+    return snapshot['key'] == key and (bool(snapshot['occupancy']) or snapshot['retry_at'] > now.timestamp())
+
+
+def _read_index(stamp, key, now):
+    raw = load_json_file(_CACHE) if stamp is not None else None
+    if isinstance(raw, dict) and raw.get('key') == list(key):
+        try:
+            snapshot = _prepare_index(raw)
+            if _fresh(snapshot, key, now):
+                return snapshot
+        except (KeyError, TypeError, ValueError, AttributeError):
+            # 文件损坏或缺少字段，重新读取原始课表。
+            pass
+    return None
+
+
 def _index(config, now):
-    # 北京时间凌晨四点换日；跨学期立即失效。
-    key = [5, schedule_semester_key(config), (now - timedelta(hours=4)).date().isoformat()]
-
-    def fresh(snapshot):
-        if not isinstance(snapshot, dict) or snapshot.get('key') != key:
-            return False
-        # 学期刚切换时，首份课表可能还没落盘。
-        return bool(snapshot.get('occupancy')) or snapshot.get('retry_at', 0) > now.timestamp()
-
-    snapshot = load_json_file(_CACHE)
-    if fresh(snapshot):
+    # 北京时间凌晨四点换日；跨学期立即失效。每个进程只持有当前文件的一版。
+    global _cached_index
+    key = (5, schedule_semester_key(config), (now - timedelta(hours=4)).date().isoformat())
+    with _index_lock:
+        # 读前取版本，避免将旧内容标记为新文件。有效文件可直接读取，无需写权限。
+        stamp = _cache_stamp()
+        if _cached_index is not None and stamp == _cached_index[0]:
+            snapshot = _cached_index[1]
+            if _fresh(snapshot, key, now):
+                return snapshot
+        else:
+            snapshot = _read_index(stamp, key, now)
+            if snapshot is not None:
+                _cached_index = stamp, snapshot
+                return snapshot
+        _cached_index = None
+        stamp, snapshot = _load_or_build(config, key, now, stamp)
+        if stamp is not None:
+            _cached_index = stamp, snapshot
         return snapshot
 
+
+def _load_or_build(config, key, now, previous_stamp):
     _CACHE.parent.mkdir(parents=True, exist_ok=True)
     with _CACHE.with_suffix('.lock').open('a+b') as lock:
         if os.name == 'nt':
@@ -189,16 +264,50 @@ def _index(config, now):
         else:
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
-        # 其他 worker 可能已经在等待期间完成了汇总。
-        snapshot = load_json_file(_CACHE)
-        if fresh(snapshot):
-            return snapshot
+        # 持锁后重新检查其他进程的发布。
+        stamp = _cache_stamp()
+        if stamp != previous_stamp:
+            snapshot = _read_index(stamp, key, now)
+            if snapshot is not None:
+                return stamp, snapshot
         snapshot = _build_index(config)
         snapshot.update(key=key, updated_at=now.strftime('%Y-%m-%d %H:%M:%S'))
         if not snapshot['occupancy']:
             snapshot['retry_at'] = now.timestamp() + 300
+        prepared = _prepare_index(snapshot)
         save_json_file(_CACHE, snapshot)
-        return snapshot
+        return _cache_stamp(), prepared
+
+
+def _prebuild_loop():
+    while True:
+        now = datetime.now(CHINA)
+        target = now.replace(hour=4, minute=0, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        time.sleep((target - now).total_seconds())
+        try:
+            # 从未使用过空教室或自习的部署无需定时遍历用户目录。
+            if _CACHE.is_file():
+                _index(get_config(fresh=True), datetime.now(CHINA))
+        except Exception as exc:
+            # 文件异常可能包含账号目录，只记录异常类型。
+            logging.warning('空教室索引预构建失败（%s），查询时将重试', type(exc).__name__)
+
+
+def start_classroom_prebuild():
+    """主服务进程启动一次；只在北京时间 04:00 主动刷新，查询仍可同步重建。"""
+    global _prebuild_pid
+    with _prebuild_lock:
+        pid = os.getpid()
+        if _prebuild_pid == pid:
+            return
+        try:
+            threading.Thread(target=_prebuild_loop, name='classroom-prebuild', daemon=True).start()
+        except RuntimeError:
+            logging.exception('空教室索引预构建线程启动失败，查询时将重试')
+        else:
+            _prebuild_pid = pid
 
 
 def query_classrooms(config, week, day, start, end):
@@ -225,4 +334,4 @@ def query_classrooms(config, week, day, start, end):
                 occupied = [i + 1 for i in range(10) if mask & (1 << i)]
                 rooms.append({'name': name, 'occupied': occupied})
     return {'rooms': rooms, 'total': len(occupancy), 'updated_at': snapshot['updated_at'],
-            'available_weeks': snapshot['available_weeks']}
+            'available_weeks': list(snapshot['available_weeks'])}

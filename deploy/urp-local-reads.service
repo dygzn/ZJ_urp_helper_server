@@ -1,0 +1,18 @@
+[Unit]
+Description=URP local calendar reads
+After=urp-helper.service
+Wants=urp-helper.service
+PartOf=urp-helper.service
+
+[Service]
+User=urp-helper
+Group=urp-helper
+UMask=0077
+WorkingDirectory=/opt/urp-helper
+EnvironmentFile=/etc/urp-helper.env
+ExecStart=/opt/urp-helper/.venv/bin/gunicorn --env URP_WORKER_ROLE=local --config /opt/urp-helper/gunicorn.conf.py --workers 1 --worker-class gthread --threads 2 --bind 127.0.0.1:5051 --timeout 120 --access-logfile - --error-logfile - app:app
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

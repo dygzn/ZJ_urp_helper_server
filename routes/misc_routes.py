@@ -1,8 +1,9 @@
 """
 公告、反馈、主题路由
 """
+import re
 from datetime import datetime
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, current_app
 from database import get_db
 from auth import require_admin, require_binding
 from services.user_service import get_device_id
@@ -164,8 +165,44 @@ def admin_delete_announcement(announcement_id):
     return jsonify({'success': True, 'message': '公告删除成功'})
 
 
+def announcement_summary():
+    # 与正文列表相同的设备已读规则。一次查询保证标题和数量来自同一快照。
+    device_id = get_device_id()
+    try:
+        with get_db() as conn:
+            rows = conn.execute("""
+                SELECT a.id, a.title, a.create_time, r.announcement_id AS read_id
+                FROM announcements a LEFT JOIN user_read_announcements r
+                  ON r.announcement_id = a.id AND r.device_id = ?
+                WHERE a.is_active = 1 ORDER BY a.create_time DESC
+            """, (device_id,)).fetchall()
+    except Exception as error:
+        # 合并轮询时，公告读取失败不能覆盖聊天结果。
+        current_app.logger.warning('公告摘要读取失败 (%s)', type(error).__name__)
+        return {'success': False, 'message': '公告暂时不可用，请稍后重试。'}
+    unread = [row for row in rows if row['read_id'] is None]
+    first = (unread or rows)[0] if rows else None
+    summary = {
+        'success': True,
+        'unread_count': len(unread),
+        'preview': {'id': first['id'], 'title': first['title']} if first else None,
+    }
+    # 常规无时区 ISO 时间的字典序与页面一致。旧库混用时区或日期格式时，由客户端按原规则选择。
+    if len(rows) > 1 and (len({str(r['create_time'])[10:11] for r in rows}) > 1 or any(
+            not re.fullmatch(r'\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?)?', str(r['create_time']))
+            for r in rows)):
+        summary['items'] = [dict(id=r['id'], title=r['title'], create_time=r['create_time'],
+                                 is_read=r['read_id'] is not None) for r in rows]
+    return summary
+
+
 @misc_bp.route('/api/announcements', methods=['GET'])
 def get_announcements():
+    if request.headers.get('X-Announcement-Summary') == '1':
+        summary = announcement_summary()
+        return (jsonify(success=summary['success'], announcement_summary=summary),
+                200 if summary['success'] else 503, {'Cache-Control': 'private, no-store'})
+
     device_id = get_device_id()
 
     with get_db() as conn:
@@ -189,7 +226,9 @@ def get_announcements():
                 'never_show': bool(never_show)
             })
 
-    return jsonify({'success': True, 'announcements': announcements})
+    response = jsonify({'success': True, 'announcements': announcements})
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @misc_bp.route('/api/announcements/<int:announcement_id>/read', methods=['POST'])

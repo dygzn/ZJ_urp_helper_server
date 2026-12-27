@@ -1952,7 +1952,8 @@ class GradeAlertBackendTest(unittest.TestCase):
             source.close()
         grade_alert_service.deliver_pending_emails(now_ts=1200)
         @contextmanager
-        def target():
+        def target(config):
+            self.assertEqual(config, {'database': {'type': 'mysql'}})
             conn = sqlite3.connect(self.db_file)
             conn.row_factory = sqlite3.Row
             try:
@@ -1968,6 +1969,7 @@ class GradeAlertBackendTest(unittest.TestCase):
                  patch.object(database,'init_db'),patch.object(database,'get_db',side_effect=target):
                 ok, message, _ = database.migrate_sqlite_to_current_database(snapshot)
             self.assertFalse(ok,message)
+            self.assertIn('成绩提醒投递 ID 或 UID 冲突', message)
             self.assertEqual(self._row('deliveries')['status'],'sent')
             grade_alert_service.deliver_pending_emails(now_ts=1300)
             self.assertEqual(len(self.mailbox.sent),1)

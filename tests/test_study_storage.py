@@ -91,8 +91,12 @@ class StudyStorageTests(unittest.TestCase):
         def select_config(config=None):
             return physical if config is self.config else {'type': 'mysql'}
 
+        def target(config):
+            self.assertEqual(config, {'database': {'type': 'mysql'}})
+            return original(self.config)
+
         with (patch.object(database, 'get_database_config', side_effect=select_config),
-              patch.object(database, 'get_db', side_effect=lambda: original(self.config)),
+              patch.object(database, 'get_db', side_effect=target),
               patch.object(database, 'init_db')):
             success, message, _ = database.migrate_sqlite_to_current_database(str(source))
         self.assertTrue(success, message)

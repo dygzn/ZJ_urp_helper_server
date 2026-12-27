@@ -11,8 +11,10 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from datetime import datetime
+from weakref import WeakSet
 from flask import current_app, has_request_context, request
 from constants import DB_FILE
+from services import mysql_pool
 from services.config_service import get_config
 from services.credential_service import CredentialCipher
 
@@ -68,11 +70,25 @@ def _normalize_mysql_sql(sql):
 
 
 class MySQLConnectionAdapter:
-    def __init__(self, conn):
+    def __init__(self, conn, *, pooled=False):
         self.conn = conn
+        self._cursors = WeakSet() if pooled else None
+
+    def _cursor(self):
+        if self.conn is None:
+            raise RuntimeError('数据库事务已结束')
+        cursor = self.conn.cursor()
+        if self._cursors is not None:
+            self._cursors.add(cursor)
+        return cursor
+
+    def detach(self):
+        self.conn = None
+        for cursor in list(self._cursors):
+            cursor.close()
 
     def execute(self, sql, params=None):
-        cursor = self.conn.cursor()
+        cursor = self._cursor()
         normalized_sql = _normalize_mysql_sql(sql)
         try:
             cursor.execute(normalized_sql, params or ())
@@ -85,7 +101,7 @@ class MySQLConnectionAdapter:
             raise
 
     def executemany(self, sql, seq_of_params):
-        cursor = self.conn.cursor()
+        cursor = self._cursor()
         cursor.executemany(_normalize_mysql_sql(sql), seq_of_params)
         return cursor
 
@@ -102,7 +118,7 @@ class MySQLConnectionAdapter:
 def _connect_sqlite(db_config):
     path = db_config.get('sqlite_path') or DB_FILE
     parent = os.path.dirname(path)
-    if parent:
+    if parent and not os.path.isdir(parent):
         os.makedirs(parent, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
@@ -169,13 +185,43 @@ def init_database_connections(app):
 
 
 @contextmanager
+def _pooled_mysql(db_config):
+    def connect():
+        return _connect_mysql(db_config, ensure_database=False).conn
+
+    with mysql_pool.pool.connection(db_config['mysql'], connect) as raw:
+        adapter = MySQLConnectionAdapter(raw, pooled=True)
+        try:
+            yield adapter
+            adapter.detach()
+            raw.commit()
+        except BaseException:
+            # 断线时提交结果可能未知，保留原异常，不重连或重放。
+            adapter.conn = None
+            try:
+                raw.rollback()
+            except Exception:
+                pass
+            raise
+
+
+@contextmanager
 def get_db(config_override=None, *, ensure_database=False):
-    """每个调用块独立提交或回滚。同一请求内的顺序 SQLite 调用可复用连接。"""
+    """每个调用块独立提交或回滚。显式指定的 MySQL 目标和初始化连接不进入业务池。"""
     db_config = get_database_config(config_override)
     mysql = db_config['type'] == 'mysql'
-    can_reuse = (not mysql and config_override is None and not ensure_database
-                 and db_config.get('sqlite_path') != ':memory:' and has_request_context()
-                 and _REQUEST_DB in current_app.extensions)
+    if not mysql and config_override is None and mysql_pool.pool.configured:
+        mysql_pool.pool.drain()
+    if mysql and config_override is None and not ensure_database and mysql_pool.pool.size:
+        with _pooled_mysql(db_config) as conn:
+            yield conn
+        return
+    can_reuse = (not mysql and not ensure_database and db_config.get('sqlite_path') != ':memory:'
+                 and has_request_context() and _REQUEST_DB in current_app.extensions)
+    if can_reuse and config_override is not None:
+        # 自习等本地读取会传入同一份配置快照。只能借用本请求中已有且目标完全匹配的连接。
+        existing = request.environ.get(_REQUEST_DB)
+        can_reuse = existing is not None and existing[0] == db_config
     cache = request.environ if can_reuse else None
     # 取出空闲连接。嵌套的调用没有可复用连接时，会建立独立事务。
     idle = cache.pop(_REQUEST_DB, None) if cache is not None else None
@@ -874,6 +920,9 @@ def _create_indexes(conn):
         'CREATE INDEX idx_grade_alert_unsub_expires ON grade_alert_unsubscribe_tokens(expires_at)',
         'CREATE INDEX idx_grade_alert_fanout_due ON grade_alert_fanout_tasks(status, due_at)',
     ]
+    if isinstance(conn, sqlite3.Connection):
+        indexes.append("CREATE INDEX idx_grade_alert_baselines_cleanup "
+                       "ON grade_alert_baselines(updated_at) WHERE score<>''")
     for sql in indexes:
         _exec_ignore(conn, sql)
 
@@ -996,7 +1045,7 @@ def _migrate_plural_user_accounts(conn):
 def init_db(config_override=None, *, admin_username=None):
     """初始化当前配置指向的数据库表结构。"""
     db_config = get_database_config(config_override)
-    with get_db(config_override, ensure_database=True) as conn:
+    with get_db({'database': db_config}, ensure_database=True) as conn:
         _create_binding_archive_tables(conn, db_config['type'])
         _migrate_temporary_sessions(conn, db_config['type'])
         if db_config['type'] == 'mysql':
@@ -1048,7 +1097,7 @@ def init_db(config_override=None, *, admin_username=None):
     if admin_username:
         # 单独提交，升级准备失败也不会回滚其他用户的初始化。
         from services.admin_session_service import prepare_admin_upgrade
-        with get_db(config_override) as conn:
+        with get_db({'database': db_config}) as conn:
             conn.execute('CREATE TABLE IF NOT EXISTS admin_login_upgrades '
                          '(fingerprint VARCHAR(64) PRIMARY KEY)' + suffix)
             prepare_admin_upgrade(conn, admin_username)
@@ -1176,6 +1225,10 @@ def _create_lab_upload_tasks(conn, db_type):
     _exec_ignore(conn, 'CREATE UNIQUE INDEX idx_lab_upload_tasks_active_slot ON lab_upload_tasks(active_slot)')
     _exec_ignore(conn, 'CREATE INDEX idx_lab_upload_tasks_user_updated ON lab_upload_tasks(username, updated_at)')
     _exec_ignore(conn, 'CREATE INDEX idx_lab_upload_tasks_status_updated ON lab_upload_tasks(status, updated_at)')
+    _exec_ignore(conn, 'CREATE INDEX idx_lab_upload_claim ON lab_upload_tasks(status, worker_host, created_at)')
+    if not mysql:
+        _exec_ignore(conn, "CREATE INDEX idx_lab_upload_history_cleanup ON lab_upload_tasks(updated_at) "
+                           "WHERE status NOT IN ('queued', 'uploading')")
 
 
 def _create_wechat_account_bindings(conn, db_type):
@@ -1466,12 +1519,13 @@ def migrate_sqlite_to_current_database(sqlite_path=None):
 
     result = {}
     try:
-        init_db()
+        init_db({'database': db_config})
         source = sqlite3.connect(sqlite_path)
         source.row_factory = sqlite3.Row
         try:
             source.execute('BEGIN')
-            with get_db() as target:
+            # 导入与建表使用同一目标，长事务不占前台连接池的名额。
+            with get_db({'database': db_config}) as target:
                 _migrate_chat_tables(source, target, result)
                 for table, columns in MIGRATION_TABLES.items():
                     try:

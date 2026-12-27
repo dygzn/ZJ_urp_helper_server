@@ -6,9 +6,12 @@ const path = require('node:path');
 // separate integration coverage. No business logic is duplicated here.
 function readAppSource(only = null) {
     const directory = path.join(__dirname, '../../static/js/modules');
-    const files = only ? ['store', 'lifecycle', ...only] : ['store', 'lifecycle', 'ad', 'ui', 'more', 'navigation', 'auth', 'router',
+    const modules = only || ['ad', 'ui', 'more', 'navigation', 'auth', 'router',
         'schedule-time', 'schedule-gestures', 'schedule-views', 'schedule', 'home-agenda', 'home', 'exams', 'calendar', 'grade-alerts', 'grade-trend', 'grades', 'evaluation',
         'announcements', 'feedback', 'member', 'service'];
+    const files = ['store', 'lifecycle'];
+    if (modules.includes('schedule') || modules.includes('exams')) files.push('calendar-snapshot');
+    files.push(...modules);
     let source = `
 globalThis.AbortController ||= class {
     constructor() {

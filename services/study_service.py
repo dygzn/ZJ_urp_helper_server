@@ -117,22 +117,17 @@ class StudyContext:
     def __init__(self, snapshot, agenda, periods):
         self._breaks = [(a[1], b[0]) for a, b in zip(periods, periods[1:]) if 0 < b[0] - a[1] <= 15]
         self.updated_at = snapshot['updated_at']
-        self.available_weeks = snapshot['available_weeks']
+        self.available_weeks = list(snapshot['available_weeks'])
         self._agenda, self._own_exams, self.has_courses = agenda
         self._exams = snapshot['exams']
-        self._locations = {name: tuple(parts) for name, parts in snapshot['locations'].items()}
+        self._locations = snapshot['locations']
         self._occupancy = snapshot['occupancy']
         self.total = len(self._locations)
         self._clocks = snapshot['clocks']
         self._busy = {}
-        self._coverage = defaultdict(set)
-        buildings = defaultdict(set)
-        for name, (campus, building, _) in self._locations.items():
-            if building:
-                buildings[campus].add(building)
-            self._coverage[campus].update(int(slot.split('-')[0]) for slot in self._occupancy.get(name, {}))
-        self.campuses = sorted(campus for campus in self._coverage if campus)
-        self.buildings = {campus: sorted(names) for campus, names in buildings.items()}
+        self._coverage = {campus: set(weeks) for campus, weeks in snapshot['coverage'].items()}
+        self.campuses = list(snapshot['campuses'])
+        self.buildings = {campus: list(names) for campus, names in snapshot['buildings'].items()}
 
     def _room_events(self, week, day, campus='', building=''):
         own = defaultdict(list)
@@ -151,10 +146,10 @@ class StudyContext:
             identity = room_identity(room)
             if identity in own:
                 courses = _merge(courses + own[identity])
-            exams = self._exams.get(name, {}).get(key, [])
+            exams = self._exams.get(name, {}).get(key, ())
             personal = self._own_exams.get((week, day, identity))
             if personal:
-                exams = exams + personal
+                exams = exams + tuple(personal)
             covered = name in self._occupancy and week in self._coverage[room[0]]
             yield name, room, courses, exams, covered
 

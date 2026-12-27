@@ -5,30 +5,55 @@ import { closeUiModal, openUiModal } from './ui.js';
 const resources = pageResources('announcements');
 let initialized = false;
 let indicatorRequest = null;
+let chatIndicator = null;
+let announcementPreview = null;
+let announcementDevice = null;
+let summaryVersion = 0;
 let dialogLoadId = 0;
 let announcementUnreadCount = 0;
 let chatHasUnread = false;
 
 export const locallyReadAnnouncementIds = new Set();
 
+const indicatorsHidden = () => document.hidden || document.visibilityState === 'hidden';
+const readingAnnouncements = () => state.uiModalState.activeModal?.id === 'announcement-dialog';
+
+function cancelIndicatorRequest() {
+    indicatorRequest?.controller.abort();
+    indicatorRequest = null;
+}
+
 export function initializeAnnouncements() {
-    const refresh = () => {
-        if (document.visibilityState === 'hidden'
-            || state.uiModalState.activeModal?.id === 'announcement-dialog') return;
-        return loadAnnouncementIndicator();
-    };
     if (!initialized) {
         initialized = true;
-        resources.listen(document, 'visibilitychange', refresh);
-        resources.listen(window, 'pageshow', refresh);
-        resources.setInterval(refresh, 60_000);
+        resources.listen(document, 'visibilitychange', loadAnnouncementIndicator);
+        resources.listen(window, 'pagehide', cancelIndicatorRequest);
+        resources.listen(window, 'pageshow', loadAnnouncementIndicator);
+        resources.listen(window, 'offline', cancelIndicatorRequest);
+        resources.listen(window, 'online', loadAnnouncementIndicator);
+        resources.setInterval(loadAnnouncementIndicator, 60_000);
     }
-    return refresh();
+    return loadAnnouncementIndicator();
+}
+
+// 聊天未启用时不注册。换号或进入聊天室后，旧请求不能再更新聊天提示。
+export function registerChatIndicator(indicator) {
+    chatIndicator = indicator;
+    return () => {
+        const pending = indicatorRequest?.chat;
+        if (pending) cancelIndicatorRequest();
+        if (pending || indicator.shouldPoll()) loadAnnouncementIndicator();
+    };
 }
 
 export function updateAnnouncementIndicator(items = state.announcementItems) {
+    renderAnnouncementIndicator(items.filter(item => !item.is_read).length,
+        items.find(item => !item.is_read) || items[0]);
+}
+
+function renderAnnouncementIndicator(unreadCount, first) {
+    announcementPreview = first;
     const trigger = document.getElementById('announcement-trigger');
-    const unreadCount = items.filter(item => !item.is_read).length;
     trigger?.classList.toggle('has-unread', unreadCount > 0);
     trigger?.setAttribute('aria-label', unreadCount > 0
         ? `系统公告，${unreadCount} 条未读`
@@ -42,7 +67,6 @@ export function updateAnnouncementIndicator(items = state.announcementItems) {
     }
     const preview = document.getElementById('mobile-announcement-preview');
     if (preview) {
-        const first = items.find(item => !item.is_read) || items[0];
         preview.textContent = String(first?.title ?? '').trim();
         preview.hidden = !preview.textContent;
     }
@@ -72,26 +96,89 @@ export function rememberAnnouncements(items) {
     return state.announcementItems;
 }
 
-export function loadAnnouncementIndicator() {
-    if (indicatorRequest) return indicatorRequest;
-    const operation = resources.capture();
-    const initialLoadId = dialogLoadId;
-    indicatorRequest = (async () => {
+function announcementDeviceId() {
+    const device = getDeviceId();
+    if (announcementDevice !== null && announcementDevice !== device) {
+        locallyReadAnnouncementIds.clear();
+        state.announcementItems = [];
+        updateAnnouncementIndicator();
+    }
+    announcementDevice = device;
+    return device;
+}
+
+async function pollIndicators({ controller, chat, announcements, loadId }) {
+    const { signal } = controller;
+    const device = announcementDeviceId();
+    const headers = { 'X-Device-ID': device };
+    if (announcements) headers['X-Announcement-Summary'] = '1';
+    const options = { headers, cache: 'no-store', signal };
+    const stillCurrent = () => !signal.aborted && !indicatorsHidden() && device === getDeviceId();
+    let readCount = locallyReadAnnouncementIds.size;
+    let payload;
+    if (chat) {
+        // 聊天轮询的 401 仅清除聊天提示，不能触发全局 api:auth-expired。
+        const chatController = new AbortController();
+        const abortChat = () => chatController.abort();
+        signal.addEventListener('abort', abortChat, { once: true });
+        const timeout = resources.setTimeout(abortChat, 10_000);
         try {
-            const response = await operation.wait(resources.api.request('/api/announcements', {
-                headers: { 'X-Device-ID': getDeviceId() },
-                cache: 'no-store',
-            }));
-            const data = await operation.wait(response.json());
-            if (data.success && initialLoadId === dialogLoadId && state.uiModalState.activeModal?.id !== 'announcement-dialog') {
-                rememberAnnouncements(data.announcements || []);
-            }
-        } catch (error) {
-            if (error?.name === 'AbortError') return;
-            console.error('更新公告提示失败:', error);
+            const response = await resources.fetch('/api/chat/unread', { ...options, signal: chatController.signal });
+            payload = await response.json();
+            if (stillCurrent() && chatIndicator.shouldPoll()) chatIndicator.apply(payload, response.status);
+        } catch {
+            // 聊天请求超时或代理返回非 JSON 时，仍尝试独立读取公告。
+        } finally {
+            signal.removeEventListener('abort', abortChat);
+            resources.clearTimeout(timeout);
         }
-    })().finally(() => { indicatorRequest = null; });
-    return indicatorRequest;
+    }
+    const canUpdate = () => announcements && stillCurrent() && loadId === dialogLoadId && !readingAnnouncements();
+    if (!canUpdate()) return;
+    // 兼容旧服务端。未识别合并请求时仍通过原公告接口刷新。
+    if (!payload?.announcement_summary || readCount !== locallyReadAnnouncementIds.size) {
+        readCount = locallyReadAnnouncementIds.size;
+        const response = await resources.api.request('/api/announcements', options);
+        payload = await response.json();
+        if (!canUpdate()) return;
+    }
+    const summary = payload.announcement_summary;
+    if (summary?.success) {
+        // 请求期间确认的已读状态优先于先前生成的摘要。
+        if (readCount !== locallyReadAnnouncementIds.size) return;
+        if (!summary.items && summary.unread_count && locallyReadAnnouncementIds.has(summary.preview?.id)) return;
+        summaryVersion++;
+        if (Array.isArray(summary.items)) {
+            // 旧数据可能混合本地时间和不同时区的时间戳。使用和详情相同的浏览器排序。
+            rememberAnnouncements(summary.items);
+            return;
+        }
+        renderAnnouncementIndicator(summary.unread_count, summary.preview);
+    } else if (payload.success && Array.isArray(payload.announcements)) {
+        rememberAnnouncements(payload.announcements);
+    }
+}
+
+export function loadAnnouncementIndicator() {
+    if (indicatorsHidden()) return cancelIndicatorRequest();
+    const chat = Boolean(chatIndicator?.shouldPoll());
+    const announcements = !readingAnnouncements();
+    if (!chat && !announcements) return;
+    if (indicatorRequest) {
+        if (indicatorRequest.chat === chat && indicatorRequest.announcements === announcements
+            && indicatorRequest.loadId === dialogLoadId) {
+            return indicatorRequest.promise;
+        }
+        cancelIndicatorRequest();
+    }
+    const request = { controller: new AbortController(), chat, announcements, loadId: dialogLoadId };
+    indicatorRequest = request;
+    request.promise = pollIndicators(request).catch(error => {
+        if (error?.name !== 'AbortError') console.error('更新未读提示失败:', error);
+    }).finally(() => {
+        if (indicatorRequest === request) indicatorRequest = null;
+    });
+    return request.promise;
 }
 
 export async function openAnnouncementDialog() {
@@ -118,7 +205,6 @@ export async function loadAnnouncementsForDialog() {
     const fromMore = document.getElementById('mobile-announcement-slot')?.contains?.(
         document.getElementById('announcement-trigger')
     );
-    const preview = fromMore && (state.announcementItems.find(item => !item.is_read) || state.announcementItems[0]);
     const status = document.getElementById('announcement-dialog-status');
     const article = document.getElementById('announcement-dialog-article');
     const retry = document.getElementById('announcement-retry');
@@ -135,11 +221,18 @@ export async function loadAnnouncementsForDialog() {
     next.textContent = '下一条';
 
     try {
+        const device = announcementDeviceId();
+        const preview = fromMore && announcementPreview;
         const response = await operation.wait(resources.fetch('/api/announcements', {
-            headers: { 'X-Device-ID': getDeviceId() },
+            headers: { 'X-Device-ID': device }, cache: 'no-store',
         }));
         const data = await operation.wait(response.json());
         if (requestId !== dialogLoadId) return;
+        if (device !== announcementDeviceId()) {
+            status.textContent = '公告加载失败，请重试';
+            retry.hidden = false;
+            return;
+        }
         if (!data.success) throw new Error(data.message || '公告加载失败');
         const items = rememberAnnouncements(data.announcements || []);
         if (items.length === 0) {
@@ -196,17 +289,26 @@ export async function markAnnouncementRead(item) {
     const operation = resources.capture();
     if (item.is_read) return;
     try {
+        const device = getDeviceId();
+        if (device !== announcementDevice) return;
+        const previousVersion = summaryVersion;
         const response = await operation.wait(resources.fetch(`/api/announcements/${item.id}/read`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Device-ID': getDeviceId() },
+            headers: { 'Content-Type': 'application/json', 'X-Device-ID': device },
             body: JSON.stringify({ never_show: false }),
         }));
         const data = await operation.wait(response.json());
         if (!data.success) throw new Error(data.message || '标记已读失败');
+        if (device !== getDeviceId()) return;
         locallyReadAnnouncementIds.add(item.id);
         state.announcementItems.forEach(announcement => {
             if (announcement.id === item.id) announcement.is_read = true;
         });
+        // 弹窗关闭后若已收到更新的摘要，不能用旧列表覆盖新发布的公告。
+        if (previousVersion !== summaryVersion && !readingAnnouncements()) {
+            await indicatorRequest?.promise;
+            return loadAnnouncementIndicator();
+        }
         updateAnnouncementIndicator();
     } catch (error) {
         if (error?.name === 'AbortError') return;

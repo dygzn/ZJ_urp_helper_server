@@ -1074,12 +1074,30 @@ def get_urgent_event(username):
     }
 
 
+def _daily_exam_deferred(previous, now, semester):
+    if not isinstance(previous, dict):
+        return False
+    if previous.get('semester', semester) != semester:
+        return False
+    if previous.get('date') == now.date().isoformat() and previous.get('semester') == semester:
+        return True
+    retry_at = previous.get('retry_at')
+    return isinstance(retry_at, (int, float)) and now.timestamp() < retry_at
+
+
 def update_daily_exams(user):
     """刷新当日考试缓存，维持账号和临时会话之间的数据隔离。"""
+    from services.exam_cache_service import begin_exam_update, exam_semester
+
     username = user['username']
+    temporary = current_temporary_session(username)
+    if user.get('temporary') and not temporary:
+        return
     marker = user_data_file(username, 'daily_exams.json')
     try:
-        os.makedirs(os.path.dirname(marker), exist_ok=True)
+        # 设备临时会话目录由登录流程创建，后台任务不能在退出后重新创建。
+        if not temporary or not temporary.get('device_id'):
+            os.makedirs(os.path.dirname(marker), exist_ok=True)
         # 进程内锁合并线程，文件锁合并同机 Gunicorn worker；不持有数据库连接。
         with _hold_login_lock(('daily-exams', marker)) as acquired:
             if not acquired:
@@ -1105,11 +1123,8 @@ def update_daily_exams(user):
                         previous = {}
                 except (ValueError, OSError):
                     previous = {}
-                config = get_config()
-                semester = [config.get('semester_start'), config.get('semester_cache_reset_at_ns')]
-                if previous.get('date') == today and previous.get('semester') == semester:
-                    return
-                if now.timestamp() < previous.get('retry_at', 0):
+                semester = exam_semester(get_config(fresh=True))
+                if _daily_exam_deferred(previous, now, semester):
                     return
 
                 def save(value):
@@ -1119,7 +1134,8 @@ def update_daily_exams(user):
                     handle.flush()
 
                 # 失败仅短暂退避，之后允许重试，不把失败记为今日成功。
-                save({'retry_at': now.timestamp() + 60})
+                save({'retry_at': now.timestamp() + 60, 'semester': semester})
+                update = begin_exam_update(username, semester)
                 url = normalize_urp_url(get_current_urp_url())
                 logged_in, details = check_login_status(username, user.get('password'), {}, url=url)
                 if not logged_in and not (
@@ -1130,7 +1146,7 @@ def update_daily_exams(user):
                     return
                 from urp import URP_query
                 url = getattr(details, 'url', None) or get_current_urp_url()
-                URP_query(url, username).exam_cx()
+                URP_query(url, username).exam_cx(update=update)
                 if not logged_in:
                     mark_login_verified(username, url)
                 save({'date': today, 'semester': semester})
@@ -1140,9 +1156,16 @@ def update_daily_exams(user):
 
 def start_daily_exam_update(user):
     """独立刷新考试缓存，避免把教务数据请求算进登录等待。"""
+    from services.exam_cache_service import exam_semester
+
     app = current_app._get_current_object()
     temporary = current_temporary_session(user['username'])
     if user.get('temporary') and not temporary:
+        return
+    # 无锁读取只用于跳过已完成或退避中的任务；缺失/半写标记交给后台加锁复查。
+    marker = user_data_file(user['username'], 'daily_exams.json')
+    previous = load_json_file(marker)
+    if previous and _daily_exam_deferred(previous, datetime.now(CHINA), exam_semester(get_config())):
         return
     key = ('daily-exams', user['username'], temporary and temporary['session_id'])
     if not _try_start_auto_update(key):

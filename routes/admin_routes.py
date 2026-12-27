@@ -1,7 +1,8 @@
 """
 管理员功能路由
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
+from functools import lru_cache
 from datetime import date, datetime, timedelta
 import sqlite3
 import time
@@ -24,6 +25,7 @@ from services.activity_service import BEIJING_TIME, get_today_activity
 from services.binding_archive_service import preview_archive, execute_archive, historical_users, _table_names
 from services.revenue_forecast import revenue_forecast
 from services.admin_overview import admin_overview
+from services.stats_rollup import batches, stats_snapshot
 from services.weekly_activity import weekly_activity
 from constants import MEMBER_DURATION_DAYS
 
@@ -171,24 +173,31 @@ def _registration_day(value):
     return registered_at.date().isoformat()
 
 
-def _membership_rates(rows, memberships, now):
-    active = {m['username'] for m in memberships
-              if (expiry := _beijing_datetime(m['expire_time'])) is not None and expiry >= now}
+@lru_cache(maxsize=128)
+def _registration_block(rows):
+    """仅对发生变化的分块重新归集首次绑定日和班级，缓存键不保留完整学号。"""
+    daily, classes, members = Counter(), Counter(), Counter()
+    for prefix, registered_at, active in rows:
+        day = _registration_day(registered_at)
+        if day:
+            daily[day] += 1
+        classes[prefix] += 1
+        if active:
+            members[prefix] += 1
+    return daily, classes, members
 
+
+def _membership_rates(classes, members):
     groups = {name: defaultdict(lambda: {'users': 0, 'members': 0})
               for name in ('grades', 'majors', 'grade_majors')}
-    total = {'users': 0, 'members': 0}
-    for row in rows:
-        username = row['username'] or ''
-        valid = len(username) >= 7 and username[:7].isascii() and username[:7].isdigit()
-        grade = '20' + username[:2] if valid else None
-        major = username[4:7] if valid else None
-        member = int(username in active)
-        total['users'] += 1
-        total['members'] += member
+    total = {'users': sum(classes.values()), 'members': sum(members.values())}
+    for prefix, number in classes.items():
+        valid = len(prefix) == 7 and prefix.isascii() and prefix.isdigit()
+        grade = '20' + prefix[:2] if valid else None
+        major = prefix[4:7] if valid else None
         for name, key in (('grades', grade), ('majors', major), ('grade_majors', (grade, major))):
-            groups[name][key]['users'] += 1
-            groups[name][key]['members'] += member
+            groups[name][key]['users'] += number
+            groups[name][key]['members'] += members[prefix]
 
     def ordered(mapping):
         return sorted(mapping.items(), key=lambda item: str(item[0] or '\uffff'))
@@ -327,10 +336,6 @@ def _membership_growth(rows, memberships, now, events=None, paid_orders=None, or
 def admin_overview_snapshot():
     try:
         with get_db() as conn:
-            # SQLite 默认不会为多条 SELECT 自动开启事务。一次概览中的订单、返佣和奖励
-            # 必须来自同一个只读快照，避免支付回调在两次查询之间完成而只计入佣金。
-            if isinstance(conn, sqlite3.Connection) and not conn.in_transaction:
-                conn.execute('BEGIN')
             data = admin_overview(conn, datetime.now(BEIJING_TIME))
     except Exception as error:
         current_app.logger.warning('概览统计暂不可用（%s）', type(error).__name__)
@@ -346,58 +351,74 @@ def admin_revenue_forecast():
     return jsonify(success=True, data=data), 200, {'Cache-Control': 'no-store'}
 
 
+def _user_totals(conn, generated_at):
+    events = []
+    existing_tables = _table_names(conn)
+    rows = historical_users(conn, existing=existing_tables)
+    memberships = conn.execute('SELECT username, expire_time, create_time FROM memberships').fetchall()
+    if 'membership_events' in existing_tables:
+        cutoff = (generated_at.date() - timedelta(days=8)).isoformat()
+        events = conn.execute(
+            'SELECT id, username, before_expire_time, created_at FROM membership_events '
+            'WHERE created_at >= ? ORDER BY created_at ASC, id ASC',
+            (cutoff,),
+        ).fetchall()
+    growth = _membership_growth(
+        rows, memberships, generated_at, events=events,
+        order_conn=conn if 'orders' in existing_tables else None,
+    )
+
+    active = set()
+    until = generated_at.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    for member in memberships:
+        expiry = _beijing_datetime(member['expire_time'])
+        if expiry and expiry >= generated_at:
+            active.add(member['username'])
+            if expiry < until:
+                # 原有会员判定在到期这一微秒依然有效。
+                until = expiry + timedelta(microseconds=1)
+
+    def registrations():
+        for row in rows:
+            username = row['username'] or ''
+            prefix = username[:7] if len(username) >= 7 else '其他'
+            yield prefix, row['first_bind_time'], username in active
+
+    daily_counts, classes, members = Counter(), Counter(), Counter()
+    for block in batches(registrations()):
+        dates, counts, paid = _registration_block(block)
+        daily_counts.update(dates)
+        classes.update(counts)
+        members.update(paid)
+
+    daily = []
+    cumulative = 0
+    for day in sorted(daily_counts):
+        count = daily_counts[day]
+        cumulative += count
+        daily.append({'date': day, 'count': count, 'total': cumulative})
+
+    class_list = [{'class_id': k, 'count': v} for k, v in sorted(classes.items())]
+
+    return until, dict(total=len(rows), classes=class_list, daily=daily,
+                       membership_rates=_membership_rates(classes, members),
+                       membership_growth=growth)
+
+
 @admin_bp.route('/api/admin/users', methods=['GET'])
 @require_admin
 def admin_users():
     try:
         generated_at = datetime.now(BEIJING_TIME)
-        events = []
-        with get_db() as conn:
-            existing_tables = _table_names(conn)
-            rows = historical_users(conn, existing=existing_tables)
-            memberships = conn.execute('SELECT username, expire_time, create_time FROM memberships').fetchall()
-            if 'membership_events' in existing_tables:
-                cutoff = (generated_at.date() - timedelta(days=8)).isoformat()
-                events = conn.execute(
-                    'SELECT id, username, before_expire_time, created_at FROM membership_events '
-                    'WHERE created_at >= ? ORDER BY created_at ASC, id ASC',
-                    (cutoff,),
-                ).fetchall()
-            growth = _membership_growth(
-                rows, memberships, generated_at, events=events,
-                order_conn=conn if 'orders' in existing_tables else None,
-            )
-
-        total = len(rows)
-        daily_counts = defaultdict(int)
-        classes = defaultdict(int)
-
-        for row in rows:
-            username = row['username']
-            first_bind_time = row['first_bind_time'] or ''
-            day = _registration_day(first_bind_time)
-            if day:
-                daily_counts[day] += 1
-
-            if username and len(username) >= 7:
-                classes[username[:7]] += 1
+        with get_db() as conn, stats_snapshot(conn) as snapshot:
+            previous = snapshot.get('users')
+            if previous and previous[0] <= generated_at < previous[1]:
+                totals = previous[2]
             else:
-                classes['其他'] += 1
-
-        daily = []
-        cumulative = 0
-        for day in sorted(daily_counts):
-            count = daily_counts[day]
-            cumulative += count
-            daily.append({'date': day, 'count': count, 'total': cumulative})
-
-        class_list = [{'class_id': k, 'count': v} for k, v in sorted(classes.items())]
-
-        response = jsonify({'success': True, 'total': total, 'classes': class_list, 'daily': daily,
-                            'membership_rates': _membership_rates(rows, memberships, generated_at),
-                            'membership_growth': growth,
-                            'date': generated_at.date().isoformat(),
-                            'generated_at': generated_at.isoformat(timespec='seconds')})
+                until, totals = _user_totals(conn, generated_at)
+                snapshot['users'] = generated_at, until, totals
+        response = jsonify(success=True, **totals, date=generated_at.date().isoformat(),
+                           generated_at=generated_at.isoformat(timespec='seconds'))
         response.headers['Cache-Control'] = 'no-store'
         return response
     except Exception as e:

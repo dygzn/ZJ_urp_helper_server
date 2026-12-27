@@ -272,6 +272,67 @@ sudo systemctl reload nginx
 
 网页 `/api/lab/upload` 的 `41m` 限额容纳各 20 MB 的报告和附件及 multipart 表单开销。
 
+### 可选的本地读取进程与静态资源直出
+
+单进程部署仍然可用。应用会自动对网页课表和考试启用按绑定校验的内存复用，按北京时间 04:00 预建已有的空教室索引，并合并同进程内相同的在途成绩页面查询。课表和考试的全量 API 保持兼容。新客户端发送 `X-Calendar-Version: 1` 获取版本，之后携带上次版本，服务端在绑定校验通过、版本相同时返回 `unchanged`。临时会话、导出和按周读取始终走完整路径。
+
+默认每个主进程对同一教务地址允许 8 个在途前台成绩页面请求。可在主服务环境用正整数 `URP_GRADE_MAX_IN_FLIGHT` 调整。上限大于 1 时，辅助查询预留一个名额给主查询。本机等待名额超时不会触发线路隔离。成绩提醒保留独立进程和原有低频预算。
+
+若查分时本地日程也在排队，可按以下步骤在**同一台机器**分流。两项配置可以独立启用。
+
+1. 先启动主服务并完成数据库初始化。将 [读取服务](deploy/urp-local-reads.service) 的用户、工作目录和环境文件对齐主服务。示例新增一个进程、两个线程，监听 `127.0.0.1:5051`。仅这个进程设置 `URP_WORKER_ROLE=local`，不要写入共享环境文件。它只接收本地日程读取，不执行迁移、后台日更、线路探测、索引预建或上传任务。实验、登录、主动更新、选退课和支付继续由原主进程处理。
+
+   ```bash
+   sudo install -m 0644 deploy/urp-local-reads.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now urp-local-reads
+   curl -fsS http://127.0.0.1:5051/api/schedule
+   ```
+
+   无设备标识时应返回未绑定的 JSON。把 [读取分流配置](deploy/local-reads.conf) 的地址与维护标志路径改为实际值。若主服务使用 uWSGI，请将回退地址指向其 HTTP 监听端口，原生 uwsgi 协议需配套使用 uwsgi_pass 与相应参数。读取池建连失败或 3 秒没有返回数据时，Nginx 尝试主池。主池仍保留原来的读取时限。
+
+2. 将 [静态资源配置](deploy/static-assets.conf) 中的根目录改为应用目录，确保 Nginx 可读取公共静态文件。希望使用长期缓存时，在主服务配置 `URP_STATIC_RELEASES=1` 并允许服务账号写入 `static/releases/`。主服务启动时按文件内容生成版本目录，ES 模块相对路径保持不变。无法生成时回退到原始静态目录。同步代码时排除 `/static/releases/`，保留旧页面还可能按需加载的版本，按部署周期清理不再使用的目录。未带内容哈希的资源仍须重新验证。
+
+3. 在站点 `server` 中按需加入下列行，放在其它扩展名正则之前。沿用站点的代理头、维护和脱敏配置。如站点在上级配置了 HSTS 等 `add_header`，需要在静态 location 同步保留。保持 API 关闭代理缓存。
+
+   ```nginx
+   include /opt/urp-helper/deploy/local-reads.conf;
+   include /opt/urp-helper/deploy/static-assets.conf;
+   ```
+
+   用 `sudo nginx -t && sudo systemctl reload nginx` 应用。验证已绑定用户的日程、换号、更新、考试、导出和访客权限。发布时同步重启主服务和读取进程。回退时先移除对应 include，检查并重载 Nginx，再停用读取进程或移除静态版本开关。主服务可直接承接原路径。
+
+### 本地性能对照
+
+使用同一虚拟环境分别运行以下命令。脚本接受可选的旧版源码目录，只使用临时 SQLite、合成课表和模拟上游，不读取真实账号或启动生产服务。
+
+```bash
+python tests/bench_read_paths.py /path/to/previous/web
+python tests/bench_read_paths.py
+```
+
+先比对每组 `data_digest`，再比较接口耗时、正文大小与上游调用数。计时覆盖 Flask 测试客户端、身份、业务数据和序列化，未计网络或浏览器渲染。脚本中的 8 路并发对照分别使用相同账号和不同账号，只统计模拟上游调用量。
+
+### 成绩提醒、未读提示和管理统计
+
+- 成绩提醒仍由独立进程调度。每轮核对课表修改时间、学期和旧课程索引，仅需同步时进入写事务并复核租约和订阅版本。选择教学班轮换账号时按额度逐个取候选，保留原轮换顺序、未通过资格校验时的补位和邮件投递规则。发布时同步重启已启用的提醒进程。
+- 网页前台每 60 秒刷新未读提示。聊天和公告同时需要更新时，向 `/api/chat/unread` 发送 `X-Announcement-Summary: 1`，聊天仍独立鉴权。单查时使用 `/api/announcements` 加同一请求头。打开弹窗才读取完整公告。无该请求头的旧客户端继续使用原接口。聊天内容轮询周期不变。
+- 管理概览按原始数据分块复用首次绑定、支付和返佣小计。文件型 SQLite 另用每进程一条只读连接比较提交版本，数据变化、北京时间跨日、未来记账时间到达或会员到期都会触发对应复核。MySQL、内存库、已有事务或监视连接不可用时仍读取当前数据。变更后仍需扫描输入字段，只重新计算未命中的分块。不会在支付、登录或反馈事务中写入统计表。
+
+以下对照以含上一轮优化的旧源码为基线。脚本使用临时目录与模拟账号，成绩提醒脚本禁用实际查分和发信。比较前应先确认完整名单摘要、已读状态和后台响应校验均通过。管理统计分别测量首次读取、无变化刷新与每次写入后的刷新。
+
+```bash
+PREVIOUS=/path/to/previous/web
+RESULTS=$(mktemp -d)
+python tests/bench_grade_scheduler.py "$PREVIOUS" > "$RESULTS/alerts.json"
+python tests/bench_grade_scheduler.py --compare "$RESULTS/alerts.json"
+python tests/bench_indicator_poll.py "$PREVIOUS"
+python tests/bench_admin_reads.py "$PREVIOUS" > "$RESULTS/admin.json"
+python tests/bench_admin_reads.py --compare "$RESULTS/admin.json"
+```
+
+### 访问日志脱敏
+
 启用聊天室或成绩邮件提醒前，在 Nginx 的 `http` 层定义访问日志规则，并在该站点的 `server` 中使用 `access_log /var/log/nginx/urp-access.log urp if=$urp_log_access;`。成功轮询不写访问日志，管理员聊天室请求的查询参数和解禁路径中的学号会被过滤。退订链接是持有者凭据，退订路径不得记录查询参数或 Referer。Gunicorn 和开发服务器会过滤退订参数。检查上游代理和运维采集器也使用脱敏规则，并移除重复的默认访问日志。
 
 ```nginx
@@ -392,6 +453,49 @@ WantedBy=multi-user.target
 ### MySQL / MariaDB
 
 可在管理员后台配置数据库并进行连接测试；从 SQLite 切换时，使用后台提供的迁移功能，并先备份原库。数据库切换不会自动迁移 `user_data/` 中的文件缓存，也不会将进程内会话转换为跨实例共享会话。
+
+普通 MySQL 业务事务按进程使用有上限的连接池。环境变量 `URP_MYSQL_POOL_SIZE` 默认值为 `8`，设为 `0` 并重启进程可恢复逐事务建连。该设置只影响 MySQL 系列数据库。主服务、读取进程、提醒进程分别计数，规划连接总额时还应给初始化、显式配置、迁移和其它服务留出余量。
+
+- 连接按需建立，等待空闲名额最多 3 秒。借用时淘汰已空闲超过 60 秒的连接，复用前重新选择目标库。切换配置会隔离旧连接，派生进程使用独立的池。不要跨进程或在 `with get_db()` 之外持有连接或游标。
+- 每个调用块独立提交。异常时回滚并关闭连接，业务 SQL 和结果不明的提交都不会自动重放。成功后清理会话，恢复字符集与关闭自动提交，重置失败时丢弃连接。重置适配当前固定的 PyMySQL 1.1.1，升级驱动时需复测。协议见 [MySQL 会话重置](https://dev.mysql.com/doc/c-api/26.7/en/mysql-reset-connection.html) 和 [MariaDB COM_RESET_CONNECTION](https://mariadb.com/docs/server/reference/clientserver-protocol/2-text-protocol/com_reset_connection)。
+- 建表、配置测试和导入固定本次操作的数据库目标，使用独立连接。首次更新会按原初始化流程创建任务领取索引及 SQLite 的清理索引。大表建索引可能暂时阻塞写入，建议在低峰期更新。
+
+### SQLite 读写与检查点
+
+保留业务库已有的日志模式。首页读取自习计划时可借用本请求中配置完全相同的空闲连接，嵌套事务仍独立。实验上传回收成功提交后再清理相应暂存目录。提醒复查按候选账号批量读取基线，已清空的过期分数不会重复写入。
+
+如果实测长读事务阻塞写入，可在同机的本地文件系统上测试 WAL。切换前先备份并停止访问该业务库的主服务、读取池和后台进程。命令只针对指定的已有文件，执行 `wal` 和 `delete` 会检查完整性并改变持久日志模式，`delete` 用于切回回滚日志模式。不要对运行中的数据库直接删除 `-wal` 或 `-shm` 文件。
+
+```bash
+python -m services.sqlite_maintenance status --path data/urp_helper.db
+python -m services.sqlite_maintenance wal --path data/urp_helper.db
+python -m services.sqlite_maintenance checkpoint --path data/urp_helper.db
+python -m services.sqlite_maintenance delete --path data/urp_helper.db
+```
+
+按需选择上述命令。状态中的同步级别和自动检查点阈值对应工具自身连接。显式 `checkpoint` 执行一次 PASSIVE 检查点，可对比 `wal_frames`、`checkpointed_frames` 和文件大小。若差距持续增大，先排查过长的读事务。一般短请求保留当前模式即可。
+
+### P3 数据库性能对照
+
+使用已含 P0 至 P2 的源码作为旧版本。在同一虚拟环境运行，SQLite 脚本使用临时数据库并校验结果。下列命令中的 `--wal` 只切换基准自己创建的文件。
+
+```bash
+PREVIOUS=/path/to/previous/web
+RESULTS=$(mktemp -d)
+python tests/bench_sqlite_requests.py --source "$PREVIOUS" > "$RESULTS/requests.json"
+python tests/bench_sqlite_requests.py --compare "$RESULTS/requests.json"
+python tests/bench_sqlite_concurrency.py --source "$PREVIOUS" --rounds 5 > "$RESULTS/sqlite.json"
+python tests/bench_sqlite_concurrency.py --rounds 5 --compare "$RESULTS/sqlite.json"
+python tests/bench_sqlite_concurrency.py --rounds 5 --wal --compare "$RESULTS/sqlite.json"
+python tests/bench_grade_sql.py "$PREVIOUS" --rounds 30
+```
+
+MySQL 对照只使用本机专用临时实例，数据库名与用户均为 `bench`，密码从测试环境变量 `URP_BENCH_MYSQL_PASSWORD` 读取。设置 `BENCH_PORT` 为临时实例在 127.0.0.1 的高位映射端口。脚本创建随机命名的测试表，核对最终行、回滚和会话隔离后清理该表。
+
+```bash
+python tests/bench_mysql_pool.py "$PREVIOUS" --port "$BENCH_PORT" > "$RESULTS/mysql.json"
+python tests/bench_mysql_pool.py --port "$BENCH_PORT" --compare "$RESULTS/mysql.json"
+```
 
 ## 9. 更新与备份
 

@@ -361,6 +361,35 @@ class LabUploadQueueTests(unittest.TestCase):
         self.assertEqual(task['status'], 'failed')
         self.assertEqual(task['error_code'], 'LAB_CREDENTIAL_UNBOUND')
 
+    def test_cleanup_rollback_keeps_staged_report_and_deletion_sees_committed_state(self):
+        from contextlib import contextmanager
+        self._seed_memory_session(('2026001', 'dev-a'))
+        with patch.object(queue, 'start_lab_upload_worker'):
+            task = self._post_upload().get_json()['data']['task']['task_id']
+        report = self.staging_root / task / 'report.pdf'
+        future = int(time.time()) + queue.QUEUED_TTL_SECONDS + 10
+
+        @contextmanager
+        def failing_db():
+            with get_db() as conn:
+                yield conn
+                raise RuntimeError('commit failed')
+
+        with patch.object(queue, 'get_db', failing_db), self.assertRaisesRegex(RuntimeError, 'commit failed'):
+            queue.cleanup_stale_tasks_and_staging(now=future)
+        self.assertTrue(report.is_file())
+        self.assertEqual(queue.get_user_task('2026001', task)['status'], 'queued')
+        remove = queue._cleanup_staging_dir
+
+        def verify_and_remove(relpath):
+            self.assertEqual(queue.get_user_task('2026001', task)['status'], 'failed')
+            remove(relpath)
+
+        with patch.object(queue, '_cleanup_staging_dir', side_effect=verify_and_remove) as deleted:
+            queue.cleanup_stale_tasks_and_staging(now=future)
+            deleted.assert_called_once_with(task)
+        self.assertFalse(report.exists())
+
     def test_mysql_schema_and_sql_normalization_compatibility(self):
         executed = []
 

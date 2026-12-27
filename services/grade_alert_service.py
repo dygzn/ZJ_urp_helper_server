@@ -872,19 +872,25 @@ def _schedule_file_mtime_ns(username):
         return 0
 
 
-def sync_user_courses_from_schedule(conn, username, *, config=None, now_ts=None, force=False):
+def sync_user_courses_from_schedule(conn, username, *, config=None, now_ts=None, force=False, expected_version=None):
     """按当前学期及 schedule.json mtime 刷新教学班索引，学期切换或课表变更时自动同步。"""
     cfg = config if config is not None else get_config()
     semester_key = current_semester_key(cfg)
     iso = _now_iso(now_ts)
-    current_mtime = _schedule_file_mtime_ns(username)
-
     sub_row = conn.execute(
-        'SELECT schedule_mtime_ns,schedule_semester FROM grade_alert_subscriptions WHERE username=?'
+        'SELECT schedule_mtime_ns,schedule_semester,state,baseline_ready,version '
+        'FROM grade_alert_subscriptions WHERE username=?'
         + _for_update_clause(conn), (username,),
     ).fetchone()
     if not semester_key or not sub_row:
         return 0
+    # 调度器在事务外初筛，锁定订阅后复核授权版本与文件；首开建立基线时允许尚未激活。
+    if expected_version is not None and (
+        sub_row['version'] != expected_version or sub_row['state'] != 'active' or not sub_row['baseline_ready']
+        or current_semester_key(get_config(fresh=True)) != semester_key
+    ):
+        return 0
+    current_mtime = _schedule_file_mtime_ns(username)
     if current_mtime == sub_row['schedule_mtime_ns'] and sub_row['schedule_semester']:
         if sub_row['schedule_semester'] != semester_key:
             # 学期已换，课表文件仍是原来的版本，禁止用新学期重标旧课程。
@@ -1823,16 +1829,27 @@ def enqueue_fanout_for_detected(conn, source_username, semester_key, detected_it
                             fallback = fallback | members
             targets.update(u for u in fallback if verified_class_group(u) == src_prefix)
 
-        # 排除已在该学期基线中拥有此课程记录的用户（使用 score_hash 非空判断，兼容隐藏分数模式！）
-        already_have = {
-            row['username'] for row in conn.execute(
-                "SELECT * FROM grade_alert_baselines WHERE semester=? AND score_hash != ''",
-                (semester_key,),
-            ).fetchall() if _find_equivalent_baseline([row], item)
-        }
-        targets -= already_have
+        if not targets:
+            continue
+        # 按主键前缀分批读取候选人的基线，兼容 SQLite 参数上限。隐藏分数时仍按非空摘要判断。
+        candidates = sorted(targets)
+        batch_size = 400
+        for start in range(0, len(candidates), batch_size):
+            batch = candidates[start:start + batch_size]
+            placeholders = ','.join('?' for _ in batch)
+            rows = conn.execute(
+                "SELECT username,course_key,course_no,course_seq,course_name,credit FROM grade_alert_baselines "
+                f"WHERE username IN ({placeholders}) AND semester=? AND score_hash != ''",
+                (*batch, semester_key),
+            ).fetchall()
+            # MySQL 排序规则可能忽略大小写，沿用原集合的精确账号比较。
+            for row in rows:
+                if row['username'] in targets and _find_equivalent_baseline([row], item):
+                    targets.discard(row['username'])
 
-        for target_user in sorted(targets):
+        for target_user in candidates:
+            if target_user not in targets:
+                continue
             cursor = conn.execute(
                 '''INSERT OR IGNORE INTO grade_alert_fanout_tasks
                    (username, semester_key, trigger_group_key, trigger_course_key,
@@ -2246,8 +2263,17 @@ def cleanup_grade_alert_records(*, now_ts=None, retention_days=None, lease_verif
         _begin_write(conn)
         if lease_verifier:
             lease_verifier(conn)
-        conn.execute("UPDATE grade_alert_deliveries SET payload_json='{}' WHERE status='unknown_outcome' AND updated_at<?", (cutoff_iso,))
-        conn.execute("UPDATE grade_alert_baselines SET score='' WHERE updated_at<?", (cutoff_iso,))
+        # 跳过已清空的记录。MySQL 按字节比较，避免忽略尾部空格。
+        if isinstance(conn, sqlite3.Connection):
+            has_payload = "payload_json IS NOT '{}'"
+            has_score = "score<>''"
+        else:
+            has_payload = "NOT (CAST(payload_json AS BINARY) <=> '{}')"
+            has_score = "NOT (CAST(score AS BINARY) <=> '')"
+        conn.execute("UPDATE grade_alert_deliveries SET payload_json='{}' "
+                     "WHERE status='unknown_outcome' AND updated_at<? AND " + has_payload, (cutoff_iso,))
+        conn.execute("UPDATE grade_alert_baselines SET score='' WHERE updated_at<? AND " + has_score,
+                     (cutoff_iso,))
         conn.execute('DELETE FROM grade_alert_email_limits WHERE touched_at<?',(short_cutoff_ts,))
         deleted['codes'] = conn.execute(
             'DELETE FROM grade_alert_verification_codes WHERE expires_at < ? OR (used_at IS NOT NULL AND used_at < ?)',

@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 
-from flask import g, has_request_context
+from flask import current_app, g, has_request_context
 
 from database import get_db
 
@@ -167,6 +167,9 @@ def get_temporary_session(device_id):
         return None
     session = dict(row)
     if session['expires_at'] <= int(time.time()):
+        # 主池持有实验站的进程内会话。读取池拒绝过期身份，但保留清理线索给主池。
+        if has_request_context() and current_app.config.get('LOCAL_READ_POOL'):
+            return None
         with get_db() as conn:
             deleted = conn.execute(
                 'DELETE FROM temporary_sessions WHERE device_id = ? AND session_id = ? AND expires_at <= ?',
