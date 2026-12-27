@@ -185,19 +185,55 @@ test('all two-week exams remain visible alongside an earlier class without dupli
     assert.match(examList.innerHTML, /08:30-10:30/);
     assert.match(examList.innerHTML, /座位号 12/);
     context.displayUrgentEvent({ next: exam, upcoming_exams: [exam, { ...exam, title: '大学英语期末' }] });
-    assert.equal(content.innerHTML.split('高等数学期末').length - 1, 1);
-    assert.doesNotMatch(examList.innerHTML, /高等数学期末/);
+    assert.doesNotMatch(content.innerHTML, /高等数学期末|下一场考试/);
+    assert.equal(examList.innerHTML.split('高等数学期末').length - 1, 1);
     assert.match(examList.innerHTML, /大学英语期末/);
     context.displayUrgentEvent({ next: exam, upcoming_exams: [exam] });
-    assert.equal(examSection.hidden, true);
+    assert.equal(examSection.hidden, false);
+    assert.match(content.innerHTML, /今明两天.*查看课表/s);
+    assert.equal(examList.innerHTML.split('高等数学期末').length - 1, 1);
 });
 
 test('exam across two Monday boundaries uses the exact date', () => {
-    const { context, content } = homeContext();
+    const { context, content, examList } = homeContext();
     vm.runInContext("getCalendarChinaToday = () => '2026-12-12'", context);
     context.displayUrgentEvent({ next: { type: 'exam', title: '统计学', time: '2026-12-21 15:00-17:00' } });
-    assert.match(content.innerHTML, /12月21日 周一 15:00-17:00/);
-    assert.doesNotMatch(content.innerHTML, /下周一/);
+    assert.doesNotMatch(content.innerHTML, /统计学/);
+    assert.match(examList.innerHTML, /12月21日 周一.*15:00-17:00/s);
+    assert.doesNotMatch(examList.innerHTML, /下周一/);
+});
+
+test('a later exam cannot get ahead of a class outside the current preview', () => {
+    const { context, content, examList } = homeContext();
+    const course = {type:'class', title:'物理课', time:'2026-10-02 08:20-10:00'};
+    const exam = {type:'exam', title:'英语期末', time:'2026-10-04 14:00-16:00'};
+    context.displayUrgentEvent({next:exam, upcoming:[course], upcoming_exams:[exam]});
+    assert.doesNotMatch(content.innerHTML, /物理课|英语期末|下一场考试/);
+    assert.match(content.innerHTML, /今明两天/);
+    assert.match(examList.innerHTML, /英语期末/);
+
+    context.getCalendarChinaToday = () => '2026-10-01';
+    context.displayUrgentEvent({next:course, upcoming:[course], upcoming_exams:[exam]});
+    assert.match(content.innerHTML, /明天.*物理课/s);
+    assert.doesNotMatch(content.innerHTML, /英语期末/);
+    assert.match(examList.innerHTML, /英语期末/);
+});
+
+test('tomorrow exams wait for the last class, then appear alongside tomorrow courses', () => {
+    const { context, content, examList, examSection } = homeContext();
+    const last = {type:'class', title:'晚课', time:'19:00-20:40', date:'2026-09-30'};
+    const exam = {type:'exam', title:'电路', time:'2026-10-01 14:00-16:00'};
+    context.displayUrgentEvent({current:last, next:exam, upcoming_exams:[exam]});
+    assert.match(content.innerHTML, /正在上课/);
+    assert.doesNotMatch(content.innerHTML, /电路/);
+    assert.match(examList.innerHTML, /电路/);
+    context.displayUrgentEvent({completed:[last], next:exam, upcoming_exams:[exam]});
+    assert.match(content.innerHTML, /明天.*电路考试/s);
+    assert.equal(examSection.hidden, true);
+    const lesson = {type:'class', title:'实验课', time:'2026-10-01 08:20-10:00'};
+    context.displayUrgentEvent({completed:[last], next:exam, upcoming:[lesson], upcoming_exams:[exam]});
+    assert.match(content.innerHTML, /明天.*实验课.*电路考试/s);
+    assert.equal(examSection.hidden, true);
 });
 
 test('a same-account refresh keeps the agenda, coalesces repeated clicks and reports failure in place', async () => {

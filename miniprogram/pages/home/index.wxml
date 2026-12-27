@@ -21,9 +21,10 @@
         <text class="event-meta">{{urgent.current.time}} · {{urgent.current.location}}</text>
       </view>
       <view wx:elif="{{urgent.next}}" class="event-block">
-        <text class="event-label">下一件事</text>
+        <text class="event-label">{{urgent.next.type === 'exam' ? '下一场考试' : '下一件事'}}</text>
         <text class="event-title">{{urgent.next.title}}</text>
         <text class="event-meta">{{urgent.next.time}} · {{urgent.next.location}}</text>
+        <text wx:if="{{urgent.next.type === 'exam'}}" class="event-meta">课程只预告到明天，更晚的课程请查看课程表。</text>
       </view>
       <view wx:else class="state compact-state">暂时没有紧急事项</view>
     </view>

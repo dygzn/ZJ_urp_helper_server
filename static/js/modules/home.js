@@ -1,4 +1,4 @@
-import { buildHomeAgenda, getBeijingDiffDays } from './home-agenda.js?v=2';
+import { buildHomeAgenda, getBeijingDiffDays } from './home-agenda.js?v=3';
 import { chinaDateTime } from './schedule-time.js';
 import { pageResources } from './lifecycle.js';
 import { state, store } from './store.js';
@@ -59,9 +59,15 @@ function renderHomeDate(eventData = {}) {
     today.textContent = weekLabel ? `${label} · ${weekLabel}` : label;
 }
 
-export function renderHomeState(kind, message, stale = false) {
+export function renderHomeState(kind, message, stale = false, hasLaterExams = false) {
     const states = {
-        empty: { title: '暂无后续安排', message: stale ? '请先更新本学期课表。' : '今明两天暂未查到课程。其他日期可在日程表查看。', icon: 'calendar', action: "openHomeShortcut('schedule')", button: stale ? '去更新课表' : '查看课表' },
+        empty: {
+            title: hasLaterExams && !stale ? '今明两天暂无安排' : '暂无后续安排',
+            message: stale ? '请先更新本学期课表。' : hasLaterExams
+                ? '更晚的课程请查看完整课表。未来两周的考试见「近期考试」。'
+                : '今明两天暂未查到课程。其他日期可在日程表查看。',
+            icon: 'calendar', action: "openHomeShortcut('schedule')", button: stale ? '去更新课表' : '查看课表',
+        },
         guest: { title: '登录后查看你的安排', message: '课程、考试和自习安排会显示在这里。', icon: 'calendar', action: 'showLoginModal()', button: '登录教务账号' },
         error: { title: '安排暂时未能读取', message: '请检查网络后重试。', icon: 'warning', action: 'refreshUrgentEvent()', button: '重试' },
     };
@@ -327,7 +333,7 @@ function homePlanRow(item, plan) {
 
 function renderHomePlan(plan, stale, expanded) {
     const { rows, today, completed } = plan;
-    if (!rows.length && !completed.length) return renderHomeState('empty', '', stale);
+    if (!rows.length && !completed.length) return renderHomeState('empty', '', stale, plan.exams.length > 0);
     const groups = new Map();
     for (const item of rows) {
         const date = item.status === 'current' ? today : item.date;

@@ -44,24 +44,23 @@ export function buildHomeAgenda(data, today) {
 
     const all = Array.from(events.values()).sort(compareHomeTimes);
     const live = all.filter(item => item.status === 'current');
-    // 兼容旧响应中单独指向其他教学日的 next，筛选后再决定高亮和倒计时。
+    // 接口的 next 可能是两周内的考试。先按课程预告范围分流，再决定下一项和倒计时。
     const hasClassToday = all.some(item => item.type === 'class' && (item.status === 'current' || item.date === today));
-    const future = all.filter(item => {
-        if (item.status === 'current' || item.date < today) return false;
-        if (item.type !== 'class' || item.date === today) return true;
-        return !hasClassToday && getBeijingDiffDays(item.date, today) === 1;
-    });
+    const future = [];
+    const exams = [];
+    for (const item of all) {
+        if (item.status === 'current' || item.date < today) continue;
+        if (item.type === 'study' || item.date === today ||
+                (!hasClassToday && getBeijingDiffDays(item.date, today) === 1)) {
+            future.push(item);
+        } else if (item.type === 'exam') {
+            exams.push(item);
+        }
+    }
     const current = live.find(item => item.type === 'exam')
         || live.find(item => item.start_at === data.current?.start_at) || live[0];
     const next = future[0];
-    // 只把实际显示的课程和自习所在日期的考试并入时间轴。
-    const previewDates = new Set(future.filter(item => item.type !== 'exam').map(item => item.date));
-    const rows = [...live];
-    const exams = [];
-    for (const item of future) {
-        if (item.type === 'exam' && item.date !== today && !previewDates.has(item.date) && item !== next) exams.push(item);
-        else rows.push(item);
-    }
+    const rows = [...live, ...future];
     const completed = new Map();
     for (const item of data.completed || []) {
         const entry = homeAgendaItem(item, today, item.type, 'completed');

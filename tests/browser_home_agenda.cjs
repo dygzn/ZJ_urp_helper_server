@@ -163,6 +163,15 @@ async function checkHome(page) {
     assert.ok(await home.locator('#home-exams').isHidden());
     assert.ok(await home.locator('#home-source').getByRole('button',{name:/全部考试/}).isVisible());
 
+    // A distant exam from both next and upcoming_exams belongs only in the two-week list.
+    event = {...normal, next:future, upcoming:[], upcoming_date:null, upcoming_exams:[future]};
+    await reload();
+    assert.equal(await rows.count(), 0);
+    assert.match(await home.locator('#urgent-content').innerText(), /今明两天暂无安排/);
+    assert.ok(await home.locator('#urgent-content').getByRole('button',{name:'查看课表'}).isVisible());
+    assert.equal(await list.locator('li').count(), 1);
+    assert.match(await list.innerText(), /线性代数.*15/s);
+
     // A same-day exam may be both "next" and the first item of upcoming_exams.
     const longExam = examination('计算机科学与技术综合课程设计（理论部分）',
         '第二教学楼 <A座> 东区阶梯教室 301','26','10:00','12:00');
