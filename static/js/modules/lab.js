@@ -1,5 +1,6 @@
 import { getDeviceId } from './auth.js';
 import { convertImageReport } from './lab-report-pdf.js?v=3';
+import { convertWordReport } from './lab-word-pdf.js?v=1';
 import { pageResources } from './lifecycle.js';
 import { state, store } from './store.js';
 import { closeUiModal, openUiModal, registerModalCleanup } from './ui.js';
@@ -419,6 +420,8 @@ async function fetchBackgroundTasks({ announceTransitions = false } = {}) {
         syncTaskIndex(payload.data.tasks, { announceTransitions });
         if (pending && !pending.uploading && isSlotLocked(pending.key)) {
             pending.conflict = true;
+            pending.reportPreparation?.abort();
+            el('lab-file-preparing').textContent = '';
             syncUploadDialog();
             uploadStatus(lockedMessage, true);
         }
@@ -788,7 +791,7 @@ export async function loadLabPage() {
     showResults(false);
     el('lab-history-bar').hidden = true;
     el('lab-bg-tasks').hidden = true;
-    pending = null;
+    if (pending) closeUiModal(uploadModal(), { restoreFocus: false });
     clearPollTimer();
     setBusy(true);
     message('正在检查会员和实验站密码状态…');
@@ -854,9 +857,16 @@ function syncUploadDialog() {
             el(`lab-${field}-${action}`).disabled = uploading || Boolean(pending.conflict);
         }
     }
+    const locked = uploading || !files.file || Boolean(pending.conflict) || isSlotLocked(pending.key);
+    const needsPreview = Boolean(pending.preview?.source && !pending.preview.opened);
+    const preview = el('lab-upload-preview');
+    preview.hidden = !needsPreview;
+    preview.disabled = locked || !needsPreview;
     const submit = el('lab-upload-submit');
-    submit.disabled = uploading || !files.file || Boolean(pending.conflict) || isSlotLocked(pending.key);
-    submit.textContent = files.attachment ? '确认提交报告与附件' : pending.resubmit ? '确认重新提交' : '确认提交报告';
+    submit.hidden = needsPreview;
+    submit.disabled = locked || needsPreview;
+    const label = files.attachment ? '确认提交报告与附件' : pending.resubmit ? '确认重新提交' : '确认提交报告';
+    submit.textContent = pending.preview?.opened ? '已预览，' + label : label;
 }
 
 function formatUploadSize(size) {
@@ -869,17 +879,43 @@ function clearReportPreview(task) {
     const link = el('lab-report-preview-open');
     link.hidden = true;
     link.removeAttribute('href');
+    el('lab-file-hint').hidden = false;
     if (task.preview) URL.revokeObjectURL(task.preview.fileUrl);
     task.preview = null;
 }
 
-function setReportFile(task, { file, compressed = false }) {
+function setReportFile(task, { file, compressed = false }, source = '') {
     const fileUrl = URL.createObjectURL(file.type === 'application/pdf' ? file : new Blob([file], { type: 'application/pdf' }));
     const link = el('lab-report-preview-open');
-    task.preview = { compressed, fileUrl };
+    task.preview = { compressed, fileUrl, source, opened: false };
     task.files.file = file;
     link.href = fileUrl;
     link.hidden = false;
+    el('lab-file-hint').hidden = Boolean(source);
+}
+
+function previewConvertedReport(event) {
+    const preview = pending?.preview;
+    if (!preview?.source) return; // 用户直接选的 PDF 保留原生链接，预览可选。
+    event.preventDefault();
+    if (pending.uploading || pending.conflict || isSlotLocked(pending.key)) return;
+    let tab;
+    try {
+        // 带 noopener 的 window.open 成功也会返回 null。先检查新窗口，再断开 opener 并导航。
+        tab = window.open('about:blank', '_blank');
+        if (!tab || tab.closed) throw new Error();
+        tab.opener = null;
+        tab.location.replace(preview.fileUrl);
+    } catch {
+        tab?.close();
+        uploadStatus('预览未打开，请允许本站打开新标签页后重试。', true);
+        return;
+    }
+    preview.opened = true;
+    uploadStatus('');
+    el('lab-file-preparing').textContent = '请核对预览内容。满意后再确认提交，也可以更换报告或取消。';
+    syncUploadDialog();
+    focusElement(el('lab-report-preview-open'));
 }
 
 function openLabUpload(button, report, task) {
@@ -936,6 +972,7 @@ async function selectReport(files) {
     status.textContent = '';
     error.textContent = '';
     const focused = document.activeElement;
+    const canMoveFocus = () => document.activeElement === focused || document.activeElement === document.body;
     syncUploadDialog();
     if (!files.length) {
         focusElement(el('lab-file-choose'));
@@ -946,6 +983,13 @@ async function selectReport(files) {
     task.reportPreparation = preparation;
     const { signal } = preparation;
     const active = () => pending === task && !signal.aborted;
+    const preparing = text => {
+        const message = text + '完成后请预览 PDF，不会自动提交。';
+        if (!active() || status.textContent === message) return;
+        const starting = !status.textContent;
+        status.textContent = message;
+        if (starting) status.scrollIntoView?.({ block: 'nearest' });
+    };
     try {
         const [file] = files;
         if (files.some(entry => !entry.size)) throw new Error('所选报告中有空文件，请重新选择');
@@ -954,16 +998,20 @@ async function selectReport(files) {
             if (await file.slice(0, 5).text() !== '%PDF-') throw new Error('无法读取这份 PDF，请重新选择有效的 PDF 报告');
             if (active()) setReportFile(task, { file });
         } else if (files.every(entry => /\.(jpe?g|png)$/i.test(entry.name))) {
-            status.textContent = '正在生成 PDF…';
+            preparing('正在本机按图片顺序自动生成 PDF…');
             const result = await convertImageReport(files, maxFileSize, {
                 signal,
-                onCompress: () => { if (active()) status.textContent = '正在压缩图片报告…'; },
+                onCompress: () => preparing('正在压缩图片报告…'),
             });
-            if (active()) setReportFile(task, result);
+            if (active()) setReportFile(task, result, 'images');
         } else if (files.length === 1 && /\.docx?$/i.test(file.name)) {
-            throw new Error('请先将 Word 文档导出为 PDF，再选择该 PDF');
+            const pdf = await convertWordReport(file, maxFileSize, {
+                signal, headers: headers(), student: currentStudentId || state.currentUsername,
+                onStatus: preparing,
+            });
+            if (active()) setReportFile(task, { file: pdf }, 'word');
         } else {
-            throw new Error('请选择一份 PDF，或选择一张或多张 JPG、PNG 图片');
+            throw new Error('请选择一份 Word 或 PDF 文档，或选择一张或多张 JPG、PNG 图片');
         }
     } catch (reason) {
         if (active()) {
@@ -973,10 +1021,15 @@ async function selectReport(files) {
     } finally {
         if (active()) {
             task.reportPreparation = null;
-            status.textContent = '';
-            const canMoveFocus = document.activeElement === focused || document.activeElement === document.body;
+            const source = task.preview?.source;
+            status.textContent = source === 'word' ? 'Word 已转为 PDF，尚未提交。请先预览，核对中文字体、公式、表格和分页。'
+                : source === 'images' ? '图片已转为 PDF，尚未提交。请先预览，核对清晰度和页面顺序。' : '';
             syncUploadDialog();
-            if (canMoveFocus) focusElement(el(task.preview ? 'lab-report-preview-open' : 'lab-file-choose'));
+            if (canMoveFocus()) {
+                focusElement(el(source ? 'lab-upload-preview' : task.preview ? 'lab-report-preview-open' : 'lab-file-choose'));
+                if (source) status.scrollIntoView?.({ block: 'nearest' });
+                if (error.textContent) error.scrollIntoView?.({ block: 'nearest' });
+            }
         }
     }
 }
@@ -1021,6 +1074,8 @@ function sendLabUpload(form, task) {
 async function submitLabUpload(event) {
     event.preventDefault();
     if (!pending?.files.file || pending.uploading || busy) return;
+    // 表单回车和 requestSubmit() 也必须经过当前成品的预览和明确确认。
+    if (pending.preview?.source && (!pending.preview.opened || event.submitter !== el('lab-upload-submit'))) return;
     if (pending.conflict || isSlotLocked(pending.key)) {
         syncUploadDialog();
         uploadStatus(lockedMessage, true);
@@ -1122,7 +1177,21 @@ async function submitLabUpload(event) {
     }
 }
 
+function ensurePreviewControl() {
+    if (el('lab-upload-preview')) return;
+    // 在发布前打开、发布后才进入实验页的旧标签中补齐必要控件和上传告知。
+    const preview = labNode('button', 'btn-primary', '预览 PDF');
+    Object.assign(preview, { type: 'button', id: 'lab-upload-preview', hidden: true });
+    preview.setAttribute('aria-describedby', 'lab-file-preparing');
+    el('lab-upload-submit').before(preview);
+    el('lab-file').accept = '.doc,.docx,.pdf,.jpg,.jpeg,.png';
+    const choice = el('lab-file-choose').querySelector('span');
+    if (choice) choice.textContent = '选择 Word、图片或 PDF';
+    el('lab-file-hint').textContent = '选中 Word 即上传至本站，图片在本机合并。两者都会自动转为 PDF，预览并确认后才提交。也可直接选 PDF。单份 Word 或 PDF 最大 20 MB。';
+}
+
 function initializeLabUpload() {
+    ensurePreviewControl();
     registerModalCleanup('lab-upload-modal', () => {
         if (pending) {
             pending.reportPreparation?.abort();
@@ -1133,6 +1202,8 @@ function initializeLabUpload() {
     const close = () => { if (!pending?.uploading) closeUiModal(uploadModal()); };
     resources.listen(el('lab-upload-close'), 'click', close);
     resources.listen(el('lab-upload-cancel'), 'click', close);
+    resources.listen(el('lab-upload-preview'), 'click', previewConvertedReport);
+    resources.listen(el('lab-report-preview-open'), 'click', previewConvertedReport);
     resources.listen(el('lab-upload-form'), 'submit', submitLabUpload);
     for (const field of uploadFields) {
         const input = el(`lab-${field}`);
@@ -1218,10 +1289,9 @@ export function initializeLab() {
         } finally { if (operation.isActive()) setBusy(false); }
     });
     const refreshTasks = async (semester, mode, course) => {
-        if (busy) return;
+        if (busy || pending) return;
         const operation = resources.capture();
         setBusy(true);
-        pending = null;
         el('lab-list').hidden = true;
         message('正在查询实验任务…');
         try {

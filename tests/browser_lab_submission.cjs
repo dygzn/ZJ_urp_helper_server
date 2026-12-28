@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '..');
+const pdfViewer = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/';
 const html = execFileSync(process.env.URP_PYTHON || path.join(root, '.venv/bin/python'), ['-c', `
 from jinja2 import Environment, FileSystemLoader
 env = Environment(loader=FileSystemLoader('templates'), autoescape=True)
@@ -26,8 +27,11 @@ const reports = {
         supports_attachment: true, status_read: true, attachment_name: '原始附件<测量数据>_2026年秋.zip', attachment_hint: '(文件大小不超过20M)' },
 };
 const withStatus = () => ({ ...tasks, items: tasks.items.map(item => ({ ...item, reports })) });
-const report = { name: `report-${'measurement-data-'.repeat(9)}.pdf`, mimeType: 'application/pdf',
-    buffer: Buffer.from('%PDF-1.7\n offline') };
+const wordSample = process.env.LAB_WORD_SAMPLE;
+const wordPdf = wordSample ? fs.readFileSync(wordSample + '.pdf')
+    : execFileSync(process.env.URP_PYTHON || path.join(root, '.venv/bin/python'), ['-c',
+        'import pikepdf,sys; pdf=pikepdf.new(); pdf.add_blank_page(); pdf.save(sys.stdout.buffer)']);
+const report = { name: `report-${'measurement-data-'.repeat(9)}.pdf`, mimeType: 'application/pdf', buffer: wordPdf };
 const attachment = { name: `attachment-${'long-'.repeat(25)}.zip`, mimeType: 'application/zip', buffer: Buffer.from('offline ZIP') };
 
 async function selectImages(page, large, firstName) {
@@ -71,7 +75,8 @@ async function selectImages(page, large, firstName) {
 }
 
 (async () => {
-    const browser = await chromium.launch({ headless: true });
+    // Full Chromium includes the built-in PDF viewer, unlike the headless shell.
+    const browser = await chromium.launch({ headless: true, channel: 'chromium' });
     let uploadHandler;
     const server = createServer((request, response) => uploadHandler(request, response));
     const output = process.env.LAB_PREVIEW_DIR || '/tmp/urp-lab-submission-preview';
@@ -95,25 +100,40 @@ async function selectImages(page, large, firstName) {
                 localStorage.setItem('urp_miniapp_notice_dismissed_v1', '1');
             }, theme);
             let logins = 0, uploads = 0, statusReads = 0, expire = false, failedStatus = false;
-            let imageReport;
+            let preparedReport;
+            const word = { name: '大学物理实验报告_测量数据与计算公式.docx',
+                mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                buffer: wordSample ? fs.readFileSync(wordSample) : Buffer.from('offline Word') };
+            let conversions = 0, cleanups = 0;
             let releaseUpload;
             const uploadGate = new Promise(resolve => { releaseUpload = resolve; });
             const errors = [];
             uploadHandler = async (request, response) => {
                 try {
-                    assert.equal(request.url, '/api/lab/upload');
                     const chunks = [];
                     for await (const chunk of request) chunks.push(chunk);
                     const buffer = Buffer.concat(chunks);
                     const body = buffer.toString('latin1');
+                    if (request.url === '/api/lab/word-conversions') {
+                        assert.ok(request.headers['x-device-id']);
+                        assert.equal(request.method, 'POST');
+                        assert.ok(buffer.includes(Buffer.from(word.name)) && buffer.includes(word.buffer));
+                        assert.ok(!body.includes('name="attachment"'));
+                        conversions++;
+                        response.writeHead(202, { 'Content-Type': 'application/json' });
+                        response.end(JSON.stringify({ success: true, task_id: 'offline-task', status: 'queued' }));
+                        return;
+                    }
+                    assert.equal(request.url, '/api/lab/upload');
                     assert.ok(body.includes('measurement') && body.includes('autumn'));
                     assert.ok(body.includes('name="mode"\r\n\r\n1') && body.includes('name="kind"\r\n\r\nreport'));
                     assert.ok(request.headers['x-device-id']);
                     assert.ok(body.includes('name="file"') && body.includes('name="attachment"'));
                     assert.ok(body.includes(attachment.name) && body.includes(attachment.buffer.toString()));
-                    if (imageReport) {
-                        assert.ok(buffer.includes(imageReport.bytes), 'uploaded PDF must match the preview byte for byte');
-                        assert.ok(buffer.includes(Buffer.from(`filename="${imageReport.name}"`)));
+                    if (preparedReport) {
+                        assert.ok(buffer.includes(preparedReport.bytes), 'uploaded PDF must match the preview byte for byte');
+                        assert.ok(buffer.includes(Buffer.from(`filename="${preparedReport.name}"`)));
+                        assert.ok(!buffer.includes(word.buffer));
                     }
                     uploads++;
                     if (uploads === 1) {
@@ -141,7 +161,8 @@ async function selectImages(page, large, firstName) {
                     response.writeHead(500).end();
                 }
             };
-            await context.route('**/*', async route => {
+            // 拦截并限制全部网络请求，保留浏览器内置 PDF 查看器自己的 chrome:// 等内部资源。
+            await context.route(/^https?:\/\//, async route => {
                 const url = new URL(route.request().url());
                 if (url.origin !== origin) return route.abort();
                 const p = url.pathname;
@@ -177,7 +198,14 @@ async function selectImages(page, large, firstName) {
                 if (p === '/api/lab/experiments') return route.fulfill({ json: expire
                     ? { success: false, code: 'LAB_SESSION_EXPIRED', message: '请重新输入实验站密码查询，无需解绑' }
                     : { success: true, data: project ? projectTasks : tasks } });
-                if (p === '/api/lab/upload') return route.continue();
+                if (p === '/api/lab/upload' || p === '/api/lab/word-conversions') return route.continue();
+                if (p === '/api/lab/word-conversions/offline-task') {
+                    if (route.request().method() === 'DELETE') {
+                        cleanups++;
+                        return route.fulfill({ json: { success: true } });
+                    }
+                    return route.fulfill({ contentType: 'application/pdf', body: wordPdf });
+                }
                 return route.fulfill({ json: p === '/api/member/status'
                     ? { success: true, data: { is_member: true, member_type: 'basic', expire_time: '2028-01-01T00:00:00' } }
                     : { success: true, bound: true, username: 'offline', logged_in: true, data: {}, announcements: [], event: { upcoming: [] } } });
@@ -189,6 +217,11 @@ async function selectImages(page, large, firstName) {
             if (template === 'legacy') {
                 // Reproduce the previous HTML structure before the first lazy import.
                 await page.locator('#lab-tabs').evaluate(tabs => tabs.closest('.lx-filters').replaceWith(tabs));
+                await page.evaluate(() => {
+                    document.querySelector('#lab-upload-preview').remove();
+                    document.querySelector('#lab-file').accept = '.pdf,.jpg,.jpeg,.png';
+                    document.querySelector('#lab-file-hint').textContent = '选择图片或 PDF';
+                });
             }
             await page.evaluate(() => switchPage('lab'));
             const list = page.locator('#lab-list');
@@ -280,9 +313,29 @@ async function selectImages(page, large, firstName) {
             assert.ok(buttons.every(height => height >= 44));
             const dialog = page.getByRole('dialog', { name: '重新提交实验报告' });
             const submit = page.locator('#lab-upload-submit');
+            const previewButton = dialog.getByRole('button', { name: '预览 PDF', exact: true });
             const previewLink = dialog.getByRole('link', { name: '在新标签页查看 PDF', exact: true });
             const trigger = page.getByRole('button', { name: '重新提交实验报告', exact: true });
             const preview = `${output}/${width}-${theme}-${colorScheme}`;
+            const openPreview = async (control, screenshot) => {
+                const url = await previewLink.getAttribute('href');
+                const opened = context.waitForEvent('page');
+                await control.click();
+                const popup = await opened;
+                await popup.waitForURL(url, { waitUntil: 'commit', timeout: 5000 });
+                assert.equal(await popup.evaluate(() => window.opener), null);
+                if (screenshot) {
+                    await popup.bringToFront();
+                    await popup.waitForLoadState('load');
+                    // Chromium 的 PDF 扩展在标签页 load 事件之后异步绘制页面。
+                    await popup.waitForTimeout(1500);
+                    const rendered = await popup.screenshot({ path: `${preview}-preview-tab.png` });
+                    assert.ok(popup.frames().some(frame => frame.url().startsWith(pdfViewer)));
+                    assert.ok(rendered.length > 10000, 'PDF 查看器未绘制，只有空白背景');
+                }
+                await popup.close();
+                await page.bringToFront();
+            };
             await page.screenshot({ path: `${preview}-all.png` });
             await preKind.check();
             assert.match(await row('pre').innerText(), /预习报告[\s\S]*未见已上传文件/);
@@ -343,6 +396,12 @@ async function selectImages(page, large, firstName) {
             assert.equal(uploads, 0);
             assert.equal(await submit.textContent(), '确认提交报告与附件');
             await previewLink.waitFor({ state: 'visible' });
+            assert.ok(await submit.isEnabled());
+            assert.ok(await previewButton.isHidden());
+            if (template === 'legacy') {
+                await openPreview(previewLink);
+                assert.equal(uploads, 0);
+            }
             assert.equal(await previewLink.getAttribute('target'), '_blank');
             assert.match(await previewLink.getAttribute('href'), /^blob:/);
             assert.equal(await dialog.locator('iframe, img').count(), 0);
@@ -443,17 +502,81 @@ async function selectImages(page, large, firstName) {
                     });
                 });
                 const bytes = Buffer.from(pdf, 'base64');
-                imageReport = { name: expectedName, bytes };
+                preparedReport = { name: expectedName, bytes };
                 assert.ok(bytes.length <= 20 * 1024 * 1024);
                 if (large) assert.ok(bytes.length <= 3.5 * 1024 * 1024, `photo PDF has ${bytes.length} bytes before form overhead`);
                 assert.ok(bytes.toString('latin1', 0, 150).includes(`/Type /Pages /Count ${large ? 3 : 2}`));
                 const xref = Number(bytes.subarray(-48).toString().match(/startxref\n(\d+)/)[1]);
                 assert.equal(bytes.toString('ascii', xref, xref + 4), 'xref');
                 fs.writeFileSync(`${preview}-image-report.pdf`, bytes);
+            } else if ((theme === 'workspace' && width === 320) || (theme === 'glass' && width === 1099) || template === 'legacy') {
+                const input = page.locator('#lab-file');
+                assert.match(await input.getAttribute('accept'), /\.doc,\.docx/);
+                assert.match(await page.locator('#lab-file-hint').innerText(), /上传至本站/);
+                await page.locator('#lab-attachment').setInputFiles(attachment);
+                await input.setInputFiles(word);
+                await page.getByText(/正在排队转换/).waitFor();
+                assert.ok(await submit.isDisabled());
+                await previewLink.waitFor();
+                assert.equal(uploads, 2, '转换 Word 不应自动提交报告');
+                assert.equal(conversions, 1);
+                assert.match(await page.locator('#lab-file-preparing').innerText(), /核对.*公式.*表格.*分页/);
+                assert.ok(await page.locator('.lab-upload-body').evaluate(body => body.scrollWidth <= body.clientWidth + 1));
+                assert.equal(await page.locator('#lab-attachment-name').textContent(), attachment.name);
+                const name = word.name.replace('.docx', '.pdf');
+                assert.equal(await page.locator('#lab-file-name').textContent(), name);
+                const bytes = Buffer.from(await previewLink.evaluate(async link =>
+                    Array.from(new Uint8Array(await (await fetch(link.href)).arrayBuffer()))));
+                assert.deepEqual(bytes, wordPdf);
+                preparedReport = { name, bytes };
+                assert.ok(await page.locator('#lab-file-preparing').evaluate(status =>
+                    status.getBoundingClientRect().bottom <= status.closest('.lab-upload-body').getBoundingClientRect().bottom + 1));
+                await page.screenshot({ path: `${preview}-word-selected.png` });
+                assert.equal(cleanups, 1);
             } else {
                 await page.locator('#lab-file').setInputFiles(report);
             }
             await page.locator('#lab-attachment').setInputFiles(attachment);
+            if (preparedReport) {
+                const form = page.locator('#lab-upload-form');
+                const verifyLocked = async () => {
+                    assert.ok(await previewButton.isVisible());
+                    assert.ok(await submit.isHidden() && await submit.isDisabled());
+                    await form.dispatchEvent('submit');
+                    await form.evaluate(form => form.requestSubmit());
+                    assert.equal(uploads, 2);
+                };
+                await verifyLocked();
+                if (template === 'legacy') {
+                    await page.evaluate(() => { window.originalOpen = window.open; window.open = () => null; });
+                    await previewButton.click();
+                    assert.match(await page.locator('#lab-upload-status').textContent(), /预览未打开/);
+                    await verifyLocked();
+                    await page.evaluate(() => { window.open = window.originalOpen; });
+                }
+                await openPreview(previewButton, width === 1099);
+                assert.equal(uploads, 2);
+                assert.ok(await submit.isVisible() && await submit.isEnabled());
+                assert.match(await submit.textContent(), /已预览.*确认提交报告与附件/);
+                assert.equal(await page.locator('#lab-attachment-name').textContent(), attachment.name);
+                await form.evaluate(form => form.requestSubmit());
+                assert.equal(uploads, 2);
+                await page.screenshot({ path: `${preview}-confirm.png` });
+                if (template === 'legacy') {
+                    await page.locator('#lab-file').setInputFiles(word);
+                    await previewButton.waitFor();
+                    await verifyLocked();
+                    await openPreview(previewLink);
+                    await page.locator('#lab-upload-cancel').click();
+                    assert.equal(uploads, 2);
+                    await trigger.click();
+                    await page.locator('#lab-file').setInputFiles(word);
+                    await previewButton.waitFor();
+                    await verifyLocked();
+                    await openPreview(previewButton);
+                    await page.locator('#lab-attachment').setInputFiles(attachment);
+                }
+            }
             await submit.click();
             await page.getByText('文件已发送并已刷新状态，请核对下方文件名与原站状态', { exact: true }).waitFor();
             assert.ok(await dialog.isHidden());

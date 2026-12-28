@@ -397,9 +397,39 @@ log_format urp '$remote_addr [$time_local] "$request_method $urp_log_uri $server
 
 ### 实验报告提交
 
+网页主报告支持一份 PDF、一份 Word（Word 97–2003 的 `.doc` 或 `.docx`）或多张 JPG、PNG。PDF 可直接预览并确认提交。图片在浏览器内按顺序合成 PDF。Word 选中后上传本站排队转换。图片和 Word 转换后需要先打开成品预览，再确认提交；也可以取消或更换主报告。只有确认后才会向学校发送这份 PDF 和选中的附件。Word、成品 PDF、附件各限 20 MB。小程序的独立上传入口仍使用 PDF。
+
 实验站登录成功后，服务按学号和设备将 Cookie 保存在 `data/lab-cookies/`。服务重启或列表缓存到期后，会先用 Cookie 读取实验列表。实验站确认会话过期后，已绑定密码的账号会自动重新登录，其他账号需要输入密码。解除实验站密码绑定会清理该学号的 Cookie。十分钟临时登录的实验站 Cookie 仅保存在内存中。
 
 生成并配置独立的 `LAB_CREDENTIAL_KEY`，格式与 `URP_CREDENTIAL_KEY` 相同。确认服务器可以访问目标实验站，并适配 `services/lab_service.py` 中的固定地址、安全跳转校验及 WebForms 流程。实验系统独立于 URP，各学校需分别核对；仅修改教务 URL 无法完成实验站适配。
+
+#### 网页 Word 转 PDF 的部署
+
+下列配置适用于 Ubuntu 24.04 amd64、systemd 和 Python 3.12。示例按生产机的 `www` 用户部署。使用其他站点账号时，请同步调整 [安装脚本](deploy/lab-word/install.sh)、套接字的 `SocketUser`、队列服务的 `User` 和 `Group`。Web 进程与队列位于同一台机器。反向代理需允许 `POST /api/lab/word-conversions` 至少 21 MB 的请求体，并允许同路径下的 GET 与 DELETE。现有 PDF 和图片流程不依赖转换服务。
+
+从可信的发布副本安装。脚本会从 Ubuntu 的 `texlive-lang-chinese` 包单独提取 Fandol 仿宋和许可，复制独立运行代码，启用队列和本机套接字，并通过合成文档验证中文字体、分式及清理流程。
+
+```bash
+sudo apt-get update
+sudo apt-get install --no-install-recommends libreoffice-core-nogui libreoffice-writer-nogui \
+    libreoffice-math-nogui fontconfig fonts-noto-cjk fonts-arphic-ukai fonts-liberation2 \
+    fonts-crosextra-carlito fonts-crosextra-caladea fonts-texgyre-math fonts-stix \
+    python3-defusedxml python3-olefile poppler-utils
+sudo sh deploy/lab-word/install.sh
+```
+
+更新 `services/lab_word_*.py` 或 `deploy/lab-word/` 后应在队列空闲时重新运行安装脚本。仅更新网站不会刷新 `/opt/urp-lab-word` 的隔离副本。空闲时 `urp-lab-word.service` 自行退出属正常情况。日常核验可运行以下命令。
+
+```bash
+systemctl is-active urp-lab-word.socket
+systemctl is-active urp-lab-word-queue.service
+cd /opt/urp-lab-word
+sudo -u www /usr/bin/python3 -B -m smoke
+```
+
+- 网页接口沿用基础会员权限，结果绑定账号、设备和当前绑定或临时会话。每个账号同一时间只能有一个有效任务，全站最多 6 个处理中或等待的任务。私有队列位于 `/var/lib/urp-lab-word`，原稿领取后即移出队列。网页取回成品或取消时请求删除。没有收到删除请求的结果在 120 秒后由队列或下次请求清理，停服期间积压的文件在恢复后检查。
+- 转换进程每次只处理一份文件，使用临时用户、独立根目录、私有临时内存盘和隔离网络。禁用宏，限制为 768 MiB 内存、一个 CPU 核的配额和 60 秒转换预算。systemd 在 65 秒时执行超时兜底。不要把网站数据目录或凭据挂载到转换进程。
+- 宋体、黑体和微软雅黑使用 Noto 简体中文衬线或无衬线字体，楷体使用文鼎楷体，仿宋使用 Fandol 仿宋。常见西文字体按 [字体映射](deploy/lab-word/fonts.conf) 替换。Word 与 LibreOffice 的换行、分页和嵌入对象可能有差异，请在预览中核对。加密文件、含宏的文件或含外链图片的 DOCX 请先在本地导出 PDF。
 
 ### 会员支付
 

@@ -119,17 +119,28 @@ function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, repor
     const uploadStages = [];
     let nextTimerId = 1;
     const timers = new Map();
+    const previews = [];
     const win = {
-        setTimeout(fn) {
+        open(url, target) {
+            assert.equal(url, 'about:blank');
+            assert.equal(target, '_blank');
+            const tab = {
+                opener: this, closed: false,
+                location: { replace(url) { assert.equal(tab.opener, null); previews.push(url); } },
+                close() { this.closed = true; },
+            };
+            return tab;
+        },
+        setTimeout(fn, delay) {
             const id = nextTimerId++;
-            timers.set(id, fn);
+            timers.set(id, { fn, delay });
             return id;
         },
         clearTimeout(id) { timers.delete(id); },
     };
-    const source = readAppSource(['ui', 'lab-reports', 'lab']) + '\ninitializeLab();\nglobalThis.remountLabForTest = () => { unmountLab(); labResources.activate(); return mountLab(); };';
+    const source = readAppSource(['ui', 'lab-reports', 'lab-word-pdf', 'lab']) + '\ninitializeLab();\nglobalThis.remountLabForTest = () => { unmountLab(); labResources.activate(); return mountLab(); };';
     const context = {
-        document, window: win, getDeviceId: () => 'device', Blob, URL, AbortController, convertImageReport,
+        document, window: win, getDeviceId: () => 'device', Blob, File, URL, AbortController, convertImageReport,
         XMLHttpRequest: class {
             upload = {};
             headers = {};
@@ -158,7 +169,8 @@ function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, repor
         },
         fetch: async (url, options) => {
             requests.push({ url, options });
-            const reply = typeof replies[url] === 'function' ? replies[url](options) : replies[url];
+            const reply = typeof replies[url] === 'function' ? await replies[url](options) : replies[url];
+            if (reply instanceof Response) return reply;
             const httpStatus = reply?.__httpStatus ?? 200;
             const ok = httpStatus >= 200 && httpStatus < 300;
             return {
@@ -170,16 +182,15 @@ function labPage(items = [{ id: '0', cells: ['1', '课程甲'], pre: true, repor
         },
     };
     vm.runInNewContext(source, context);
-    async function flushTimers() {
-        const pendingTimers = [...timers.entries()];
-        timers.clear();
-        for (const [, fn] of pendingTimers) {
+    async function flushTimers(maxDelay = Infinity) {
+        for (const [id, { fn, delay }] of [...timers.entries()]) {
+            if (delay > maxDelay || !timers.delete(id)) continue;
             await fn();
             await new Promise(resolve => setImmediate(resolve));
         }
     }
     return {
-        get, requests, uploadStages, timers, flushTimers, document,
+        get, requests, uploadStages, timers, flushTimers, document, previews, win,
         load: () => context.loadLabPage(),
         remount: () => context.remountLabForTest(),
         unmount: () => context.unmountLab(),
@@ -437,20 +448,175 @@ test('switching students closes report details and removes the previous listing 
     assert.doesNotMatch(get('lab-info-content').textContent, /学生甲/);
 });
 
-for (const filename of ['report.docx', 'report.doc']) {
-    test(`${filename} prompts the student to export a PDF`, async () => {
-        const { get, requests } = labPage();
+const wordPath = '/api/lab/word-conversions';
+const wordJob = wordPath + '/first-job';
+const queued = { __httpStatus: 202, success: true, task_id: 'first-job', status: 'queued' };
+const wordReady = () => new Response('%PDF-1.7\n converted', { headers: { 'Content-Type': 'application/pdf' } });
+const afterStart = () => new Promise(resolve => setImmediate(resolve));
+const select = (get, ...files) => get('lab-file').listeners.change({ target: { files, value: '' } });
+const confirmUpload = get => get('lab-upload-form').listeners.submit({ submitter: get('lab-upload-submit'), preventDefault() {} });
+
+for (const filename of ['实验报告.docx', '实验报告.DOC']) {
+    test(`${filename} waits for the server PDF, then submits the preview only on confirmation`, async () => {
+        let reads = 0;
+        const { get, requests, flushTimers, timers, previews } = labPage(undefined, {
+            [wordPath]: queued,
+            [wordJob]: () => ++reads === 1 ? { ...queued, status: 'converting' } : wordReady(),
+        });
         await get('lab-query').listeners.click();
         switchKind(get, 'pre');
         upload(get, 'pre').click();
-        await get('lab-file').listeners.change({ target: {
-            files: [{ name: filename, size: 1024 }], value: filename,
-        } });
-
-        assert.match(get('lab-file-error').textContent, /Word.*导出为 PDF/);
-        assert.equal(requests.filter(request => request.url === '/api/lab/upload').length, 0);
+        const original = new File(['offline'], filename);
+        const preparing = select(get, original);
+        assert.match(get('lab-file-preparing').textContent, /上传/);
+        assert.match(get('lab-file-preparing').textContent, /自动转换.*不会自动提交/);
+        await afterStart();
+        assert.match(get('lab-file-preparing').textContent, /排队/);
+        const post = requests.find(request => request.url === wordPath).options;
+        assert.equal(post.method, 'POST');
+        assert.equal(post.body.fields.file, original);
+        assert.deepEqual(Object.keys(post.body.fields), ['file']);
+        await flushTimers(2000);
+        assert.match(get('lab-file-preparing').textContent, /转换/);
+        assert.ok(get('lab-upload-submit').disabled);
+        await get('lab-upload-form').listeners.submit({ preventDefault() {} });
+        await flushTimers(2000);
+        await preparing;
+        assert.equal(timers.size, 0);
+        assert.equal(get('lab-file-error').textContent, '');
+        assert.match(get('lab-file-preparing').textContent, /预览.*字体.*分页/);
+        assert.equal(get('lab-file-name').textContent, '实验报告.pdf');
+        assert.equal(get('lab-report-preview-open').hidden, false);
+        assert.equal(get('lab-upload-submit').disabled, true);
+        assert.equal(get('lab-upload-submit').hidden, true);
+        assert.equal(get('lab-upload-preview').hidden, false);
+        await confirmUpload(get);
+        assert.equal(requests.some(request => request.url === '/api/lab/upload'), false);
+        const conversion = requests.filter(request => request.url.startsWith(wordPath));
+        assert.ok(conversion.every(({ options }) => options.headers['X-Device-ID'] === 'device'));
+        assert.equal(conversion.at(-1).options.method, 'DELETE');
+        const preview = await (await fetch(get('lab-report-preview-open').href)).text();
+        get('lab-upload-preview').click();
+        assert.deepEqual(previews, [get('lab-report-preview-open').href]);
+        assert.equal(get('lab-upload-submit').disabled, false);
+        assert.equal(get('lab-upload-submit').hidden, false);
+        assert.match(get('lab-upload-submit').textContent, /已预览.*确认提交/);
+        await get('lab-upload-form').listeners.submit({ preventDefault() {} });
+        assert.equal(requests.some(request => request.url === '/api/lab/upload'), false);
+        await confirmUpload(get);
+        const report = requests.find(request => request.url === '/api/lab/upload').options.body.fields;
+        assert.equal(report.kind, 'pre');
+        assert.equal(report.file.name, '实验报告.pdf');
+        assert.equal(report.file.type, 'application/pdf');
+        assert.equal(await report.file.text(), preview);
+        assert.equal(preview, await wordReady().text());
     });
 }
+
+test('Word validation and conversion errors keep the attachment and allow reselection', async () => {
+    const item = { id: '0', cells: ['1', '课程甲'], report: true, reports: { report: { supports_attachment: true } } };
+    const replies = { [wordPath]: queued, [wordJob]: { __httpStatus: 400, success: false, message: '文档已加密' } };
+    const { get, requests, flushTimers } = labPage([item], replies);
+    await get('lab-query').listeners.click();
+    upload(get).click();
+    get('lab-attachment').listeners.change({ target: { files: [new File(['raw'], '原始数据.txt')] } });
+    await select(get, { name: 'large.docx', size: 20 * 1024 * 1024 + 1 });
+    assert.match(get('lab-file-error').textContent, /20 MB/);
+    const word = new File(['word'], 'data.doc');
+    await select(get, word, pdfFile());
+    assert.match(get('lab-file-error').textContent, /一份 Word/);
+    assert.equal(requests.some(request => request.url === wordPath), false);
+    const conversion = select(get, word);
+    await afterStart();
+    await flushTimers(2000);
+    await conversion;
+    assert.equal(get('lab-file-error').textContent, '文档已加密');
+    assert.ok(get('lab-upload-submit').disabled);
+    assert.equal(get('lab-attachment-name').textContent, '原始数据.txt');
+    await select(get, pdfFile());
+    assert.equal(get('lab-upload-submit').disabled, false);
+    assert.equal(get('lab-file-preparing').textContent, '');
+});
+
+test('replacing a Word document, closing the dialog or resetting the account aborts and removes the task', async () => {
+    for (const action of ['replace', 'cancel', 'reset']) {
+        const { get, requests, resetLabState, timers } = labPage(undefined, { [wordPath]: queued });
+        await get('lab-query').listeners.click();
+        upload(get).click();
+        const preparing = select(get, new File(['word'], 'trial.docx'));
+        await afterStart();
+        if (action === 'replace') await select(get, pdfFile('replacement.pdf'));
+        if (action === 'cancel') get('lab-upload-cancel').click();
+        if (action === 'reset') resetLabState();
+        await preparing;
+        assert.equal(timers.size, 0);
+        assert.equal(requests.find(request => request.url === wordJob).options.method, 'DELETE');
+        assert.equal(requests.some(request => request.url === '/api/lab/upload'), false);
+        assert.equal(get('lab-file-name').textContent, action === 'replace' ? 'replacement.pdf' : '');
+    }
+});
+
+test('Word replacement waits for an in-flight POST and its DELETE before requesting the new conversion', async () => {
+    let acknowledge, release;
+    const accepted = new Promise(resolve => { acknowledge = resolve; });
+    const deleted = new Promise(resolve => { release = resolve; });
+    const { get, requests, timers, flushTimers } = labPage(undefined, {
+        [wordPath]: options => options.body.fields.file.name === '旧.doc'
+            ? accepted : { ...queued, task_id: 'second-job' },
+        [wordJob]: () => deleted,
+        [wordPath + '/second-job']: wordReady,
+    });
+    await get('lab-query').listeners.click();
+    upload(get).click();
+    const first = select(get, new File(['original'], '旧.doc'));
+    const second = select(get, new File(['replacement'], '新.docx'));
+    const conversions = () => requests.filter(({ url }) => url === wordPath);
+    assert.match(get('lab-file-preparing').textContent, /取消上/);
+    assert.equal(conversions().length, 1);
+    assert.equal(conversions()[0].options.signal.aborted, false);
+    acknowledge(queued);
+    await first;
+    assert.equal(requests.at(-1).url, wordJob);
+    assert.equal(requests.at(-1).options.method, 'DELETE');
+    assert.equal(conversions().length, 1);
+    release({ success: true });
+    await afterStart();
+    assert.equal(conversions().length, 2);
+    await flushTimers(2000);
+    await second;
+    assert.equal(timers.size, 0);
+    assert.equal(get('lab-file-name').textContent, '新.pdf');
+    assert.equal(get('lab-file-error').textContent, '');
+    assert.equal(requests.some(request => request.url === '/api/lab/upload'), false);
+});
+
+test('a queue rejection, malformed PDF or timed-out conversion never unlocks submission', async () => {
+    let attempt = 0;
+    const { get, requests, timers, flushTimers } = labPage(undefined, {
+        [wordPath]: () => ++attempt === 1
+            ? { __httpStatus: 429, success: false, message: '队列已满，请稍后重试' } : queued,
+        [wordJob]: () => new Response('not PDF', { headers: { 'Content-Type': 'application/pdf' } }),
+    });
+    await get('lab-query').listeners.click();
+    upload(get).click();
+    const word = new File(['word'], 'report.docx');
+    await select(get, word);
+    assert.match(get('lab-file-error').textContent, /队列已满/);
+    let preparing = select(get, word);
+    await afterStart();
+    await flushTimers(2000);
+    await preparing;
+    assert.match(get('lab-file-error').textContent, /无法读取转换后/);
+    preparing = select(get, word);
+    await afterStart();
+    await flushTimers();
+    await preparing;
+    assert.match(get('lab-file-error').textContent, /超时/);
+    assert.equal(timers.size, 0);
+    assert.ok(get('lab-upload-submit').disabled);
+    assert.ok(get('lab-report-preview-open').hidden);
+    assert.equal(requests.some(request => request.url === '/api/lab/upload'), false);
+});
 
 test('PDF gets an optional preview link and still uploads to the selected report', async () => {
     const { get, requests } = labPage();
@@ -478,7 +644,7 @@ test('multiple images wait for conversion, link the prepared file and upload onl
     const files = [new File(['a'], 'b.png'), new File(['b'], 'a.jpg')];
     const pdf = pdfFile('b-合并.pdf');
     let finish;
-    const { get, requests } = labPage(undefined, {}, selected => {
+    const { get, requests, previews } = labPage(undefined, {}, selected => {
         assert.deepEqual([...selected], files);
         return new Promise(resolve => { finish = resolve; });
     });
@@ -488,6 +654,7 @@ test('multiple images wait for conversion, link the prepared file and upload onl
     const submit = () => get('lab-upload-form').listeners.submit({ preventDefault() {} });
     assert.equal(get('lab-upload-submit').disabled, true);
     assert.match(get('lab-file-preparing').textContent, /生成 PDF/);
+    assert.match(get('lab-file-preparing').textContent, /不会自动提交/);
     await submit();
     assert.equal(requests.some(request => request.url === '/api/lab/upload'), false);
     finish({ file: pdf, compressed: true });
@@ -498,7 +665,46 @@ test('multiple images wait for conversion, link the prepared file and upload onl
     assert.match(get('lab-file-size').textContent, /已自动压缩/);
     assert.equal(requests.some(request => request.url === '/api/lab/upload'), false);
     await submit();
+    await confirmUpload(get);
+    assert.equal(get('lab-upload-submit').disabled, true);
+    assert.equal(requests.some(request => request.url === '/api/lab/upload'), false);
+    get('lab-report-preview-open').click();
+    assert.deepEqual(previews, [get('lab-report-preview-open').href]);
+    assert.equal(requests.some(request => request.url === '/api/lab/upload'), false);
+    await confirmUpload(get);
     assert.equal(requests.find(request => request.url === '/api/lab/upload').options.body.fields.file, pdf);
+});
+
+test('a blocked tab cannot unlock confirmation, and replacing the report resets only its preview', async () => {
+    const item = { id: '0', cells: ['1', '课程甲'], report: true, reports: { report: { supports_attachment: true } } };
+    const { get, requests, win, previews } = labPage([item], {}, async () => ({ file: pdfFile() }));
+    await get('lab-query').listeners.click();
+    upload(get).click();
+    const attachment = new File(['data'], '测量记录.xlsx');
+    get('lab-attachment').listeners.change({ target: { files: [attachment] } });
+    const image = new File(['image'], '测量.png');
+    await select(get, image);
+    const open = win.open;
+    win.open = () => null;
+    get('lab-upload-preview').click();
+    assert.match(get('lab-upload-status').textContent, /预览未打开/);
+    assert.ok(get('lab-upload-submit').disabled);
+    await confirmUpload(get);
+    win.open = open;
+    get('lab-upload-preview').click();
+    assert.equal(get('lab-upload-submit').disabled, false);
+    assert.equal(get('lab-upload-status').textContent, '');
+    await select(get, image);
+    assert.notEqual(get('lab-report-preview-open').href, previews[0]);
+    assert.ok(get('lab-upload-submit').disabled);
+    assert.equal(get('lab-attachment-name').textContent, attachment.name);
+    await confirmUpload(get);
+    get('lab-upload-preview').click();
+    assert.equal(previews.length, 2);
+    get('lab-upload-cancel').click();
+    await confirmUpload(get);
+    assert.equal(requests.some(request => request.url === '/api/lab/upload'), false);
+    assert.equal(get('lab-report-preview-open').hidden, true);
 });
 
 test('replacing images while they convert prevents their late result from changing the report', async () => {

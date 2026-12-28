@@ -1,0 +1,30 @@
+[Unit]
+Description=Lab report Word conversion queue
+Requires=urp-lab-word.socket
+After=urp-lab-word.socket
+
+[Service]
+User=www
+Group=www
+WorkingDirectory=/opt/urp-lab-word
+ExecStart=/usr/bin/python3 -B -m services.lab_word_worker
+StateDirectory=urp-lab-word
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=3
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/www
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=256M
+TasksMax=8
+
+[Install]
+WantedBy=multi-user.target

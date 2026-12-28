@@ -1,0 +1,13 @@
+[Unit]
+Description=Local socket for isolated lab report conversion
+
+[Socket]
+ListenStream=/run/urp-lab-word.sock
+SocketUser=www
+SocketMode=0600
+Backlog=6
+Accept=no
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

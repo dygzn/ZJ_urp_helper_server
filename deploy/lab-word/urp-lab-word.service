@@ -1,0 +1,45 @@
+[Unit]
+Description=Convert one lab report in an isolated LibreOffice instance
+Requires=urp-lab-word.socket
+After=urp-lab-word.socket
+StartLimitIntervalSec=10
+StartLimitBurst=30
+
+[Service]
+Type=exec
+DynamicUser=yes
+RootDirectory=/opt/urp-lab-word/root
+MountAPIVFS=yes
+BindReadOnlyPaths=/usr/bin/python3.12 /usr/lib /usr/lib64 /usr/share /etc/ld.so.cache /etc/fonts /etc/libreoffice /var/cache/fontconfig
+TemporaryFileSystem=/tmp:mode=1777,size=320M,nosuid,nodev,noexec
+WorkingDirectory=/tmp
+Environment=HOME=/tmp LANG=C.UTF-8 FONTCONFIG_FILE=/fonts.conf SAL_USE_VCLPLUGIN=svp
+ExecStart=/usr/bin/python3.12 -I -B /converter.py
+UMask=0077
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @privileged @reboot @swap @raw-io @debug
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+MemoryMax=768M
+MemorySwapMax=0
+CPUQuota=100%
+TasksMax=64
+Nice=10
+RuntimeMaxSec=65s
+TimeoutStopSec=2s
+KillMode=control-group

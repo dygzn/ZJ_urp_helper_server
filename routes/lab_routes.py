@@ -1,10 +1,12 @@
 """会员实验提交 API。"""
-from flask import Blueprint, jsonify, request, render_template
+from flask import Blueprint, jsonify, request, render_template, send_file
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from auth import require_member
 from services import lab_service as lab
 from services import lab_upload_queue as upload_queue
+from services import lab_word_queue as word_queue
+from services.temporary_session_service import current_temporary_session
 from services import wechat_auth_service, wechat_account_service
 from services import wechat_lab_upload_service as local_upload
 from services.wechat_access import require_wechat_account
@@ -30,6 +32,8 @@ def _result(action):
         return action()
     except RequestEntityTooLarge:
         return jsonify({'success': False, 'message': '上传请求超过 20MB 限制'}), 400
+    except word_queue.ConversionError as exc:
+        return jsonify(success=False, message=str(exc)), exc.status
     except lab.LabSessionExpired as exc:
         return jsonify({'success': False, 'code': 'LAB_SESSION_EXPIRED', 'message': str(exc)}), 400
     except lab.LabUploadValidation as exc:
@@ -85,6 +89,47 @@ def submission_status(user):
     return _result(lambda: jsonify({'success': True, 'data': lab.submission_statuses(
         _key(user), request.args.get('semester', ''), request.args.get('task_key') or None,
         request.args.get('mode'), request.args.get('course'), **options)}))
+
+
+def _word_owner(user):
+    key = _key(user)
+    if user.get('temporary'):
+        session = current_temporary_session(key[0])
+        if not session:
+            raise lab.LabError('临时登录已失效，请重新登录')
+        return (*key, session['session_id'])
+    return (*key, user.get('bind_time'))
+
+
+@lab_bp.post('/api/lab/word-conversions')
+@require_member('basic')
+def create_word_conversion(user):
+    def run():
+        request.max_content_length = word_queue.MAX_BYTES + 1024 * 1024
+        request.max_form_parts = 2
+        try:
+            files = request.files
+        except RequestEntityTooLarge as exc:
+            raise word_queue.ConversionError(413, '请只上传一份 20 MB 以内的 Word 文档') from exc
+        if not files.get('file') or len(list(files.items(multi=True))) != 1 or request.form:
+            raise lab.LabUploadValidation('file', '每次只能选择一份 Word 文档')
+        report = files['file']
+        filename = lab._clean_upload_name(report.filename, 'file')
+        task_id = word_queue.enqueue(_word_owner(user), filename, report.stream)
+        return jsonify(success=True, task_id=task_id, status='queued'), 202
+    return _result(run)
+
+
+@lab_bp.route('/api/lab/word-conversions/<task_id>', methods=['GET', 'DELETE'])
+@require_member('basic')
+def word_conversion(user, task_id):
+    def run():
+        status, pdf = word_queue.get_task(_word_owner(user), task_id, cancel=request.method == 'DELETE')
+        if pdf is not None:
+            return send_file(pdf, mimetype='application/pdf', as_attachment=True,
+                             download_name='report.pdf', conditional=False)
+        return jsonify(success=True, status=status), 200 if status == 'cancelled' else 202
+    return _result(run)
 
 
 def _web_upload(user):
@@ -289,10 +334,14 @@ def wechat_local_upload():
 
 @lab_bp.after_request
 def _wechat_lab_private_response(response):
-    if request.path.startswith(('/api/wechat/lab/', '/wechat/lab/')):
+    if request.path.startswith(('/api/wechat/lab/', '/wechat/lab/', '/api/lab/word-conversions')):
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Referrer-Policy'] = 'no-referrer'
         response.headers['X-Content-Type-Options'] = 'nosniff'
+        # 旧会员装饰器拒绝时仍返回 200；新接口的 GET 仅将 PDF 作为 200 成功结果。
+        if (request.path.startswith('/api/lab/word-conversions') and response.status_code == 200
+                and response.is_json and response.get_json().get('success') is False):
+            response.status_code = 403
     elif request.path.startswith('/api/lab/upload-tasks'):
         response.headers['Cache-Control'] = 'no-store'
     return response
