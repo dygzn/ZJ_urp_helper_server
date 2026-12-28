@@ -55,6 +55,11 @@
             description: '登录后即可查看消息并参与讨论。',
             button: '立即登录',
         },
+        papers: {
+            title: '试卷共享需要登录教务账号',
+            description: '登录后即可下载已发布的试卷、上传试卷和查看审核进度。',
+            button: '立即登录',
+        },
         member: {
             title: '会员购买需要登录教务账号',
             description: '登录后即可查看当前会员状态、订单及邀请返佣。',
@@ -87,6 +92,24 @@
 
         const datasetValue = modal.dataset && modal.dataset.dismissible;
         return datasetValue !== 'false';
+    }
+
+    // 在列表打开期间管理员可能已经改名，优先使用本次下载返回的文件名。
+    function savePaperPdf({ file, disposition }, fallback) {
+        if (!file.size) throw new Error('试卷文件为空，请刷新后重试。');
+        const encoded = disposition?.match(/;\s*filename\*=UTF-8''([^;]+)/i);
+        const plain = disposition?.match(/;\s*filename=(?:"([^"]+)"|([^;]+))/i);
+        let name = plain?.[1] || plain?.[2];
+        if (encoded) {
+            try { name = decodeURIComponent(encoded[1]); } catch { name = null; }
+        }
+        const link = document.createElement('a');
+        link.download = name && /^[^/\\\r\n]+\.pdf$/i.test(name) ? name : fallback;
+        link.href = URL.createObjectURL(file);
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
     }
 
     function getFocusableElements(container) {
@@ -146,6 +169,7 @@
     return {
         normalizePageName,
         getGuestAccessCopy,
+        savePaperPdf,
         isModalDismissible,
         getFocusableElements,
         syncTabAriaState,

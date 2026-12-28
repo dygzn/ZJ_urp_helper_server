@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from flask import current_app
 
 from database import get_db
+from services.user_service import binding_is_current
 from services.temporary_session_service import current_temporary_session
 
 ROOM = 'general'
@@ -74,23 +75,7 @@ def _check_context(user, context):
 
 
 def _check_current_binding(conn, user, locking):
-    temporary = user.get('temporary')
-    binding = None
-    if not temporary:
-        # Follow the same row-lock order as switching a device to temporary login.
-        binding = conn.execute('SELECT username, bind_time FROM users WHERE device_id = ?' + locking,
-                               (user['device_id'],)).fetchone()
-    session = conn.execute(
-        'SELECT username, session_id, expires_at FROM temporary_sessions WHERE device_id = ?' + locking,
-        (user['device_id'],),
-    ).fetchone()
-    if session and session['expires_at'] * 1000 > _now():
-        original = current_temporary_session(user['username'])
-        if (temporary and original and session['session_id'] == original['session_id']
-                and session['username'] == user['username']):
-            return
-        raise _auth_expired()
-    if temporary or not binding or (binding['username'], binding['bind_time']) != (user['username'], user['bind_time']):
+    if not binding_is_current(conn, user, lock=bool(locking)):
         raise _auth_expired()
 
 

@@ -18,8 +18,12 @@ def skip_chat_poll(method, path, status):
 
 
 def chat_admin_log_path(path):
-    if unquote(path.partition('?')[0]).rstrip('/') == UNSUBSCRIBE_PATH:
+    clean_path = unquote(path.partition('?')[0]).rstrip('/')
+    if clean_path == UNSUBSCRIBE_PATH:
         return UNSUBSCRIBE_PATH
+    # 试卷检索词可能含姓名、学号或原始文件名。
+    if clean_path in ('/api/admin/papers', '/api/papers', '/api/papers/mine'):
+        return clean_path
     if not path.startswith('/api/admin/chat/'):
         return None
     if path.startswith('/api/admin/chat/mutes/'):

@@ -90,7 +90,8 @@ async function check(browser) {
 
     await page.setViewportSize({width:390, height:844});
     await page.locator('#mobile-nav-more').click();
-    await page.locator('#page-more .more-feature', {hasText:'找自习教室'}).click();
+    await page.locator('#page-more .more-feature', {hasText:'空教室查询'}).click();
+    await page.locator('#page-classrooms [data-mode=weekly]').click();
     await page.locator('.finder:not([inert]) [name="period"]').waitFor();
     assert.equal(count('/api/classrooms'), 1);
     await page.evaluate(() => { switchPage('home'); switchPage('classrooms'); });

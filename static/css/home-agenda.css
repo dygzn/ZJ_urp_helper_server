@@ -166,7 +166,11 @@
     }
     .home-plan-row.is-focus strong { font-size: 19px; }
     .is-focus .home-plan-info { font-size: 16px; }
-    :where(#page-home) .home-exams .home-exam-item { grid-template-columns: 88px minmax(0,1fr); }
+    :where(#page-home) .home-exams .home-exam-item {
+        grid-template-columns: 100px minmax(0,1fr);
+        row-gap: 3px;
+    }
+    .home-exam-item time strong { word-break: keep-all; }
 }
 }
 @layer components.appearance {

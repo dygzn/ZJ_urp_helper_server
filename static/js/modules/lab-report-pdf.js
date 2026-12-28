@@ -88,12 +88,14 @@ function buildImagePdf(pages, filename) {
     return new File(parts, filename, { type: 'application/pdf' });
 }
 
-export async function convertImageReport(files, maxBytes, { signal, onCompress }) {
-    const basename = files[0].name.replace(/\.[^.]+$/, '').trim() || '实验报告';
+export async function convertImageReport(files, maxBytes, {
+    signal, onCompress, fallbackName = '实验报告', preferredBytes = preferredPdfSize,
+}) {
+    const basename = files[0].name.replace(/\.[^.]+$/, '').trim() || fallbackName;
     const suffix = files.length > 1 ? '-合并.pdf' : '.pdf';
     const preferredName = basename + suffix;
-    const filename = new TextEncoder().encode(preferredName).length <= 255 ? preferredName : `实验报告${suffix}`;
-    const target = Math.min(preferredPdfSize, maxBytes);
+    const filename = new TextEncoder().encode(preferredName).length <= 255 ? preferredName : fallbackName + suffix;
+    const target = Math.min(preferredBytes, maxBytes);
     let fallback = null;
 
     for (const [index, settings] of imageSettings.entries()) {

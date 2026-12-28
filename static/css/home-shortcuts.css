@@ -1,13 +1,20 @@
-/* 首页六个入口共享一个表面。列数、说明文字和会员可见性沿用现有断点与账号状态。 */
+/* 日程与工具各自带标题和操作，桌面首排对齐，手机按阅读顺序排列。 */
 @layer components.workspace {
+    :where(#page-home) .urgent-card {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+    }
+    :where(#page-home) .urgent-card .calendar-cache-notice { margin: 0; }
     .home-pro-group .home-feature-grid {
-        gap: 2px;
-        padding: 6px;
+        gap: 0 12px;
+        padding: 4px 8px;
         border: 1px solid var(--ui-line);
         border-radius: var(--ui-radius);
         background: var(--ui-surface);
     }
     .home-pro-group .home-feature-card {
+        position: relative;
         min-height: 82px;
         padding: 12px;
         border: 0;
@@ -19,6 +26,22 @@
         color: var(--ui-muted);
         font-weight: 500;
     }
+    .home-member-copy > span { text-wrap: balance; }
+    .home-pro-group .home-feature-card::before {
+        content: "";
+        position: absolute;
+        inset: 0 12px auto;
+        height: 1px;
+        background: var(--ui-line);
+    }
+    .home-pro-group .home-feature-card:nth-child(-n+2)::before { display: none; }
+    @media (max-width: 1099px) {
+        .home-pro-group .home-feature-card:nth-child(3)::before { display: none; }
+    }
+    @media (min-width: 1100px) {
+        .home-pro-group .home-group-head { margin: 0 0 12px; }
+        .home-pro-group .home-group-head h2 { font-size: 20px; }
+    }
     .home-pro-group .home-group-link {
         padding-inline: 8px 0;
         border: 0;
@@ -29,18 +52,31 @@
         outline-offset: -2px;
     }
     @media (min-width: 769px) {
-        /* 徽标跟随同一入口的名称，避免紧邻下一列图标。 */
-        .home-pro-group .home-feature-card { grid-template-columns: auto auto minmax(0, 1fr); }
+        .home-pro-group .home-feature-card {
+            grid-template-columns: auto auto minmax(0, 1fr);
+            align-items: center;
+            gap: 5px 8px;
+        }
+        .home-pro-group .home-feature-card small { grid-column: 2 / -1; }
         .home-pro-group .home-feature-badge { justify-self: start; }
     }
     @media (max-width: 768px) {
-        .home-pro-group .home-feature-grid { padding: 4px 0; }
+        .home-pro-group .home-feature-grid { padding: 4px 0; gap: 0; }
         .home-pro-group .home-feature-card {
-            min-height: 68px;
-            gap: 5px;
+            min-height: 72px;
+            gap: 7px;
             padding: 9px 2px;
         }
-        .home-pro-group .home-feature-card strong { font-weight: 500; }
+        .home-pro-group .home-feature-top { position: relative; }
+        .home-pro-group .home-feature-badge {
+            position: absolute;
+            inset-inline-start: calc(50% + 15px);
+            font-size: 11px;
+        }
+        .home-pro-group .home-feature-card strong { font-weight: 550; }
+    }
+    @media (max-width: 768px) and (max-height: 640px) {
+        .home-pro-group .home-feature-card { min-height: 64px; gap: 5px; padding-block: 6px; }
     }
 }
 

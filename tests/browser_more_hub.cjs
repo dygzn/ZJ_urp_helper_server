@@ -72,6 +72,7 @@ async function withMore(browser, {chat=false,member=true,admin=false,temporary=f
             }});
             case '/api/chat/messages': return ok({data:{messages:[],history_version:1}});
             case '/api/classrooms': return ok({data:rooms});
+            case '/api/papers': return ok({data:{items:[],total:0,page:1,page_size:12}});
             case '/api/lab/status': return ok({student_id:username,password_bound:false});
             case '/api/feedback': return ok({my_feedbacks:[],public_feedbacks:[]});
             case '/api/exams': return ok({semester_start:rooms.first,exams:[
@@ -251,15 +252,18 @@ async function checkAnnouncements(page, more, writes) {
 async function checkTools(page, more) {
     const tools = more.locator('.more-feature-grid .more-feature');
     assert.deepEqual(await tools.locator('strong').allInnerTexts(),
-        ['考试安排','网上选课','实验提交','一键评教','空教室查询','找自习教室']);
+        ['考试安排','网上选课','实验提交','一键评教','空教室查询','试卷共享']);
+    for (const name of ['classrooms','papers']) {
+        assert.equal(await more.locator('[data-page="'+name+'"]').count(),1);
+    }
     await tools.first().click();
     await page.locator('#exams-content').getByText('大学英语').waitFor();
     await escape(page,page.locator('#exams-modal'),tools.first());
-    for (const [i,destination] of ['course-selection','lab','evaluation','classrooms','classrooms'].entries()) {
+    for (const [i,destination] of ['course-selection','lab','evaluation','classrooms','papers'].entries()) {
         await tools.nth(i+1).click();
         await page.locator('#page-'+destination+'.active').waitFor();
         if (i===3) await page.locator('.study-controls:not([inert]) #study-period').waitFor();
-        if (i===4) await page.locator('.finder:not([inert]) [name="period"]').waitFor();
+        if (i===4) await page.locator('#papers-status').filter({hasText:'还没有已发布的试卷'}).waitFor();
         await page.locator('#mobile-nav-more').click();
         await more.waitFor();
     }

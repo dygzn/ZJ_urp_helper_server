@@ -36,6 +36,7 @@
         <symbol id="admin-icon-flag" viewBox="0 0 24 24"><path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528" /></symbol>
         <symbol id="admin-icon-message-square-text" viewBox="0 0 24 24"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" /><path d="M7 11h10" /><path d="M7 15h6" /><path d="M7 7h8" /></symbol>
         <symbol id="admin-icon-banknote" viewBox="0 0 24 24"><rect width="20" height="12" x="2" y="6" rx="2" /><circle cx="12" cy="12" r="2" /><path d="M6 12h.01M18 12h.01" /></symbol>
+        <symbol id="admin-icon-book-open-check" viewBox="0 0 24 24"><path d="M12 21V7" /><path d="m16 12 2 2 4-4" /><path d="M22 6V4a1 1 0 0 0-1-1h-5a4 4 0 0 0-4 4 4 4 0 0 0-4-4H3a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h6a3 3 0 0 1 3 3 3 3 0 0 1 3-3h6a1 1 0 0 0 1-1v-1.3" /></symbol>
         <symbol id="admin-icon-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" /></symbol>
         <symbol id="admin-icon-trending-up" viewBox="0 0 24 24"><path d="M16 7h6v6" /><path d="m22 7-8.5 8.5-5-5L2 17" /></symbol>
         <symbol id="admin-icon-trending-down" viewBox="0 0 24 24"><path d="M16 17h6v-6" /><path d="m22 17-8.5-8.5-5 5L2 7" /></symbol>
@@ -161,6 +162,12 @@
                         <button type="button" data-open-view="feedback"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-message-square-text"></use></svg><span>待跟进反馈</span><strong id="task-feedback">…</strong><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-chevron-right"></use></svg></button>
                         <button type="button" data-open-view="withdrawals"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-banknote"></use></svg><span>待审核提现</span><strong id="task-withdrawals">…</strong><small id="task-amount"></small><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-chevron-right"></use></svg></button>
                         <button type="button" data-open-view="chat"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-flag"></use></svg><span>聊天室举报</span><strong id="task-reports">…</strong><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-chevron-right"></use></svg></button>
+                        <button type="button" data-open-view="papers">
+                            <svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-book-open-check"></use></svg>
+                            <span>试卷审核</span>
+                            <span class="paper-counts"><strong id="task-papers">待审 …</strong><strong id="task-reported-papers">举报 …</strong></span>
+                            <svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-chevron-right"></use></svg>
+                        </button>
                     </aside>
                 </section>
 
@@ -252,6 +259,7 @@
                     <div class="admin-views" role="group" aria-label="内容与互动视图">
                         <button type="button" id="tab-feedback-button" data-admin-view="feedback" aria-pressed="true" aria-controls="tab-feedback">用户反馈</button>
                         <button type="button" id="tab-chat-button" data-admin-view="chat" aria-pressed="false" aria-controls="tab-chat">聊天室</button>
+                        <button type="button" id="tab-papers-button" data-admin-view="papers" aria-pressed="false" aria-controls="tab-papers">试卷共享</button>
                         <button type="button" id="tab-announcements-button" data-admin-view="announcements" aria-pressed="false" aria-controls="tab-announcements">公告管理</button>
                         <button type="button" id="tab-ad-stats-button" data-admin-view="ad-stats" aria-pressed="false" aria-controls="tab-ad-stats">广告管理</button>
                     </div>
@@ -335,6 +343,32 @@
                             <div id="admin-chat-mutes-list"></div>
                             <button id="admin-chat-mutes-more" class="btn-secondary admin-chat-more" type="button" hidden>加载更多禁言记录</button>
                         </section>
+                    </section>
+                    <section id="tab-papers" class="admin-view" aria-labelledby="tab-papers-button" hidden>
+                        <div class="paper-filters" role="group" aria-label="试卷状态">
+                            <button type="button" data-status="pending" aria-pressed="true">待审核 <span id="admin-paper-pending"></span></button>
+                            <button type="button" data-status="reported" aria-pressed="false">有举报 <span id="admin-paper-reported"></span></button>
+                            <button type="button" data-status="published" aria-pressed="false">已发布</button>
+                            <button type="button" data-status="rejected" aria-pressed="false">已退回</button>
+                            <button type="button" data-status="withdrawn" aria-pressed="false">已撤回</button>
+                            <button type="button" data-status="removed" aria-pressed="false">已下架</button>
+                            <button type="button" data-status="all" aria-pressed="false">全部</button>
+                        </div>
+                        <form id="admin-paper-search" class="paper-search form-group" role="search">
+                            <label for="admin-paper-query">搜索试卷</label>
+                            <input type="search" id="admin-paper-query" maxlength="80" autocomplete="off" placeholder="标题、课程、年份或学号">
+                            <button type="submit" class="btn-secondary">查询</button>
+                        </form>
+                        <div class="paper-summary">
+                            <p id="admin-paper-status" class="paper-status" role="status" tabindex="-1"></p>
+                            <p id="admin-paper-capacity"></p>
+                        </div>
+                        <div id="admin-paper-list"></div>
+                        <div id="admin-paper-pages" class="paper-pages" hidden>
+                            <button type="button" id="admin-paper-prev" class="btn-secondary">上一页</button>
+                            <span id="admin-paper-page"></span>
+                            <button type="button" id="admin-paper-next" class="btn-secondary">下一页</button>
+                        </div>
                     </section>
                     <section id="tab-announcements" class="admin-view" aria-labelledby="tab-announcements-button" hidden>
                         <p class="config-desc">发布站内通知，并维护已发布的内容。</p>
@@ -695,6 +729,55 @@
         </div>
     </div>
     <div id="admin-toast-region" class="admin-toast-region" aria-live="polite" aria-atomic="true"></div>
+    <div id="admin-paper-modal" class="modal paper-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="admin-paper-heading">
+        <div class="modal-content">
+            <header>
+                <h2 id="admin-paper-heading"></h2>
+                <button id="admin-paper-close" type="button" class="modal-close">关闭</button>
+            </header>
+            <div class="paper-body">
+                <div class="paper-file">
+                    <div>
+                        <strong id="admin-paper-original"></strong>
+                        <p id="admin-paper-meta"></p>
+                    </div>
+                    <button type="button" id="admin-paper-download" class="btn-secondary">下载核对</button>
+                </div>
+                <section id="admin-paper-reports" aria-labelledby="admin-paper-report-title" hidden>
+                    <h3 id="admin-paper-report-title"></h3>
+                    <ol id="admin-paper-reasons"></ol>
+                    <button id="admin-paper-dismiss" type="button" class="btn-secondary">保留试卷并处理举报</button>
+                </section>
+                <div id="admin-paper-fields" class="paper-fields">
+                    <div class="form-group">
+                        <label for="admin-paper-title">发布名称</label>
+                        <input id="admin-paper-title" type="text" maxlength="104" autocomplete="off" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="admin-paper-course">课程</label>
+                        <input id="admin-paper-course" type="text" maxlength="60" autocomplete="off" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="admin-paper-year">年份（选填）</label>
+                        <input id="admin-paper-year" type="text" inputmode="numeric" maxlength="4" autocomplete="off">
+                    </div>
+                </div>
+                <div id="admin-paper-decision" class="form-group" hidden>
+                    <strong id="admin-paper-target"></strong>
+                    <label for="admin-paper-reason" id="admin-paper-reason-label"></label>
+                    <textarea id="admin-paper-reason" rows="3" maxlength="300" placeholder="填写具体原因，最多 300 字" required></textarea>
+                </div>
+                <p id="admin-paper-note"></p>
+            </div>
+            <p id="admin-paper-message" role="alert"></p>
+            <footer>
+                <button id="admin-paper-negative" class="btn-secondary" type="button"></button>
+                <button id="admin-paper-cancel" class="btn-secondary" type="button">取消</button>
+                <button id="admin-paper-confirm" class="btn-primary" type="button"></button>
+                <button id="admin-paper-reload" class="btn-primary" type="button" hidden>刷新列表</button>
+            </footer>
+        </div>
+    </div>
     <div id="overlay" class="overlay" onclick="adminHandleOverlayClick(event)"></div>
     <script src="{{ static_versioned('js/service-status-ui.js') }}"></script>
     <script src="{{ static_versioned('js/ui-ux.js') }}"></script>
@@ -702,6 +785,7 @@
     <script src="{{ static_versioned('js/admin-overview.js') }}"></script>
     <script src="{{ static_versioned('js/admin-forecast.js') }}"></script>
     <script src="{{ static_versioned('js/admin-chat.js') }}"></script>
+    <script src="{{ static_versioned('js/admin-papers.js') }}"></script>
     <script src="{{ static_versioned('js/admin-wechat.js') }}"></script>
     <script src="{{ static_versioned('js/admin-ad.js') }}"></script>
 </body>

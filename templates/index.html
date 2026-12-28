@@ -20,19 +20,22 @@
 {% macro classroom_icon() -%}
 <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16M15 12h.01"/></svg>
 {%- endmacro %}
-{% macro room_shortcuts(more=false) -%}
-{% set card = 'more-feature' if more else 'home-feature-card' %}
+{% macro papers_icon() -%}
+<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>
+{%- endmacro %}
+{% macro resource_shortcuts(more=false) -%}
+{% set card = 'more-feature nav-item' if more else 'home-feature-card' %}
 {% set top = 'more-feature-top' if more else 'home-feature-top' %}
-<button type="button" class="{{ card }}{% if more %} nav-item{% endif %}" {% if more %}data-page="classrooms"{% else %}onclick="openHomeShortcut('classrooms')"{% endif %}>
-    <span class="{{ top }}"><span class="home-shortcut-icon">{{ classroom_icon() }}</span></span>
-    <strong>空教室查询</strong>
-    <small>{{ '按节次查占用' if more else '按节次查课程和考试' }}</small>
+{% for page, icon, title, hint in [
+    ('classrooms', classroom_icon, '空教室查询', '查占用、找自习室' if more else '查教室占用，安排自习'),
+    ('papers', papers_icon, '试卷共享', '查找历年试卷' if more else '查找和分享历年试卷')
+] %}
+<button type="button" class="{{ card }}" {% if more %}data-page="{{ page }}"{% else %}onclick="openHomeShortcut('{{ page }}')"{% endif %}>
+    <span class="{{ top }}"><span class="home-shortcut-icon">{{ icon() }}</span></span>
+    <strong>{{ title }}</strong>
+    <small>{{ hint }}</small>
 </button>
-<button type="button" class="{{ card }}" onclick="openHomeShortcut('classrooms', { findStudy: true })">
-    <span class="{{ top }}"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-pin"/></svg></span></span>
-    <strong>找自习教室</strong>
-    <small>{{ '按时段找空闲' if more else '筛选整段空闲的教室' }}</small>
-</button>
+{% endfor %}
 {%- endmacro %}
 {% macro chat_icon() -%}
 <svg class="nav-icon chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#message-square"/></svg>
@@ -89,6 +92,7 @@
     <link rel="stylesheet" href="{{ static_versioned('css/home-shortcuts.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/grade-workspace.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/grade-trend.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/papers.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/more-hub.css') }}">
 </head>
 <body class="urp-app" data-auth-view="checking">
@@ -124,6 +128,7 @@
   <path d="M8.5 2h7" /></svg><span>实验提交</span></a>
             <a href="#" class="nav-item" data-page="evaluation" data-desktop-slot="primary"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /></svg><span>教学评估</span></a>
             <a href="#" class="nav-item" data-page="classrooms" data-desktop-slot="more">{{ classroom_icon() }}<span>空教室查询</span></a>
+            <a href="#page-papers" class="nav-item" data-page="papers" data-desktop-slot="more">{{ papers_icon() }}<span>试卷共享</span></a>
             <span class="sidebar-nav-group" aria-hidden="true">交流与会员</span>
             {% if chat_enabled | default(false) %}
             <a href="#page-chat" class="nav-item" data-page="chat" data-desktop-slot="more">{{ chat_icon() }}<span>公共聊天室</span></a>
@@ -242,7 +247,7 @@
   <path d="M8.5 2h7" /></svg><span class="home-feature-badge">会员</span></span><span><strong>实验提交</strong><small>图片或 PDF，确认后提交</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
                             <a href="#" class="nav-item more-feature" data-page="evaluation"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /></svg><span class="home-feature-badge">会员</span></span><span><strong>一键评教</strong><small>快速查询并完成课程评估</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
                         </div>
-                        <div class="mh-pair">{{ room_shortcuts(more=true) }}</div>
+                        <div class="mh-pair">{{ resource_shortcuts(more=true) }}</div>
                     </nav>
                 </section>
                 <section class="more-section" aria-labelledby="more-settings-heading">
@@ -305,14 +310,15 @@
   <polyline points="12 6 12 12 16 14" /></symbol>
                 </defs></svg>
                 {{ wechat_tip() }}
-                <div class="home-heading urgent-header">
-                    <h2 id="home-page-heading">今日日程</h2>
-                    <time id="home-today-date"></time>
-                    <button class="refresh-btn" type="button" onclick="refreshUrgentEvent()" aria-label="刷新提醒">{{ refresh_icon() }}<span>刷新提醒</span></button></div>
-                <p id="home-refresh-status" class="calendar-cache-notice" role="status" hidden></p>
                 <div class="home-columns">
                     <div class="home-overview-stage">
                         <section class="urgent-card" aria-labelledby="home-page-heading">
+                            <div class="home-heading urgent-header">
+                                <h2 id="home-page-heading">今日日程</h2>
+                                <time id="home-today-date"></time>
+                                <button class="refresh-btn" type="button" onclick="refreshUrgentEvent()" aria-label="刷新提醒">{{ refresh_icon() }}<span>刷新提醒</span></button>
+                            </div>
+                            <p id="home-refresh-status" class="calendar-cache-notice" role="status" hidden></p>
                             <div id="urgent-content" class="urgent-content"><div class="loading">正在读取课程和考试安排…</div></div>
                         </section>
                         <section class="home-exams" id="home-exams" aria-labelledby="home-exams-title" hidden>
@@ -348,7 +354,7 @@
                                     <strong>一键评教</strong>
                                     <small>查询并完成待评课程</small>
                                 </button>
-                                {{ room_shortcuts() }}
+                                {{ resource_shortcuts() }}
                             </div>
                         </section>
                         <section id="home-member-banner" class="home-member-banner" aria-labelledby="home-member-title">
@@ -699,6 +705,39 @@
                     </div>
                     <p class="service-pricing-note">可以先把要求发来问一下，只有你想不到没有我做不到。</p>
                 </div>
+            </div>
+
+            <div id="page-papers" class="page" aria-labelledby="papers-heading">
+                <div class="page-access-gate" data-page-access-gate hidden></div>
+                <section class="papers">
+                    <header class="papers-bar">
+                        <h2 id="papers-heading">试卷共享</h2>
+                        <button type="button" class="btn-primary" id="papers-upload" aria-haspopup="dialog">上传试卷</button>
+                    </header>
+                    <p id="papers-paused" role="status" hidden>当前暂停接收新试卷。已发布的试卷仍可下载。</p>
+                    <div class="papers-panel">
+                        <div class="papers-bar">
+                            <div role="group" aria-label="试卷范围" class="papers-scopes">
+                                <button type="button" class="btn-secondary" id="papers-public" aria-pressed="true">全部试卷</button>
+                                <button type="button" class="btn-secondary" id="papers-mine" aria-pressed="false">我的上传</button>
+                            </div>
+                            <button type="button" class="btn-secondary" id="papers-refresh">{{ refresh_icon() }}刷新</button>
+                        </div>
+                        <form id="papers-search" class="papers-search" role="search">
+                            <label for="papers-query">课程、试卷名称或年份</label>
+                            <input id="papers-query" type="search" maxlength="80" enterkeyhint="search" autocomplete="off">
+                            <button class="btn-secondary" type="submit">搜索</button>
+                        </form>
+                        <p role="status" id="papers-status" class="papers-status" tabindex="-1"></p>
+                        <button class="btn-secondary" id="papers-retry" type="button" hidden>重试</button>
+                        <ul id="papers-list" class="papers-list"></ul>
+                        <nav class="papers-pages" id="papers-pages" aria-label="试卷翻页" hidden>
+                            <button type="button" class="btn-secondary" id="papers-prev">上一页</button>
+                            <span id="papers-page"></span>
+                            <button type="button" class="btn-secondary" id="papers-next">下一页</button>
+                        </nav>
+                    </div>
+                </section>
             </div>
 
             <div id="page-classrooms" class="page">
@@ -1159,6 +1198,7 @@
         <p>临时登录最多可用 10 分钟。服务器临时保留设备标识、学号、登录状态和查询数据，到期后清理。提前失效时需重新登录。</p>
         <p>长期登录会将账号关联到当前浏览器，教务密码加密保存在服务器上。解绑仅解除当前设备关联，不会删除账号和已保存的密码。</p>
         <p>确认保存的自习时间和教室按教务账号和学期保存在服务器，临时登录结束后仍保留。可在「空教室查询 → 一键找自习教室 → 我的计划」中调整或移除。宿舍位置仅用于本次推荐，勾选记住偏好后在本机保存。</p>
+        <p>主动上传的试卷和举报按账号保存，临时登录结束后仍会保留。管理员能看到上传者学号和原文件名。发布后，其他已登录用户可下载试卷。撤回、退回或下架会清除服务器上的试卷文件，保留投稿和审核记录，已下载的副本不受影响。</p>
         <p>空教室查询会汇总服务器长期保存的原始课表和考试安排中的教室与占用时间。汇总结果不含学号、姓名、课程名、教师或座位号，不使用临时登录的数据。</p>
         <p>为了统计近 7 日活跃人数，服务器保存账号的哈希摘要和最近活跃日期，定期清理超过统计期的记录。登录页只展示汇总数字。</p>
     {% endcall %}
@@ -1426,6 +1466,8 @@
             </div>
         </div>
     </div>
+
+    {% include '_papers.html' %}
 
     <div id="lab-upload-modal" class="modal lab-upload-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="lab-upload-title" aria-describedby="lab-upload-context">
         <form id="lab-upload-form" class="modal-content lab-upload-dialog">

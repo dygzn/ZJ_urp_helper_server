@@ -168,8 +168,12 @@ class AppErrorHandlingTests(unittest.TestCase):
         self.assertEqual(actions, [
             "openHomeShortcut('grades')", "openHomeShortcut('course-selection')",
             "openHomeShortcut('lab')", "openHomeShortcut('evaluation')",
-            "openHomeShortcut('classrooms')", "openHomeShortcut('classrooms', { findStudy: true })",
+            "openHomeShortcut('classrooms')", "openHomeShortcut('papers')",
         ])
+        for destination in ('classrooms', 'papers'):
+            self.assertEqual(len(soup.select(f'#page-more [data-page="{destination}"]')), 1)
+            self.assertEqual(len(soup.select(f'#sidebar [data-page="{destination}"]')), 1)
+        self.assertIsNotNone(soup.select_one('#page-classrooms [data-mode="weekly"]'))
         self.assertEqual(soup.select_one('#home-page-heading').get_text(strip=True), '今日日程')
         self.assertIsNotNone(soup.select_one('#home-exams button[onclick="openHomeShortcut(\'exams\')"]'))
         self.assertIsNotNone(soup.select_one('.sidebar-nav a[data-page="schedule"]'))

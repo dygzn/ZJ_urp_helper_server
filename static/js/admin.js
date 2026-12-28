@@ -19,6 +19,45 @@ function showAdminToast(message, type = 'info') {
     window.setTimeout(() => toast.remove(), 3600);
 }
 
+// 桌面展示表格，窄屏逐行显示字段名。文本一律通过 textContent 写入。
+function adminRecordTable(labelId, className, headings, items, rowFor) {
+    const table = document.createElement('table');
+    table.className = `admin-record-table ${className}`;
+    table.setAttribute('role', 'table');
+    table.setAttribute('aria-labelledby', labelId);
+    const head = table.createTHead();
+    head.setAttribute('role', 'rowgroup');
+    const header = head.insertRow();
+    header.setAttribute('role', 'row');
+    headings.forEach(heading => {
+        const cell = document.createElement('th');
+        cell.scope = 'col';
+        cell.setAttribute('role', 'columnheader');
+        cell.textContent = heading;
+        header.append(cell);
+    });
+    const body = table.createTBody();
+    body.setAttribute('role', 'rowgroup');
+    for (const item of items) {
+        const row = body.insertRow();
+        row.setAttribute('role', 'row');
+        rowFor(item).forEach((value, index) => {
+            const cell = row.insertCell();
+            cell.setAttribute('role', 'cell');
+            const label = document.createElement('span');
+            label.textContent = headings[index];
+            label.className = 'admin-record-label';
+            label.setAttribute('aria-hidden', 'true');
+            const contents = document.createElement('div');
+            contents.className = 'admin-record-value';
+            if (value instanceof Node) contents.append(value);
+            else contents.textContent = value ?? '—';
+            cell.append(label, contents);
+        });
+    }
+    return table;
+}
+
 function adminGetFocusable(container) {
     if (adminUi && typeof adminUi.getFocusableElements === 'function') {
         return adminUi.getFocusableElements(container);
@@ -59,6 +98,7 @@ function adminOpenModal(modal, initialFocusSelector = '') {
 
 function adminCloseModal(modal, restoreFocus = true, { force = false } = {}) {
     if (!modal) return true;
+    if (modal.id === 'admin-paper-modal' && !AdminPapers.clearReview(force)) return false;
     if (modal.id === 'urp-lines-drawer' && !force && urpRoutingState.dirty) {
         if (!window.confirm('直连地址列表有未保存的修改，确定放弃并关闭吗？')) {
             return false;
@@ -278,6 +318,7 @@ window.addEventListener?.('storage', event => {
 });
 
 window.addEventListener?.('pagehide', () => {
+    if (adminView === 'papers') AdminPapers.unmount();
     document.getElementById('admin-panel').style.display = 'none';
 });
 window.addEventListener?.('pageshow', event => {
@@ -295,6 +336,7 @@ function closeAdminSession(reason) {
     stopUrpConfigTimers();
     AdminOverview.stop();
     AdminForecast.stop();
+    if (adminView === 'papers') AdminPapers.unmount();
     adminSession = null;
     saveAdminKey(null);
     document.getElementById('admin-panel').style.display = 'none';
@@ -325,6 +367,7 @@ function switchTab(name, trigger = null) {
         if (drawer?.classList.contains('active')) adminCloseModal(drawer, false, { force: true });
     }
     if (next !== 'chat') AdminChat.unmount();
+    if (adminView === 'papers' && next !== 'papers') AdminPapers.unmount();
     if (trigger || page === destination) overviewTrigger = trigger;
     if (next !== adminView) window.scrollTo({ top: 0, behavior: 'instant' });
     adminView = next;
@@ -346,6 +389,7 @@ function switchTab(name, trigger = null) {
             trigger ? 'pending' : 'all';
     }
     if (next === 'payments' && trigger) AdminOverview.selectPeriod('today');
+    if (next === 'papers' && trigger) AdminPapers.selectStatus(AdminOverview.paperStatus());
     refreshAdminView();
     if (trigger) {
         if (next === 'chat') {
@@ -369,6 +413,7 @@ function refreshAdminView() {
         case 'permissions': case 'semester': case 'advanced': return loadConfig();
         case 'feedback': return loadAdminFeedbacks();
         case 'chat': return AdminChat.mount();
+        case 'papers': return AdminPapers.refresh();
         case 'announcements': return loadAnnouncements();
         case 'ad-stats': loadAdvertisement(); return loadAdStats();
         case 'payments': return AdminOverview.refresh('payments');

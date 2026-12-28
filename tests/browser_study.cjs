@@ -144,11 +144,17 @@ const user = 'study-offline';
         await page.waitForFunction(()=>window.URP?.store.getState().currentUsername==='study-offline');
         const homeTools = page.locator('.home-feature-card');
         const moreTools = page.locator('.more-feature-grid .more-feature');
-        const roomShortcuts = ['空教室查询','找自习教室'];
+        const sharedTools = ['空教室查询','试卷共享'];
+        async function openStudyFinder(tools) {
+            const reads = classroomReads;
+            await tools.filter({hasText:'空教室查询'}).click();
+            await page.locator('#page-classrooms [data-mode=weekly]').click();
+            await page.locator('.finder:not([inert]) [name=period]').waitFor();
+            assert.equal(classroomReads, reads + 1, '切换自习模式无需重复加载教室');
+        }
         assert.deepEqual(await homeTools.locator('strong').allTextContents(),
-            ['成绩与绩点','网上选课','实验提交','一键评教',...roomShortcuts]);
-        await homeTools.filter({hasText:'找自习教室'}).click();
-        await page.locator('.finder:not([inert]) [name=period]').waitFor();
+            ['成绩与绩点','网上选课','实验提交','一键评教',...sharedTools]);
+        await openStudyFinder(homeTools);
         assert.equal(await page.locator('[data-mode=weekly]').getAttribute('aria-pressed'),'true');
         await page.click('[data-page=home]:visible');
         await page.setViewportSize({width:390,height:844});
@@ -156,9 +162,8 @@ const user = 'study-offline';
         await page.locator('.study-controls:not([inert]) #study-period').waitFor();
         await page.click('#mobile-nav-more');
         assert.deepEqual(await moreTools.locator('strong').allTextContents(),
-            ['考试安排','网上选课','实验提交','一键评教',...roomShortcuts]);
-        await moreTools.filter({hasText:'找自习教室'}).click();
-        await page.locator('.finder:not([inert]) [name=period]').waitFor();
+            ['考试安排','网上选课','实验提交','一键评教',...sharedTools]);
+        await openStudyFinder(moreTools);
         assert.equal(await page.locator('#mobile-nav-more').getAttribute('aria-current'),'true');
         await page.click('.mobile-nav-item[data-page=home]');
         await page.setViewportSize({width:1280,height:900});
@@ -562,7 +567,7 @@ const user = 'study-offline';
         assert.ok(await page.locator('.study-card').first().getAttribute('title').then(s=>s.includes('09:05')));
         assert.ok(await page.locator('#schedule-content').isVisible());
         await page.click('#mobile-nav-more');
-        await moreTools.filter({hasText:'找自习教室'}).click();
+        await openStudyFinder(moreTools);
         await page.click('.finder-manage');
         await page.locator('.study-saved strong').filter({hasText:'09:05'}).waitFor();
         const second = await browser.newPage({viewport:{width:1280,height:900}});

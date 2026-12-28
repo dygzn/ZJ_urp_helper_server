@@ -6,7 +6,7 @@ from functools import lru_cache
 from itertools import chain, groupby
 import logging
 
-from services import chat_service, urp_routing_store
+from services import chat_service, paper_service, urp_routing_store
 from services.stats_rollup import stats_snapshot, table_blocks
 from services.config_service import get_urp_routing
 from services.member_service import _payment_amount, beijing_datetime
@@ -82,11 +82,19 @@ def _withdrawals(conn):
     return count, _money(amount)
 
 
-def _reports(conn):
-    return conn.execute("""
-        SELECT COUNT(*) AS total FROM chat_reports r JOIN chat_messages m ON m.id = r.message_id
-        WHERE m.room_id = ? AND r.status = 'pending'
-    """, (chat_service.ROOM,)).fetchone()['total']
+def _moderation_tasks(conn):
+    """概览一次取回内容待办数。单个模块尚未迁移时仍显示其余模块。"""
+    chat_count = """(SELECT COUNT(*) FROM chat_reports r JOIN chat_messages m ON m.id = r.message_id
+                     WHERE m.room_id = ? AND r.status = 'pending') AS reports"""
+    try:
+        row = conn.execute(f'SELECT {chat_count}, {paper_service.QUEUE_COUNTS}',
+                           (chat_service.ROOM,)).fetchone()
+        return row['reports'], row['pending_count'], row['reported_count']
+    except Exception:
+        chat = _optional(conn.execute, 'SELECT ' + chat_count, (chat_service.ROOM,))
+        papers = _optional(conn.execute, 'SELECT ' + paper_service.QUEUE_COUNTS)
+        counts = papers.fetchone() if papers else {'pending_count': None, 'reported_count': None}
+        return chat.fetchone()['reports'] if chat else None, counts['pending_count'], counts['reported_count']
 
 
 def _add_amount(totals, key, value):
@@ -384,6 +392,7 @@ def _overview(conn, now, snapshot):
         feedback = _optional(_feedback, conn)
         if feedback is not None:
             snapshot['feedback'] = feedback
+    reports, papers, reported_papers = _moderation_tasks(conn)
     return {
         'date': today.date().isoformat(),
         'generated_at': now.isoformat(timespec='seconds'),
@@ -393,7 +402,9 @@ def _overview(conn, now, snapshot):
             'feedback': snapshot.get('feedback'),
             'withdrawals': withdrawals,
             'withdrawal_amount': amount,
-            'reports': _optional(_reports, conn),
+            'reports': reports,
+            'papers': papers,
+            'reported_papers': reported_papers,
         },
         'routing': _optional(_routing, now),
     }

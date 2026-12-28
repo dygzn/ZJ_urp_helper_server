@@ -4,6 +4,7 @@
 默认使用本机 SQLite；在后台配置 MySQL/MariaDB 后，所有业务数据会写入同一个远程数据库，
 用于多台服务器共享用户、会员、订单、返佣等数据。
 """
+import hashlib
 import json
 import os
 import re
@@ -411,6 +412,57 @@ def _create_grade_alert_schema(conn, db_type):
         lease_until BIGINT NOT NULL,
         heartbeat_at BIGINT NOT NULL
     ){suffix}''')
+
+
+def _create_paper_schema(conn, db_type):
+    mysql = db_type == 'mysql'
+    primary_id = 'BIGINT AUTO_INCREMENT PRIMARY KEY' if mysql else 'INTEGER PRIMARY KEY AUTOINCREMENT'
+    account = 'VARCHAR(64) COLLATE utf8mb4_bin' if mysql else 'TEXT'
+    payload = 'MEDIUMBLOB' if mysql else 'BLOB'
+    suffix = ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' if mysql else ''
+    # 只有审核中、已发布记录持有文件和唯一摘要。退出这两个状态时一并清除。
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS exam_papers (
+        id {primary_id},
+        username {account} NOT NULL,
+        title VARCHAR(100) NOT NULL,
+        course VARCHAR(60) NOT NULL,
+        exam_year INTEGER,
+        original_name VARCHAR(255) NOT NULL,
+        file_size INTEGER NOT NULL,
+        content_sha256 CHAR(64) UNIQUE,
+        status VARCHAR(12) NOT NULL CHECK (status IN ('pending','published','rejected','withdrawn','removed')),
+        reason VARCHAR(300),
+        version BIGINT NOT NULL DEFAULT 1,
+        created_at BIGINT NOT NULL,
+        published_at BIGINT,
+        updated_at BIGINT NOT NULL
+    ){suffix}''')
+    # 正文与列表分开。分块限制单条 MySQL 语句的长度，避免为文件调高 max_allowed_packet。
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS exam_paper_chunks (
+        paper_id BIGINT NOT NULL,
+        chunk_no INTEGER NOT NULL,
+        payload {payload} NOT NULL,
+        PRIMARY KEY (paper_id, chunk_no),
+        FOREIGN KEY (paper_id) REFERENCES exam_papers(id)
+    ){suffix}''')
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS exam_paper_reports (
+        id {primary_id},
+        paper_id BIGINT NOT NULL,
+        username {account} NOT NULL,
+        reason VARCHAR(300) NOT NULL,
+        created_at BIGINT NOT NULL,
+        handled_at BIGINT,
+        UNIQUE (paper_id, username),
+        FOREIGN KEY (paper_id) REFERENCES exam_papers(id)
+    ){suffix}''')
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS exam_paper_storage (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        used_bytes BIGINT NOT NULL CHECK (used_bytes >= 0)
+    ){suffix}''')
+    _exec_ignore(conn, 'CREATE INDEX idx_paper_owner_time ON exam_papers(username, created_at, id)')
+    _exec_ignore(conn, 'CREATE INDEX idx_paper_status_id ON exam_papers(status, id)')
+    _exec_ignore(conn, 'CREATE INDEX idx_paper_published ON exam_papers(status, published_at, id)')
+    _exec_ignore(conn, 'CREATE INDEX idx_paper_reports ON exam_paper_reports(paper_id, handled_at, id)')
 
 
 def _create_chat_schema(conn, db_type):
@@ -1060,6 +1112,7 @@ def init_db(config_override=None, *, admin_username=None):
         _create_indexes(conn)
         _create_wechat_account_bindings(conn, db_config['type'])
         _create_lab_credentials(conn, db_config['type'])
+        _create_paper_schema(conn, db_config['type'])
         _create_lab_upload_tasks(conn, db_config['type'])
         suffix = ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' if db_config['type'] == 'mysql' else ''
         conn.execute('''CREATE TABLE IF NOT EXISTS admin_grants (
@@ -1089,6 +1142,7 @@ def init_db(config_override=None, *, admin_username=None):
         )''' + suffix)
         _exec_ignore(conn, 'CREATE INDEX idx_temporary_sessions_session_id ON temporary_sessions(session_id)')
         # MySQL DDL 会隐式提交，凭据加密和账号提升必须放在所有 DDL 后。
+        conn.execute('INSERT OR IGNORE INTO exam_paper_storage (id, used_bytes) VALUES (1, 0)')
         conn.execute('INSERT OR IGNORE INTO chat_settings (id, pinned_notice, sensitive_words, updated_at) '
                      "VALUES (1, '', '[]', ?)", (time.time_ns() // 1_000_000,))
         _migrate_urp_credentials(conn, db_config['type'])
@@ -1430,6 +1484,63 @@ def _source_columns(source_conn, table):
     return {row['name'] for row in rows}
 
 
+def _check_paper_files(source):
+    """在同一 SQLite 快照中逐块核实文件，不把残缺文件或错误容量带入目标库。"""
+    used = 0
+    for paper in source.execute('SELECT id, status, file_size, content_sha256 FROM exam_papers'):
+        digest = hashlib.sha256()
+        size = 0
+        chunks = source.execute('SELECT chunk_no, payload FROM exam_paper_chunks '
+                                'WHERE paper_id = ? ORDER BY chunk_no', (paper['id'],))
+        for number, chunk in enumerate(chunks):
+            if chunk['chunk_no'] != number or not chunk['payload']:
+                raise ValueError('试卷分块缺失')
+            size += len(chunk['payload'])
+            digest.update(chunk['payload'])
+        if paper['status'] in ('pending', 'published'):
+            if not size or size != paper['file_size'] or digest.hexdigest() != paper['content_sha256']:
+                raise ValueError('试卷文件校验失败')
+            used += size
+        elif size or paper['content_sha256'] is not None:
+            raise ValueError('已清除的试卷仍有关联文件')
+    return used
+
+
+def _migrate_paper_tables(source, target, result):
+    """试卷、分块、举报的 ID 相互引用，不能用通用 REPLACE 合并不同来源的记录。"""
+    tables = {
+        'exam_papers': 'id, username, title, course, exam_year, original_name, file_size, '
+                       'content_sha256, status, reason, version, created_at, published_at, updated_at',
+        'exam_paper_chunks': 'paper_id, chunk_no, payload',
+        'exam_paper_reports': 'id, paper_id, username, reason, created_at, handled_at',
+    }
+    present = {name for name in tables if _source_columns(source, name)}
+    if not present:
+        return
+    if present != set(tables):
+        raise ValueError('来源数据库试卷结构不完整')
+    if not any(source.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone() for table in tables):
+        return
+    locking = '' if isinstance(target, sqlite3.Connection) else ' FOR UPDATE'
+    target.execute('SELECT used_bytes FROM exam_paper_storage WHERE id = 1' + locking).fetchone()
+    if any(target.execute(f'SELECT 1 FROM {table} LIMIT 1' + locking).fetchone() for table in tables):
+        raise ValueError('目标数据库已有试卷数据，已停止导入')
+    try:
+        used = _check_paper_files(source)
+        for table, fields in tables.items():
+            values = ', '.join('?' for _ in fields.split(','))
+            cursor = source.execute(f'SELECT {fields} FROM {table}')
+            result[table] = 0
+            batch_size = 4 if table == 'exam_paper_chunks' else 500
+            while rows := cursor.fetchmany(batch_size):
+                target.executemany(f'INSERT INTO {table} ({fields}) VALUES ({values})',
+                                   [tuple(row) for row in rows])
+                result[table] += len(rows)
+        target.execute('UPDATE exam_paper_storage SET used_bytes = ? WHERE id = 1', (used,))
+    except Exception as exc:
+        raise ValueError('试卷数据导入失败，请检查来源数据和目标数据库') from exc
+
+
 def _migrate_chat_tables(source, target, result):
     if not _source_columns(source, 'chat_settings'):
         if any(_source_columns(source, table) for table in CHAT_MIGRATION_TABLES):
@@ -1528,6 +1639,7 @@ def migrate_sqlite_to_current_database(sqlite_path=None):
             # 导入与建表使用同一目标，长事务不占前台连接池的名额。
             with get_db({'database': db_config}) as target:
                 _migrate_chat_tables(source, target, result)
+                _migrate_paper_tables(source, target, result)
                 for table, columns in MIGRATION_TABLES.items():
                     try:
                         existing_columns = _source_columns(source, table)

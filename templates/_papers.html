@@ -1,0 +1,43 @@
+<div id="papers-modal" class="modal papers-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="papers-modal-title">
+    <form id="papers-form" class="modal-content papers-form" autocomplete="off">
+        <header class="papers-bar">
+            <h2 id="papers-modal-title" tabindex="-1"></h2>
+            <button class="modal-close" id="papers-close" type="button">关闭</button>
+        </header>
+        <div class="papers-fields">
+            <p id="papers-context"></p>
+            <fieldset id="papers-upload-fields">
+                <div class="papers-file">
+                    <label class="papers-picker btn-secondary">
+                        选择 PDF 或图片
+                        <input type="file" id="papers-file" accept=".pdf,.jpg,.jpeg,.png" multiple required aria-describedby="papers-hint papers-file-status">
+                    </label>
+                    <p id="papers-hint">选择一份 PDF，也可以将 JPG、PNG 按选择顺序合并。PDF 最多 200 页、20 MB，不能加密或含脚本、附件。</p>
+                    <p role="status" id="papers-file-status"></p>
+                    <a id="papers-check" hidden>下载生成的 PDF 核对</a>
+                </div>
+                <label>试卷名称<input type="text" id="papers-title" maxlength="104" placeholder="如 2024 年高等数学期末 A 卷" required></label>
+                <div class="papers-course">
+                    <label>课程名称<input type="text" id="papers-course" maxlength="60" required></label>
+                    <label>年份（选填）<input type="text" id="papers-year" inputmode="numeric" maxlength="4" pattern="[0-9]{4}"></label>
+                </div>
+                <p>管理员可调整名称、课程和年份。审核通过后，所有已登录用户都可下载。每 24 小时最多提交 10 份，同时待审不超过 5 份。</p>
+                <label class="papers-consent">
+                    <input type="checkbox" id="papers-confirmed" required>
+                    <span>我有权分享这份试卷，已检查标题、正文、图片和批注，确认不含姓名、学号等个人信息或未公开试题。</span>
+                </label>
+            </fieldset>
+            <label id="papers-report-field">举报原因
+                <textarea id="papers-reason" maxlength="300" rows="4" placeholder="请说明侵权、隐私泄露、试卷错误等问题" required></textarea>
+            </label>
+            <p id="papers-warning">撤回后将删除文件，其他人无法再下载，已下载的副本不受影响。此操作无法撤销。</p>
+        </div>
+        <footer>
+            <p id="papers-message" role="status" tabindex="-1"></p>
+            <div class="papers-actions">
+                <button type="button" class="btn-secondary" id="papers-cancel">取消</button>
+                <button type="submit" class="btn-primary" id="papers-submit"></button>
+            </div>
+        </footer>
+    </form>
+</div>

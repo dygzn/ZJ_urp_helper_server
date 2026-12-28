@@ -16,7 +16,7 @@ const growth = {date, generated_at, total:3482,daily:[{date:'2026-10-15',count:3
     membership_growth:{current:625,previous:610,baseline_date:'2026-12-20',rate:2.46,delta:15}};
 const amounts = {amount:'72.00',after_rewards:'63.80',rewards:'3.00',commission:'5.20',orders:21,payers:19,first_payers:12,repeat_payers:7,unknown_payers:0,
     average:'3.43',basic:{orders:18,amount:'54.00'},advanced:{orders:3,amount:'18.00'}};
-const summary = {date, generated_at, tasks:{feedback:1,reports:1,withdrawals:1,withdrawal_amount:'24.00'},
+const summary = {date, generated_at, tasks:{feedback:1,reports:1,withdrawals:1,withdrawal_amount:'24.00',papers:2,reported_papers:1},
     payments:{today:amounts,week:{...amounts,amount:'486.00',orders:142,average:'3.42',payers:136,
             first_payers:80,repeat_payers:56,commission:'52.20',rewards:'13.00',after_rewards:'420.80'},
         month:{...amounts,amount:'1736.00',commission:'160.50',rewards:'55.00',after_rewards:'1520.50'},undated_orders:0,
@@ -78,15 +78,24 @@ async function check(browser, width, scheme, theme, full) {
             assert.equal(req.method(),'GET',key);
             requests.push(key);
             if(key==='activity/today') assert.equal(url.searchParams.get('history'),'1');
+            if(key==='papers') {
+                const reported = width === 390;
+                assert.equal(url.searchParams.get('status'),reported ? 'reported' : 'pending');
+                return route.fulfill({json:{success:true,data:{items:[],page:1,page_size:12,total:0,
+                    pending_count:reported ? 0 : 2,reported_count:1}}});
+            }
             if(stress && key==='overview') {
                 const edge=structuredClone(summary);
                 edge.payments.today.amount='123456.78';
                 edge.payments.today.after_rewards='-12345.67';
                 edge.payments.daily[13].after_rewards='-3.00';
                 edge.payments.closed_week.after_rewards='289.00';
+                edge.tasks.papers=12345;
+                edge.tasks.reported_papers=123;
                 return route.fulfill({json:{success:true,data:edge}});
             }
             if(offline && key==='overview') return route.fulfill({status:503,json:{success:false}});
+            if(width===390 && key==='overview') return route.fulfill({json:{success:true,data:{...summary,tasks:{...summary.tasks,papers:0}}}});
             if(key==='urp-routing') return route.fulfill({status:503,json:{success:false}});
             return route.fulfill({json:{success:true,...(results[key] || {data:{items:[],has_more:false}})}});
         });
@@ -126,6 +135,8 @@ async function check(browser, width, scheme, theme, full) {
         assert.match(await page.locator('#income-trend').innerText(),/多 ¥68.00/);
         assert.match(await page.locator('#users-list').innerText(),/多 27 人/);
         assert.deepEqual(requests.slice().sort(),['activity/today','auth','overview','users']);
+        assert.equal(await page.locator('#task-papers').innerText(),width===390 ? '待审 0 份' : '待审 2 份');
+        assert.equal(await page.locator('#task-reported-papers').innerText(),'举报 1 份');
         await fit('home'); await shot('home');
         if(width <= 900){
             const dock = await page.locator('#admin-nav').boundingBox();
@@ -221,6 +232,12 @@ async function check(browser, width, scheme, theme, full) {
         await click('[data-open-view=chat]');
         assert.equal(await page.locator('#admin-chat-report-status').inputValue(),'pending');
         await fit('chat'); await back('chat');
+        await click('[data-open-view=papers]');
+        await page.locator('#admin-paper-status').filter({hasText:'暂无'}).waitFor();
+        assert.equal(await page.locator('.paper-filters [aria-pressed=true]').getAttribute('data-status'),
+            width===390 ? 'reported' : 'pending');
+        assert.ok(await page.locator('#tab-content .admin-return').evaluate(node=>node===document.activeElement));
+        await fit('papers'); await back('papers');
         await click('[data-revenue=after_rewards]');
         await click('[data-open-view=payments]');
         await click('[data-period=week]');
@@ -264,6 +281,8 @@ async function check(browser, width, scheme, theme, full) {
             offline=true;
             await click('#tab-users .section-header .icon-btn');await page.locator('#tab-users:not([aria-busy])').waitFor();
             assert.equal(await page.locator('#today-paid-amount').textContent(),'暂不可用');
+            assert.equal(await page.locator('#task-papers').innerText(),'待审 未知');
+            assert.equal(await page.locator('#task-reported-papers').innerText(),'举报 未知');
             assert.equal(await page.locator('#today-active-count').textContent(),'412');
             await fit('partial'); await shot('partial');
         }

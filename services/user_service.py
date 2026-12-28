@@ -9,7 +9,7 @@ from functools import wraps
 from flask import g, has_request_context, request
 from database import get_db, migrate_account_password
 from services.credential_service import CredentialCipher, CredentialError
-from services.temporary_session_service import get_temporary_session
+from services.temporary_session_service import current_temporary_session, get_temporary_session
 
 
 def get_device_id():
@@ -85,6 +85,26 @@ def get_user_by_device(device_id):
                 'last_bind_time': row['last_bind_time'],
             }
         return None
+
+
+def binding_is_current(conn, user, *, lock=False):
+    """在业务事务中复核登录，防止读取请求体或等锁期间设备换号、解绑或临时登录到期。"""
+    suffix = ' FOR UPDATE' if lock and not isinstance(conn, sqlite3.Connection) else ''
+    # 与切换至临时登录保持相同的锁顺序。
+    if not user.get('temporary'):
+        binding = conn.execute('SELECT username, bind_time FROM users WHERE device_id = ?' + suffix,
+                               (user['device_id'],)).fetchone()
+        if not binding or (binding['username'], binding['bind_time']) != (user['username'], user['bind_time']):
+            return False
+    session = conn.execute(
+        'SELECT username, session_id, expires_at FROM temporary_sessions WHERE device_id = ?' + suffix,
+        (user['device_id'],),
+    ).fetchone()
+    if not session or session['expires_at'] <= time.time():
+        return not user.get('temporary')
+    original = current_temporary_session(user['username'])
+    return bool(user.get('temporary') and original and session['session_id'] == original['session_id']
+                and session['username'] == user['username'])
 
 
 def get_user_by_username(username):

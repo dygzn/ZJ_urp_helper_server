@@ -351,6 +351,9 @@ const AdminOverview = (() => {
             set('task-' + key, tasks?.[key] == null ? '暂不可用' : `${format(tasks[key])} ${unit}`);
         }
         set('task-amount', tasks?.withdrawals && tasks.withdrawal_amount != null ? money(tasks.withdrawal_amount) : '');
+        const paperCount = value => value == null ? '未知' : format(value) + ' 份';
+        set('task-papers', '待审 ' + paperCount(tasks?.papers));
+        set('task-reported-papers', '举报 ' + paperCount(tasks?.reported_papers));
         // 只展示有证据的线路故障。验证被拒不计入故障，进入概览不会发起连通性探测。
         const alert = document.querySelector('.routing-alert');
         const routing = data?.routing;
@@ -566,7 +569,11 @@ const AdminOverview = (() => {
             if (period) selectPeriod(period);
         });
     });
-    return { refresh, stop, selectPeriod };
+    function paperStatus() {
+        const tasks = overview?.tasks;
+        return tasks?.papers === 0 && tasks.reported_papers > 0 ? 'reported' : 'pending';
+    }
+    return { refresh, stop, selectPeriod, paperStatus };
 })();
 
 function loadUsers() {

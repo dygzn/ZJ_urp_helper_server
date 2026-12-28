@@ -62,8 +62,20 @@ async function checkLayout(page, width, height) {
         if (document.documentElement.scrollWidth > innerWidth + 1) errors.push('页面横向溢出');
         if (innerWidth >= 1100) {
             if (plan.right > tools.left + 1 || exams.right > tools.left + 1) errors.push('桌面日程与工具区重叠');
+            if (Math.abs(plan.top - tools.top) > 1) errors.push('日程与常用工具未对齐');
+            if (box('.refresh-btn').right > plan.right + 1) errors.push('刷新提醒应在日程上方');
         } else {
             if (plan.bottom > tools.top + 1 || tools.bottom > exams.top + 1) errors.push('日程、工具和考试顺序错误');
+        }
+        const icons = [...home.querySelectorAll('.home-feature-card .home-shortcut-icon')];
+        if (innerWidth <= 768) {
+            for (const icon of icons) {
+                const tile = icon.closest('button').getBoundingClientRect();
+                const glyph = icon.getBoundingClientRect();
+                if (Math.abs((tile.left + tile.right - glyph.left - glyph.right) / 2) > 1) {
+                    errors.push('工具图标偏离中心');
+                }
+            }
         }
         const elements = home.querySelectorAll('.home-plan-row, .home-plan-row *, .home-feature-card, #home-member-banner, #home-exams-list li');
         for (const el of elements) {
@@ -107,7 +119,8 @@ async function checkHome(page) {
         assert.match(await home.locator('#home-today-date').innerText(), /10月21日.*三.*第\s*7\s*周/);
         assert.match(await home.locator('#home-source').innerText(), /08:02.*08:30/s);
         assert.deepEqual(await home.locator('.home-feature-card strong').allTextContents(),
-            ['成绩与绩点','网上选课','实验提交','一键评教','空教室查询','找自习教室']);
+            ['成绩与绩点','网上选课','实验提交','一键评教','空教室查询','试卷共享']);
+        assert.equal(await home.locator('.home-feature-card[onclick*="classrooms"]').count(), 1);
     }
 
     await checkNormal();

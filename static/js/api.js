@@ -97,6 +97,8 @@
             externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
             const headers = new root.Headers({ 'Content-Type': 'application/json' });
             new root.Headers(config.headers).forEach((value, key) => headers.set(key, value));
+            // The browser supplies the multipart boundary when sending FormData.
+            if (root.FormData && fetchOptions.body instanceof root.FormData) headers.delete('Content-Type');
             headers.set('X-Device-ID', getDeviceId());
             new root.Headers(fetchOptions.headers).forEach((value, key) => headers.set(key, value));
             if (timeout > 0) {

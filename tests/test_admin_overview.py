@@ -44,6 +44,8 @@ class AdminOverviewTests(unittest.TestCase):
             CREATE TABLE withdrawals (amount, status);
             CREATE TABLE chat_messages (id INTEGER PRIMARY KEY, room_id);
             CREATE TABLE chat_reports (message_id, status);
+            CREATE TABLE exam_papers (id INTEGER PRIMARY KEY, status);
+            CREATE TABLE exam_paper_reports (paper_id, handled_at);
             INSERT INTO chat_messages VALUES (1,'general'), (2,'private-other-room');
         """)
         self.database = self.enterContext(patch.object(admin, 'get_db', return_value=self.conn))
@@ -87,7 +89,8 @@ class AdminOverviewTests(unittest.TestCase):
         self.assertEqual(data['date'], '2027-01-03')
         self.assertEqual(data['generated_at'], NOW.isoformat())
         self.assertEqual(data['payments']['today']['amount'], '3.01')
-        self.assertEqual(data['tasks'], {'feedback': 0, 'withdrawals': 0, 'withdrawal_amount': '0.00', 'reports': 0})
+        self.assertEqual(data['tasks'], {'feedback': 0, 'withdrawals': 0, 'withdrawal_amount': '0.00',
+                                         'reports': 0, 'papers': 0, 'reported_papers': 0})
         selects = [sql for sql in statements if sql.strip().upper().startswith('SELECT')]
         self.assertLessEqual(len(selects), 8)
         self.assertEqual(sum('FROM orders' in sql for sql in selects), 1)
@@ -282,6 +285,7 @@ class AdminOverviewTests(unittest.TestCase):
         """)
         self.assertEqual(self.snapshot()['tasks'], {
             'feedback': 2, 'withdrawals': 2, 'withdrawal_amount': '0.30', 'reports': 3,
+            'papers': 0, 'reported_papers': 0,
         })
         items = self.client.get('/api/admin/feedback', headers=HEADERS).json['feedbacks']
         self.assertEqual({item['id'] for item in items if item['needs_reply']}, {1, 3})
@@ -293,6 +297,18 @@ class AdminOverviewTests(unittest.TestCase):
         self.assertIsNone(self.snapshot()['tasks']['feedback'])
         items = self.client.get('/api/admin/feedback', headers=HEADERS).json['feedbacks']
         self.assertEqual({item['id'] for item in items if item['needs_reply'] is None}, {3})
+
+    def test_paper_tasks_count_pending_and_distinct_reported_publications(self):
+        self.conn.executescript("""
+            INSERT INTO exam_papers VALUES (1,'pending'), (2,'published'), (3,'removed'), (4,'published');
+            INSERT INTO exam_paper_reports VALUES (2,NULL), (2,NULL), (3,NULL), (4,1000);
+        """)
+        tasks = self.snapshot()['tasks']
+        self.assertEqual((tasks['papers'], tasks['reported_papers']), (1, 1))
+        self.conn.execute('DROP TABLE exam_papers')
+        tasks = self.snapshot()['tasks']
+        self.assertIsNone(tasks['papers'])
+        self.assertEqual(tasks['reports'], 0)
 
     def test_reports_follow_the_moderation_room_and_missing_messages_are_unknown(self):
         self.conn.executescript("""

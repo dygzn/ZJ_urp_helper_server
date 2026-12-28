@@ -64,41 +64,7 @@ const AdminChat = (() => {
         const restoreFocus = host.contains(document.activeElement);
         host.replaceChildren();
         if (items.length) {
-            const table = document.createElement('table');
-            table.className = `admin-chat-table admin-chat-table-${name}`;
-            table.setAttribute('role', 'table');
-            table.setAttribute('aria-labelledby', element(`${name}-title`).id);
-            const head = table.createTHead();
-            head.setAttribute('role', 'rowgroup');
-            const header = head.insertRow();
-            header.setAttribute('role', 'row');
-            headings.forEach(heading => {
-                const cell = document.createElement('th');
-                cell.scope = 'col';
-                cell.setAttribute('role', 'columnheader');
-                cell.textContent = heading;
-                header.append(cell);
-            });
-            const body = table.createTBody();
-            body.setAttribute('role', 'rowgroup');
-            for (const item of items) {
-                const row = body.insertRow();
-                row.setAttribute('role', 'row');
-                rowFor(item).forEach((value, index) => {
-                    const cell = row.insertCell();
-                    cell.setAttribute('role', 'cell');
-                    const label = document.createElement('span');
-                    label.textContent = headings[index];
-                    label.className = 'admin-chat-field-label';
-                    label.setAttribute('aria-hidden', 'true');
-                    const contents = document.createElement('div');
-                    contents.className = 'admin-chat-field-value';
-                    if (value instanceof Node) contents.append(value);
-                    else contents.textContent = value ?? '—';
-                    cell.append(label, contents);
-                });
-            }
-            host.append(table);
+            host.append(adminRecordTable(element(`${name}-title`).id, `admin-chat-table-${name}`, headings, items, rowFor));
         }
         if (restoreFocus) element(`${name}-title`).focus({ preventScroll: true });
     }

@@ -216,7 +216,7 @@
     }
     .mh-app .mh-admin { margin-top: 14px; }
 
-    /* 同一工具面板内，四个教务入口在上，教室查询和自习功能并排在下。 */
+    /* 同一工具面板内，四个教务入口在上，空教室查询和试卷共享并排在下。 */
     .mh-app .mh-tools { display: block; }
     .mh-grid {
         display: grid;
