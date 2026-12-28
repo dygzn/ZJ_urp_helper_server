@@ -55,11 +55,20 @@ function control(get, action, value) {
 
 const upload = (get, kind = 'report') => control(get, 'labUpload', kind);
 const tab = (get, name) => control(get, 'labTab', name).click();
+function switchKind(get, kind) {
+    const input = get('lab-kind-' + kind);
+    assert.equal(input.disabled, false);
+    input.checked = true;
+    input.listeners.change();
+}
 
 function assertNeedsVerification(get) {
     assert.equal(findNode(get('lab-list'), el => el.dataset?.labUpload === 'report'), undefined);
     assert.equal(control(get, 'labVerify', 'report').disabled, false);
+    switchKind(get, 'pre');
     assert.equal(upload(get, 'pre').disabled, false, '只锁定未核实的那份报告');
+    switchKind(get, 'report');
+    assert.equal(control(get, 'labVerify', 'report').disabled, false);
 }
 
 function assertCanResubmit(get) {
@@ -190,20 +199,90 @@ test('submitted status remains visible alongside available upload buttons', asyn
     assert.match(details, /状态[：:]?已提交/);
 });
 
-test('course query labels one original task while exposing both reports', async () => {
-    const { get } = labPage();
+test('a course with two reports shows one kind at a time without querying again', async () => {
+    const { get, requests } = labPage();
     await get('lab-query').listeners.click();
     assert.equal(get('lab-mode').value, '按课程');
     assert.deepEqual(get('lab-mode').children.map(option => option.textContent), ['按课程', '按实验项目']);
     assert.equal(get('lab-message').textContent, '已查询到 1 条课程实验任务（按课程）');
-    assert.equal(upload(get, 'pre').disabled, false);
+    assert.equal(get('lab-kind-report').checked, true);
     assert.equal(upload(get).disabled, false);
-    assert.equal(get('lab-list').children.length, 2);
+    assert.equal(get('lab-list').children.length, 1);
+    assert.doesNotMatch(get('lab-list').textContent, /预习报告/);
+    const before = requests.length;
+    switchKind(get, 'pre');
+    assert.equal(get('lab-kind-pre').checked, true);
+    assert.equal(upload(get, 'pre').disabled, false);
+    assert.doesNotMatch(get('lab-list').textContent, /实验报告/);
+    assert.equal(control(get, 'labTab', 'all').textContent, '全部1');
+    assert.equal(requests.length, before);
 });
 
 function pdfFile(name = 'report.pdf') {
     return new File(['%PDF-1.7\n offline'], name, { type: 'application/pdf' });
 }
+
+test('pre-only tasks select the available report, including after a refresh, and send kind=pre', async () => {
+    const { get, requests } = labPage([{ id: '9', cells: ['10', '电路实验'], pre: true, report: false }]);
+    await get('lab-query').click();
+    await get('lab-refresh').click();
+    assert.equal(get('lab-kind-pre').checked, true);
+    assert.equal(get('lab-kind-report').disabled, true);
+    assert.equal(control(get, 'labTab', 'todo').textContent, '待处理1');
+    assert.equal(get('lab-list').children.length, 1);
+    upload(get, 'pre').click();
+    assert.equal(get('lab-upload-title').textContent, '提交预习报告');
+    await get('lab-file').listeners.change({ target: { files: [pdfFile('预习.pdf')] } });
+    await get('lab-upload-form').listeners.submit({ preventDefault() {} });
+    const body = requests.find(r => r.url === '/api/lab/upload').options.body.fields;
+    assert.equal(body.item_id, '9');
+    assert.equal(body.kind, 'pre');
+});
+
+test('switching types and refreshing keeps counts scoped to the chosen report kind', async () => {
+    const { get } = labPage([
+        { id: '1', cells: ['1', '电路实验'], pre: true, report: true,
+            reports: { pre: { status: 'submitted', label: '待评阅' } } },
+        { id: '2', cells: ['2', '电桥实验'], pre: true, report: false },
+    ]);
+    await get('lab-query').click();
+    assert.equal(control(get, 'labTab', 'all').textContent, '全部1');
+    switchKind(get, 'pre');
+    tab(get, 'all');
+    await get('lab-refresh').click();
+    assert.equal(get('lab-kind-pre').checked, true);
+    assert.equal(control(get, 'labTab', 'todo').textContent, '待处理1');
+    assert.equal(control(get, 'labTab', 'submitted').textContent, '已提交1');
+    assert.equal(control(get, 'labTab', 'all').textContent, '全部2');
+    assert.equal(get('lab-list').children.length, 2);
+    assert.doesNotMatch(get('lab-list').textContent, /实验报告/);
+    switchKind(get, 'report');
+    assert.doesNotMatch(get('lab-list').textContent, /预习报告|电桥实验/);
+});
+
+test('listings without any report entry still expose the original read-only task', async () => {
+    const { get } = labPage([{ id: '1', cells: ['1', '只读任务'], pre: false, report: false }]);
+    await get('lab-query').click();
+    assert.equal(get('lab-kinds').hidden, true);
+    assert.equal(control(get, 'labTab', 'all').getAttribute('aria-pressed'), 'true');
+    assert.match(get('lab-list').textContent, /只读任务.*未提供提交入口/);
+    assert.equal(findNode(get('lab-list'), el => el.dataset?.labUpload), undefined);
+});
+
+test('read-only tasks remain accessible without adding a report to either type', async () => {
+    const { get } = labPage([
+        { id: '1', cells: ['1', '只读任务'], pre: false, report: false },
+        { id: '2', cells: ['2', '电路实验'], pre: true, report: true },
+    ]);
+    await get('lab-query').click();
+    tab(get, 'all');
+    assert.equal(control(get, 'labTab', 'all').textContent, '全部1');
+    assert.match(get('lab-list').textContent, /仅可查看的实验任务.*只读任务/);
+    switchKind(get, 'pre');
+    assert.equal(control(get, 'labTab', 'all').textContent, '全部1');
+    assert.doesNotMatch(get('lab-list').textContent, /实验报告/);
+    assert.match(get('lab-list').textContent, /只读任务/);
+});
 
 function projectListing(items) {
     return {
@@ -232,13 +311,20 @@ test('filtering reports is local and keeps the source row, course and attachment
     assert.equal(control(get, 'labTab', 'todo').getAttribute('aria-pressed'), 'true');
     assert.match(get('lab-list').textContent, /退回重交/);
     assert.doesNotMatch(get('lab-list').textContent, /预习\.pdf/);
+    assert.equal(control(get, 'labTab', 'submitted').textContent, '已提交0');
     const queryCount = requests.length;
-    tab(get, 'submitted');
+    switchKind(get, 'pre');
+    assert.equal(control(get, 'labTab', 'submitted').getAttribute('aria-pressed'), 'true');
+    assert.equal(control(get, 'labTab', 'todo').textContent, '待处理0');
     assert.match(get('lab-list').textContent, /待评阅/);
     assert.match(get('lab-list').textContent, /预习\.pdf/);
     assert.doesNotMatch(get('lab-list').textContent, /退回重交/);
     tab(get, 'all');
-    assert.equal(get('lab-list').children.length, 2);
+    assert.equal(get('lab-list').children.length, 1);
+    assert.doesNotMatch(get('lab-list').textContent, /原始数据\.xlsx/);
+    switchKind(get, 'report');
+    assert.equal(control(get, 'labTab', 'all').getAttribute('aria-pressed'), 'true');
+    assert.match(get('lab-list').textContent, /原始数据\.xlsx/);
     assert.equal(requests.length, queryCount);
 
     upload(get).click();
@@ -276,6 +362,7 @@ test('unknown is not unsubmitted and missing report entry does not inflate the r
     tab(get, 'all');
     assert.equal(get('lab-list').children.length, 1);
     assert.equal(findNode(get('lab-list'), el => el.dataset?.labUpload === 'pre'), undefined);
+    assert.equal(get('lab-kind-pre').disabled, true);
     control(get, 'labDetail', 'report').click();
     const detail = get('lab-info-content').textContent;
     assert.match(detail, /实验楼 102/);
@@ -354,6 +441,7 @@ for (const filename of ['report.docx', 'report.doc']) {
     test(`${filename} prompts the student to export a PDF`, async () => {
         const { get, requests } = labPage();
         await get('lab-query').listeners.click();
+        switchKind(get, 'pre');
         upload(get, 'pre').click();
         await get('lab-file').listeners.change({ target: {
             files: [{ name: filename, size: 1024 }], value: filename,

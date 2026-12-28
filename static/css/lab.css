@@ -154,8 +154,59 @@
     text-wrap: pretty;
 }
 
-/* 当前筛选与各份报告的独立操作。 */
-.lx-tabs { display: flex; gap: clamp(16px, 6vw, 30px); margin-top: 10px; border-bottom: 1px solid var(--ui-line); }
+/* 先选报告类型，再在当前类型内筛选提交状态。 */
+.lx-filters {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0 16px;
+    border-bottom: 1px solid var(--ui-line);
+}
+.lx-filters:has(.lx-tabs[hidden]) { display: none; }
+.lx-kinds {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    padding: 3px;
+    margin-block: 12px;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius);
+    background: var(--ui-surface-quiet);
+}
+.lx-kinds label { position: relative; }
+.lx-kinds input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+}
+.lx-kinds span {
+    display: grid;
+    place-items: center;
+    min-height: var(--ui-control-height);
+    padding-inline: 18px;
+    border-radius: var(--ui-radius-sm);
+    color: var(--ui-muted);
+    font-size: 14px;
+    font-weight: 550;
+}
+.lx-kinds input:checked + span {
+    background: var(--ui-primary-image) var(--ui-primary-fill);
+    color: var(--ui-on-accent);
+    font-weight: 670;
+}
+.lx-kinds input:focus-visible + span { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
+.lx-kinds input:disabled { cursor: not-allowed; }
+.lx-kinds input:disabled:not(:checked) + span { color: var(--ui-subtle); }
+@media (forced-colors: active) {
+    .lx-kinds input:checked + span { border: 2px solid Highlight; }
+}
+.lx-readonly-title { margin: 16px 0 0; font-size: 14px; color: var(--ui-muted); }
+.lx-tabs { display: flex; gap: clamp(16px, 6vw, 30px); align-self: stretch; }
 .lx-tabs button {
     position: relative;
     gap: 5px;
@@ -450,6 +501,8 @@
     }
 }
 @media (max-width: 600px) {
+    .lx-kinds { width: 100%; margin-bottom: 0; }
+    .lx-tabs { justify-content: space-between; width: 100%; gap: 8px; }
     .lab-workspace .lab-connection { padding: 14px; }
     .lab-bg-row { flex-direction: column; align-items: stretch; }
     .lab-bg-dismiss { align-self: flex-end; }
@@ -470,7 +523,6 @@
     .lx-controls { gap: 6px; }
     .lx-controls .lx-picker { font-size: 12px; gap: 4px; }
     .lx-desk :is(.lx-course, .lx-course-title) { font-size: 16px; }
-    .lx-tabs { gap: 16px; }
     .lx-row { column-gap: 8px; }
     .lx-name strong { font-size: 15px; }
     .lx-row > .lx-btn { min-width: 78px; padding-inline: 8px; }

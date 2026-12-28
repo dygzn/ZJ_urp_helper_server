@@ -863,7 +863,13 @@
                             {{ lab_picker('course', '课程', 'lx-course') }}
                             <h3 class="lx-course-title" id="lab-course-title"></h3>
                         </div>
-                        <nav class="lx-tabs" id="lab-tabs" aria-label="按报告状态查看"></nav>
+                        <div class="lx-filters">
+                            <div class="lx-kinds" id="lab-kinds" role="radiogroup" aria-label="报告类型" hidden>
+                                <label><input type="radio" name="lab-kind" id="lab-kind-report" value="report" aria-controls="lab-tabs lab-list" checked><span>实验报告</span></label>
+                                <label><input type="radio" name="lab-kind" id="lab-kind-pre" value="pre" aria-controls="lab-tabs lab-list"><span>预习报告</span></label>
+                            </div>
+                            <nav class="lx-tabs" id="lab-tabs" aria-label="按报告状态查看"></nav>
+                        </div>
                         <div class="lx-rows" id="lab-list" aria-label="报告列表" aria-busy="false"></div>
                     </section>
                     <footer class="lx-end" id="lab-history-bar" hidden>

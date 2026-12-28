@@ -278,6 +278,8 @@ async function control(origin, payload) {
             const list = page.locator('#lab-list');
             const report = list.locator('.lx-row[data-kind="report"]');
             const pre = list.locator('.lx-row[data-kind="pre"]');
+            const reportKind = page.getByRole('radio', {name: '实验报告', exact: true});
+            const preKind = page.getByRole('radio', {name: '预习报告', exact: true});
             const tab = name => page.locator(`#lab-tabs [data-lab-tab="${name}"]`);
             const history = page.locator('#lab-history-open');
             const info = page.locator('#lab-info-modal');
@@ -309,7 +311,11 @@ async function control(origin, payload) {
             await page.getByText('文件已传至服务器，正在后台提交至教务，现在可以离开页面').first().waitFor();
             assert.match(await report.innerText(), /后台提交中/);
             assert.ok(await report.locator('[data-lab-upload]').isDisabled());
+            await preKind.check();
+            assert.ok(await report.isHidden());
             assert.ok(await pre.locator('[data-lab-upload]').isEnabled(), '另一份报告可独立操作');
+            await reportKind.check();
+            assert.ok(await report.locator('[data-lab-upload]').isDisabled());
 
             // History is on demand. Opening it cannot create a second upload.
             assert.equal(await page.locator('#lab-bg-tasks').isVisible(), false);
@@ -388,7 +394,9 @@ async function control(origin, payload) {
             await verify.waitFor({ timeout: 10000 });
             assert.match(await report.innerText(), /待核实/);
             assert.equal(await report.locator('[data-lab-upload]:enabled').count(), 0);
+            await preKind.check();
             assert.ok(await pre.locator('[data-lab-upload]').isEnabled());
+            await reportKind.check();
             await verify.click();
             await page.locator('#lab-refresh:enabled').waitFor();
             await tab('submitted').click();
@@ -403,9 +411,11 @@ async function control(origin, payload) {
             await submitFile('大学物理实验报告_修订版.pdf');
             await tab('todo').click();
             await report.getByText('后台提交中', { exact: true }).waitFor();
+            await preKind.check();
             await control(origin, { release: true });
             const result = page.locator('#lab-message').getByRole('button', { name: '查看结果' });
             await result.waitFor();
+            assert.ok(await preKind.isChecked(), '后台完成不能切走用户正在查看的报告类型');
             assert.ok(await pre.isVisible() && await report.isHidden());
             await result.click();
             await info.waitFor();

@@ -10,6 +10,7 @@ const resources = pageResources('lab');
 let pending = null;
 let busy = false;
 let rows = [];
+let reportKind = 'report';
 let tab = null;
 let info = null;
 const tabButtons = new Map();
@@ -65,6 +66,9 @@ function setBusy(value) {
     }
     el('lab-unbind').disabled = value || el('lab-disconnect').hidden;
     el('lab-list').setAttribute('aria-busy', String(value));
+    for (const kind of reportKinds) {
+        el('lab-kind-' + kind).disabled = value || !rows.some(row => row.kind === kind);
+    }
     for (const button of tabButtons.values()) button.disabled = value;
     for (const row of rows) {
         if (row.name) row.name.disabled = value;
@@ -430,9 +434,14 @@ async function fetchBackgroundTasks({ announceTransitions = false } = {}) {
     }
 }
 
-function selectedTab() {
+// 只筛选列表视图。后台回写、核实和上传仍然使用完整的两类报告。
+function kindRows() {
+    return rows.filter(row => row.kind === reportKind);
+}
+
+function selectedTab(reports = kindRows()) {
     if (tab) return tab;
-    return rows.some(r => r.group === 'todo') ? 'todo' : rows.some(r => r.group === 'submitted') ? 'submitted' : 'all';
+    return reports.some(r => r.group === 'todo') ? 'todo' : reports.some(r => r.group === 'submitted') ? 'submitted' : 'all';
 }
 
 function pickTab(value) {
@@ -485,27 +494,31 @@ function reportAction(row) {
 
 function drawRows() {
     const list = el('lab-list');
-    const selected = selectedTab();
+    const reports = kindRows();
+    const selected = selectedTab(reports);
+    el('lab-kinds').hidden = !reports.length;
+    for (const kind of reportKinds) el('lab-kind-' + kind).checked = kind === reportKind;
     for (const [value, button] of tabButtons) {
-        const count = value === 'all' ? rows.length : rows.filter(r => r.group === value).length;
+        const count = value === 'all' ? reports.length : reports.filter(r => r.group === value).length;
         button.setAttribute('aria-pressed', String(value === selected));
         button.replaceChildren(button.dataset.label, labNode('span', '', count));
     }
-    el('lab-tabs').hidden = !rows.length;
+    el('lab-tabs').hidden = !reports.length;
     list.replaceChildren();
     for (const row of rows) row.name = row.primary = row.verify = null;
-    const visible = rows.filter(row => selected === 'all' || row.group === selected);
-    if (!visible.length) {
+    const visible = reports.filter(row => selected === 'all' || row.group === selected);
+    const readOnly = selected === 'all' ? rows.filter(row => !row.kind) : [];
+    if (!visible.length && !readOnly.length) {
         const empty = labNode('div', 'lx-empty');
         const data = currentListing;
         const reason = byCourse(data) ? '当前条件下暂无课程实验任务'
             : data.courses?.length && !data.course ? '请选择课程查看实验项目' : '当前条件下暂无实验项目';
         empty.append(labNode('h3', '', !rows.length ? reason
             : selected === 'todo' ? '当前没有待处理的报告' : '还没有已提交的报告'));
-        if (rows.length) empty.append(labButton('查看全部报告', 'lx-btn', () => pickTab('all')));
+        if (rows.length) empty.append(labButton('查看全部' + kindLabel(reportKind), 'lx-btn', () => pickTab('all')));
         list.append(empty);
     }
-    for (const row of visible) {
+    function appendRow(row) {
         row.primary = reportAction(row);
         row.verify = row.status === 'unknown' ? verificationButton(row, 'lx-inline-action') : null;
         const { article, name } = labRowElement(row, () => showInfo('detail', row.name, row),
@@ -513,6 +526,10 @@ function drawRows() {
         row.name = name;
         list.append(article);
     }
+    visible.forEach(appendRow);
+    // 无入口的任务保留在「全部」下方，不计入任一类型的报告份数。
+    if (visible.length && readOnly.length) list.append(labNode('h3', 'lx-readonly-title', '仅可查看的实验任务'));
+    readOnly.forEach(appendRow);
     setBusy(busy);
 }
 
@@ -532,6 +549,10 @@ function render(data) {
     rows = buildLabRows(data, uploadKey, backgroundTasks, uploadStates);
     for (const row of rows) {
         row.group = row.status === 'submitted' ? 'submitted' : row.status === 'readonly' ? 'readonly' : 'todo';
+    }
+    if (!rows.some(row => row.kind === reportKind)) {
+        reportKind = rows.find(row => row.kind)?.kind || 'report';
+        tab = null;
     }
     showResults(true);
     el('lab-connection').hidden = true;
@@ -623,6 +644,15 @@ function confirmDisconnect() {
 }
 
 function initializeLabViews() {
+    for (const kind of reportKinds) {
+        const input = el('lab-kind-' + kind);
+        resources.listen(input, 'change', () => {
+            if (busy || !input.checked) return;
+            reportKind = kind;
+            if (tab && tab !== 'all' && !kindRows().some(row => row.group === tab)) tab = null;
+            drawRows();
+        });
+    }
     tabButtons.clear();
     const tabs = el('lab-tabs');
     tabs.replaceChildren();
@@ -738,6 +768,8 @@ export async function loadLabPage() {
         if (currentStudentId && nextStudent !== currentStudentId) {
             uploadStates.clear();
             clearBackgroundTaskCache();
+            reportKind = 'report';
+            tab = null;
         }
         currentStudentId = nextStudent;
         statusVerified = true;
@@ -1200,6 +1232,7 @@ export function initializeLab() {
             el('lab-password').placeholder = '请输入实验站密码';
             currentListing = null;
             rows = [];
+            reportKind = 'report';
             tab = null;
             showResults(false);
             el('lab-history-bar').hidden = true;
@@ -1223,6 +1256,7 @@ export function unmountLab() {
     pending = null;
     if (info) closeUiModal(el('lab-info-modal'), { restoreFocus: false });
     rows = [];
+    reportKind = 'report';
     tab = null;
     tabButtons.clear();
     el('lab-list').replaceChildren();
