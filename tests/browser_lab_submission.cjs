@@ -80,13 +80,14 @@ async function selectImages(page, large, firstName) {
         await once(server.listen(0, '127.0.0.1'), 'listening');
         const origin = `http://127.0.0.1:${server.address().port}`;
         const scenarios = [
+            [375, 'workspace', 'light', 'legacy'],
             [390, 'workspace', 'light'], [1440, 'workspace', 'light'], [1100, 'workspace', 'dark'],
             [1099, 'glass', 'light'], [769, 'garden', 'dark'], [768, 'clay', 'light'],
             [320, 'workspace', 'dark'], [1440, 'glass', 'dark'], [390, 'glass', 'light'],
             [320, 'glass', 'dark'], [320, 'paper', 'light'], [390, 'paper', 'dark'],
             [390, 'garden', 'light'], [390, 'clay', 'dark'],
         ];
-        for (const [width, theme, colorScheme] of scenarios) {
+        for (const [width, theme, colorScheme, template] of scenarios) {
             const context = await browser.newContext({ colorScheme, reducedMotion: 'reduce',
                 hasTouch: width <= 768, viewport: { width, height: width <= 768 ? 600 : 850 } });
             await context.addInitScript(theme => {
@@ -185,6 +186,10 @@ async function selectImages(page, large, firstName) {
             page.on('pageerror', error => errors.push(error.message));
             await page.goto(origin);
             await page.waitForFunction(() => window.URP?.store.getState().currentUsername === 'offline');
+            if (template === 'legacy') {
+                // Reproduce the previous HTML structure before the first lazy import.
+                await page.locator('#lab-tabs').evaluate(tabs => tabs.closest('.lx-filters').replaceWith(tabs));
+            }
             await page.evaluate(() => switchPage('lab'));
             const list = page.locator('#lab-list');
             const tab = name => page.locator(`#lab-tabs [data-lab-tab="${name}"]`);

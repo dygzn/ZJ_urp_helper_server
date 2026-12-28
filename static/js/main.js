@@ -97,7 +97,7 @@ function showPageLoading(page, scope) {
     };
 }
 
-const lab = lazyPage('lab', () => import('./modules/lab.js?v=10'), 'mountLab',
+const lab = lazyPage('lab', () => import('./modules/lab.js?v=11'), 'mountLab',
     ['initializeLab', 'loadLabPage'], ['unmountLab', 'resetLabState']);
 const courseSelection = lazyPage('course-selection', () => import('./modules/course-selection.js'), 'mountCourseSelection',
     ['switchCourseSelectionView', 'loadCourseSelectionOverview', 'runServerFilter', 'submitSelectedCourses',

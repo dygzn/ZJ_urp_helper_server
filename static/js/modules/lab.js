@@ -643,7 +643,39 @@ function confirmDisconnect() {
     focusElement(cancel);
 }
 
+// 发布前打开的标签页可能在发布后才加载实验模块。旧页面只有状态栏，
+// 首次挂载时补齐类型选择器，保留原有状态栏、列表和表单。
+function ensureKindPicker(tabs) {
+    let picker = el('lab-kinds');
+    if (picker && reportKinds.every(kind => el('lab-kind-' + kind))) return;
+    if (!picker) {
+        if (!tabs.parentElement.classList.contains('lx-filters')) {
+            const filters = labNode('div', 'lx-filters');
+            tabs.replaceWith(filters);
+            filters.append(tabs);
+        }
+        // 旧样式表只有 lx-controls 和 lab-check，仍提供可点按的原生单选项。
+        picker = labNode('div', 'lx-kinds lx-controls');
+        picker.id = 'lab-kinds';
+        picker.setAttribute('role', 'radiogroup');
+        picker.setAttribute('aria-label', '报告类型');
+        tabs.before(picker);
+    }
+    picker.hidden = true;
+    picker.replaceChildren();
+    for (const kind of ['report', 'pre']) {
+        const label = labNode('label', 'lab-check');
+        const input = labNode('input');
+        Object.assign(input, { type: 'radio', name: 'lab-kind', id: 'lab-kind-' + kind, value: kind });
+        input.setAttribute('aria-controls', 'lab-tabs lab-list');
+        label.append(input, labNode('span', '', kindLabel(kind)));
+        picker.append(label);
+    }
+}
+
 function initializeLabViews() {
+    const tabs = el('lab-tabs');
+    ensureKindPicker(tabs);
     for (const kind of reportKinds) {
         const input = el('lab-kind-' + kind);
         resources.listen(input, 'change', () => {
@@ -654,7 +686,6 @@ function initializeLabViews() {
         });
     }
     tabButtons.clear();
-    const tabs = el('lab-tabs');
     tabs.replaceChildren();
     for (const [value, name] of [['todo', '待处理'], ['submitted', '已提交'], ['all', '全部']]) {
         const button = labButton(name, '', () => pickTab(value));

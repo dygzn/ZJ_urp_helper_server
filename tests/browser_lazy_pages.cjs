@@ -108,6 +108,23 @@ async function check(browser) {
     await page.evaluate(() => switchPage('lab'));
     await page.locator('#lab-connection').waitFor();
     assert.equal(count('/api/lab/status'), 2);
+
+    // A tab opened before the report switch shipped can fetch the newer lazy module.
+    // The old document has the status nav, but no kind picker or filter wrapper.
+    await page.reload();
+    await home();
+    await page.evaluate(() => {
+        const tabs = document.getElementById('lab-tabs');
+        tabs.closest('.lx-filters').replaceWith(tabs);
+        switchPage('lab');
+    });
+    await page.locator('#lab-connection').waitFor();
+    await page.locator('#lab-query:enabled').waitFor();
+    assert.equal(count('/api/lab/status'), 3);
+    await page.evaluate(() => { switchPage('home'); switchPage('lab'); });
+    await page.locator('#lab-query:enabled').waitFor();
+    assert.equal(count('/api/lab/status'), 4);
+    assert.equal(await page.locator('#lab-kinds').count(), 1);
     assert.deepEqual(errors, []);
 }
 
