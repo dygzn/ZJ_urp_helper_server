@@ -719,7 +719,7 @@ border-left: 3px solid var(--ui-accent);
 color: var(--ui-accent);
 }
 
-:where(body.urp-app) :is(.schedule-container, .exams-container, .evaluation-panel, .announcements-container, .feedback-container, .member-container, .grades-container, .lab-card),
+:where(body.urp-app) :is(.schedule-container, .exams-container, .evaluation-panel, .announcements-container, .member-container, .grades-container, .lab-card),
 :where(body.urp-app) :is(.service-intro-card, .service-status-card, .service-offer-card, .service-process-step),
 :where(body.urp-app) :is(.page-access-gate, .eval-notice, .feedback-new-box) {
 border: 1px solid var(--ui-line);
@@ -4497,7 +4497,7 @@ width: 67vw;
     filter: blur(5px);
 }
 
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.header, .sidebar, .desktop-menu-items, .mobile-bottom-nav, .evaluation-panel, .feedback-container, .lab-card, .service-intro-card, .service-status-card, .service-offer-card, .service-process-step, .page-access-gate, .feedback-new-box, .member-plan-card, .feedback-item, .exam-card, .announcement-card, .service-contact-popover, .header-ad-detail, .header-ad-card, .gpa-info-card, .gpa-detail-card, .more-account-card),
+:where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.header, .sidebar, .desktop-menu-items, .mobile-bottom-nav, .evaluation-panel, .feedback-list-content, .lab-card, .service-intro-card, .service-status-card, .service-offer-card, .service-process-step, .page-access-gate, .feedback-new-box, .member-plan-card, .feedback-item, .exam-card, .announcement-card, .service-contact-popover, .header-ad-detail, .header-ad-card, .gpa-info-card, .gpa-detail-card, .more-account-card),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-member) :is(.member-offer, .member-support, .invitation-card, .member-activity),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-home) :is(.event-card, .home-agenda-list, .home-state, .home-feature-card, .home-member-banner),
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.grades-kpi-strip, .grades-table-panel, .grades-query-toolbar .grades-query-menu),
@@ -4590,15 +4590,11 @@ border-radius: 24px;
 background: var(--glass-light), var(--glass-dialog-fill), var(--ui-solid-surface);
 }
 
-:where(html[data-ui-template="glass"]) :where(body.urp-app) .feedback-container {
-padding: 24px;
-}
-
 :where(html[data-ui-template="glass"]) :where(body.urp-app) .header-ad-card {
 border-radius: 18px;
 }
 
-:where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.header-ad-tag, .feedback-hero-note, .feedback-soft-badge, .feedback-visibility-badge, .member-plan-kicker) {
+:where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.header-ad-tag, .member-plan-kicker) {
 background: var(--glass-muted-fill);
     color: var(--ui-accent);
 }
@@ -4624,11 +4620,6 @@ background: var(--ui-success);
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-member) .member-plan-list {
 background: var(--glass-inset-fill);
     border-radius: 16px;
-}
-
-:where(html[data-ui-template="glass"]) :where(body.urp-app) .feedback-container .feedback-new-box {
--webkit-backdrop-filter: none;
-    backdrop-filter: none;
 }
 
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :is(.btn-secondary, .appearance-trigger, .appearance-close, .refresh-btn, .home-agenda-link, .in-page-back, .schedule-actions-close, .desktop-menu summary, .desktop-account, .announcement-trigger, .menu-btn, .rebind-btn, .grade-filter-tag, .grade-filter-select, .grades-more-queries > summary),
@@ -4954,10 +4945,6 @@ padding-top: var(--schedule-top-inset, max(22px, env(safe-area-inset-top)));
 padding: 19px;
 }
 
-:where(html[data-ui-template="glass"]) :where(body.urp-app) .feedback-container {
-padding: 16px;
-}
-
 :where(html[data-ui-template="glass"]) :where(body.urp-app) :where(#page-schedule) .schedule-container {
 padding: 5px;
     border-radius: 22px;
@@ -5139,6 +5126,8 @@ border-color: var(--glass-contrast-line);
 
 @layer utilities {
 [data-admin-entry][hidden] { display: none; }
+/* 按需加载期间，页面原有的 grid / flex 布局不能覆盖 hidden。 */
+:where(body.urp-app) .page > [hidden] { display: none; }
 
 /* Never expose the workspace before device/session restoration completes. */
 :where(body.urp-app[data-auth-view]) > :is(.skip-link, .sidebar, .main-content, .mobile-bottom-nav) {

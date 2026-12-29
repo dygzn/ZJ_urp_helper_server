@@ -12,9 +12,9 @@ function homeContext(response) {
         'urgent-content': content, 'home-exams': examSection, 'home-exams-list': examList,
         'home-today-date': today, 'current-remaining': { textContent: '' },
     }[id] || null) };
-    const context = vm.createContext({ document, window: {}, console, TextEncoder,
+    const context = vm.createContext({ document, window: {}, console, TextEncoder, AbortController, DOMException,
         localStorage: { getItem() { return null; } },
-        setInterval: () => 1, clearInterval() {},
+        setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
         fetch: async () => ({ json: async () => response }),
     });
     for (const file of ['schedule-layout.js', 'calendar-export.js', 'main.js']) {
@@ -141,6 +141,117 @@ test('failed home queries have an actionable retry and escape the server message
     assert.match(content.innerHTML, /refreshUrgentEvent\(\)/);
     assert.match(content.innerHTML, /学校 &lt;暂不可用&gt;/);
     assert.doesNotMatch(content.innerHTML, /<暂不可用>/);
+});
+
+// The stub deliberately ignores cancellation, like an already-buffered response.
+function stallReminder(context, stage) {
+    const timers = new Map();
+    context.setTimeout = (callback, delay) => { timers.set(callback, delay); return callback; };
+    context.clearTimeout = callback => timers.delete(callback);
+    const original = context.fetch;
+    let release, signal, calls = 0;
+    const stalled = new Promise(resolve => { release = resolve; });
+    context.fetch = async (url, options) => {
+        if (url !== '/api/urgent_event' || ++calls !== 1) return original(url, options);
+        signal = options.signal;
+        if (stage === 'fetch') await stalled;
+        return {json: async () => { await stalled; return {success:false, message:'迟到的旧响应'}; }};
+    };
+    return {
+        timers, release, calls: () => calls, aborted: () => signal.aborted,
+        expire() {
+            const [fire] = timers.keys();
+            assert.equal(timers.get(fire), 10000);
+            timers.delete(fire);
+            fire();
+        },
+    };
+}
+
+for (const stage of ['fetch', 'json']) {
+    test(`a stuck ${stage} is aborted, unlocks refresh and cannot overwrite the retry`, async () => {
+        const { context, content } = homeContext({success:true, event:{current:null, next:null}});
+        const stalled = stallReminder(context, stage);
+        const errors = [];
+        context.console = {error: (...args) => errors.push(args)};
+        const pending = context.loadUrgentEvent();
+        await new Promise(setImmediate);
+        await context.refreshUrgentEvent();
+        assert.equal(stalled.calls(), 1);
+        stalled.expire();
+        await pending;
+        assert.ok(stalled.aborted());
+        assert.match(content.innerHTML, /refreshUrgentEvent\(\)/);
+        await context.refreshUrgentEvent();
+        assert.equal(stalled.calls(), 2);
+        assert.equal(stalled.timers.size, 0);
+        stalled.release();
+        await new Promise(setImmediate);
+        assert.match(content.innerHTML, /暂无后续安排/);
+        assert.doesNotMatch(content.innerHTML, /迟到的旧响应/);
+        assert.deepEqual(errors, []);
+    });
+}
+
+test('a timed out refresh preserves the same-day agenda and releases its timer when leaving', async () => {
+    const { context, content } = homeContext({success:true, event:{
+        next:{title:'大学英语', time:'2026-10-01 08:00', type:'class'},
+    }});
+    const status = {};
+    const lookup = context.document.getElementById;
+    context.document.getElementById = id => id === 'home-refresh-status' ? status : lookup(id);
+    await context.loadUrgentEvent();
+    const previous = content.innerHTML;
+    const stalled = stallReminder(context, 'json');
+    const refresh = context.loadUrgentEvent();
+    await new Promise(setImmediate);
+    stalled.expire();
+    await refresh;
+    assert.equal(content.innerHTML, previous);
+    assert.equal(status.hidden, false);
+    assert.match(status.textContent, /上次读取/);
+
+    const second = stallReminder(context, 'fetch');
+    const leaving = context.loadUrgentEvent();
+    context.unmountHome();
+    await leaving;
+    assert.ok(second.aborted());
+    assert.equal(second.timers.size, 0);
+    assert.equal(status.hidden, true);
+});
+
+test('a timeout after Beijing midnight refreshes the new day without retaining the old error', async () => {
+    const { context, content } = homeContext({success:true, event:{
+        next:{title:'国庆活动', time:'2026-10-01 08:00', type:'class'},
+    }});
+    const stalled = stallReminder(context, 'fetch');
+    const pending = context.loadUrgentEvent();
+    context.getCalendarChinaToday = () => '2026-10-01';
+    stalled.expire();
+    await pending;
+    assert.equal(stalled.calls(), 2);
+    assert.equal(stalled.timers.size, 0);
+    assert.match(content.innerHTML, /国庆活动/);
+    assert.doesNotMatch(content.innerHTML, /明天|重试/);
+});
+
+test('an old account timeout cannot end a newer request or show its error', async () => {
+    const { context, content } = homeContext();
+    context.currentUsername = 'A';
+    const first = stallReminder(context, 'fetch');
+    const old = context.loadUrgentEvent();
+    context.currentUsername = 'B';
+    let resolve;
+    context.fetch = () => new Promise(done => { resolve = done; });
+    const current = context.loadUrgentEvent();
+    first.expire();
+    await old;
+    assert.match(content.innerHTML, /正在读取安排/);
+    assert.equal(first.timers.size, 1);
+    resolve({json: async () => ({success:true, event:{current:null, next:null}})});
+    await current;
+    assert.match(content.innerHTML, /暂无后续安排/);
+    assert.equal(first.timers.size, 0);
 });
 
 test('a pending course response cannot replace the guest login prompt', async () => {

@@ -6,6 +6,7 @@ from urllib.parse import unquote
 from flask import Blueprint, current_app, jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.utils import send_file
+from werkzeug.wsgi import FileWrapper
 
 from auth import require_admin, require_binding
 from services import paper_pdf, paper_service as papers
@@ -101,13 +102,21 @@ def _body():
     return data
 
 
-def _attachment(file, name):
-    # BytesIO 没有文件描述符，使用 Werkzeug 的普通迭代器，避开 uWSGI 的内核 sendfile。
-    response = send_file(file, environ={}, response_class=current_app.response_class,
-                         mimetype='application/pdf', as_attachment=True,
-                         download_name=name, etag=False, conditional=False)
-    response.headers['Content-Security-Policy'] = "sandbox; default-src 'none'"
-    return response
+def _attachment(file, name, size):
+    # 固定使用 Werkzeug 的迭代器，避开 uWSGI sendfile。每次读 64 KiB，响应关闭时自动关文件。
+    def wrap(stream, _buffer_size):
+        return FileWrapper(stream, 64 * 1024)
+
+    try:
+        response = send_file(file, environ={'wsgi.file_wrapper': wrap}, response_class=current_app.response_class,
+                             mimetype='application/pdf', as_attachment=True,
+                             download_name=name, etag=False, conditional=False)
+        response.content_length = size
+        response.headers['Content-Security-Policy'] = "sandbox; default-src 'none'"
+        return response
+    except BaseException:
+        papers.discard_download(file)
+        raise
 
 
 @paper_bp.get('/api/papers')

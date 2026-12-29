@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 import tempfile
 import time
@@ -10,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from services.config_service import _config_file_lock, get_config
+from services.personal_schedule_service import CHINA
 from services.temporary_session_service import current_temporary_session, get_temporary_session, user_data_file
 
 
@@ -59,7 +61,7 @@ def _study_snapshot(exams, key):
     return {'key': key, 'exams': rows}
 
 
-def _valid_markers(target, stat, semester):
+def _valid_markers(target, stat, semester, *, expected_day=None):
     for name in ('daily_exams.json', '.exams.failed'):
         marker = target.with_name(name)
         try:
@@ -70,13 +72,38 @@ def _valid_markers(target, stat, semester):
             previous = json.loads(marker.read_text(encoding='utf-8'))
             if not isinstance(previous, dict) or previous.get('semester') != semester:
                 return False
-            if 'retry_at' in previous and previous.get('before', stat.st_ino) == stat.st_ino:
+            if 'retry_at' in previous:
+                # 日更先写入旧文件编号，手动发布的新文件不继承上一代的失败。
+                before = previous.get('before', stat.st_ino)
+                if before == stat.st_ino:
+                    return False
+                if expected_day is not None:
+                    retry = previous['retry_at']
+                    if ('date' in previous or type(retry) not in (float, int)
+                            or not 0 < retry < math.inf
+                            or (before is not None and (type(before) is not int or before <= 0))):
+                        return False
+            elif expected_day is not None and previous.get('date') != expected_day:
                 return False
         except FileNotFoundError:
             continue
         except ValueError:
             return False
     return True
+
+
+def exam_today():
+    return datetime.now(CHINA).date()
+
+
+def current_empty_cache(stream, config):
+    """核对已解析的空表对应的同一个文件，不借用自习专用快照。"""
+    stat = os.fstat(stream.fileno())
+    today = exam_today()
+    return (stat.st_mtime_ns >= int(config.get('semester_cache_reset_at_ns') or 0)
+            and datetime.fromtimestamp(stat.st_mtime, CHINA).date() == today
+            and _valid_markers(Path(stream.name), stat, exam_semester(config), expected_day=today.isoformat())
+            and os.path.samestat(stat, os.stat(stream.name)))
 
 
 def verified_slots(target, config, now):

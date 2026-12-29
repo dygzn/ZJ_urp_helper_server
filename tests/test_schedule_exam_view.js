@@ -21,7 +21,7 @@ function setup() {
         document: { addEventListener() {}, getElementById: id => nodes[id] },
         window: {}, console, TextEncoder, localStorage: { getItem: () => 'device' },
         currentSemesterStartValue: () => '2026-09-07',
-        loadSchedule() {},
+        loadSchedule() {}, showUiToast() {},
     });
     installApi(context);
     const run = source => vm.runInContext(source, context);
@@ -60,6 +60,54 @@ test('an empty exam tab only reads the cache and never triggers a school update'
     await run('setScheduleExamVisible(true)');
     assert.deepEqual(requests, [['/api/exams', 'GET']]);
     assert.equal(status.textContent, '暂无考试安排');
+});
+
+test('standalone exam dialog reuses a verified empty list but explicit updates still reach the school', async () => {
+    const {run, context} = setup();
+    const calls = [];
+    context.fetch = async (url, options) => {
+        calls.push([url, options.method || 'GET']);
+        return {json:async () => ({success:true, exams:[], empty_verified:true})};
+    };
+    await run("state.currentPage = 'home'; mountExams()");
+    assert.deepEqual(calls, [['/api/exams', 'GET']]);
+    assert.equal(context.document.getElementById('exams-content').innerHTML.includes('暂无考试安排'), true);
+    await run('updateExamsData()');
+    assert.deepEqual(calls.slice(1), [['/api/update_exams', 'POST'], ['/api/exams', 'GET']]);
+});
+
+test('missing and legacy empty lists still fetch once, stale semesters require a manual update', async () => {
+    for (const first of [{empty_verified:false}, {}, {cache_stale:true}]) {
+        const {run, context} = setup();
+        const calls = [];
+        context.fetch = async url => {
+            calls.push(url);
+            return {json:async () => ({success:true, exams:[], ...(calls.length === 1 ? first : {empty_verified:true})})};
+        };
+        await run("state.currentPage = 'more'; mountExams()");
+        assert.deepEqual(calls, first.cache_stale
+            ? ['/api/exams'] : ['/api/exams', '/api/update_exams', '/api/exams']);
+    }
+});
+
+test('unverified empty read after a successful POST preserves prior exams and never loops', async () => {
+    for (const result of [{empty_verified:false}, {}, {empty_verified:true}]) {
+        const {run, context} = setup();
+        const calls = [], notices = [];
+        context.showUiToast = (message, type) => notices.push(type);
+        context.fetch = async url => {
+            calls.push(url);
+            return {json:async () => ({success:true, exams:[], ...result})};
+        };
+        await run(`state.currentPage = 'home'; state.uiModalState.activeModal = {id:'exams-modal'};
+            state.cachedScheduleExams = state.cachedExams = [{course:'原考试'}]; updateExamsData()`);
+        assert.deepEqual(calls, ['/api/update_exams','/api/exams']);
+        const failed = result.empty_verified === false;
+        assert.deepEqual(notices, [failed ? 'error' : 'success']);
+        assert.equal(run('state.cachedExams.length'), failed ? 1 : 0);
+        assert.equal(run('state.cachedScheduleExams.length'), failed ? 1 : 0);
+        if (failed) assert.match(context.document.getElementById('exams-content').innerHTML, /原考试/);
+    }
 });
 
 test('a late inline response cannot replace the schedule after leaving the tab', async () => {

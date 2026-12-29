@@ -315,10 +315,35 @@ python tests/bench_read_paths.py
 
 先比对每组 `data_digest`，再比较接口耗时、正文大小与上游调用数。计时覆盖 Flask 测试客户端、身份、业务数据和序列化，未计网络或浏览器渲染。脚本中的 8 路并发对照分别使用相同账号和不同账号，只统计模拟上游调用量。
 
+#### 首页、考试、自习、试卷和反馈
+
+下面用上一版 `7b90ebc` 作对照。两版运行相同的基准脚本。请在项目根目录激活虚拟环境。首页测试另需 Node.js、Playwright 和 Chromium，可用 `PLAYWRIGHT_MODULE` 指向已有的 Playwright 安装。所有输入均为合成数据。
+
+```bash
+PREVIOUS=$(mktemp -d)
+git archive 7b90ebc | tar -xf - -C "$PREVIOUS"
+python tests/bench_study_transfer.py "$PREVIOUS"
+python tests/bench_study_transfer.py
+python tests/bench_feedback.py "$PREVIOUS" --rounds 15
+python tests/bench_paper_download.py "$PREVIOUS" --iterations 21
+python tests/bench_paper_download.py --iterations 21
+export URP_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+node tests/bench_web_startup.cjs "$PREVIOUS" 11
+CHAT_ENABLED=1 node tests/bench_web_startup.cjs "$PREVIOUS" 11
+GRADE_INTENT_MS=250 node tests/bench_web_startup.cjs "$PREVIOUS" 7
+```
+
+- 首页测试交替打开两版，每次用新的浏览器上下文。回环 HTTP 服务对 HTML、JS、CSS 使用 gzip 6，模拟 40 毫秒延迟、下载 4 Mbps。记录从导航到首页空日程出现的时间，单独统计 JS、CSS 请求和字节。考试读取使用 Flask 生成的当日空表响应，更新和成绩等上游响应使用固定样本。成绩首开等待从进入页面开始算，不含提前聚焦的时间。
+- 自习对照须核对每个场景的 `data_digest`。反馈脚本会遍历全部页面核对内容、回复、筛选和顺序，仅计首批响应时间。网页端按组每批 20 条，首批每帖预览最近 3 条回复。无分页参数的旧接口保留完整列表。后台待跟进会扫描判断所需的元数据，文件型 SQLite 在提交版本不变时可复用结果。
+- 试卷脚本在临时 SQLite 中分别测量审核发布和完整下载，按摘要核对内容。耗时和单次请求的 Python 分配峰值分开测量。
+- 反馈与试卷命令均可追加 `--mysql-socket /tmp/独立临时实例/test.sock` 测试本机专用 MySQL 兼容实例。反馈将切换到指定实例，试卷会同时测量 SQLite 与指定实例。只允许已关闭 TCP、数据目录位于该套接字所在临时目录内的实例。脚本会创建并清理随机命名的独立测试库。
+
 ### 成绩提醒、未读提示和管理统计
 
 - 成绩提醒仍由独立进程调度。每轮核对课表修改时间、学期和旧课程索引，仅需同步时进入写事务并复核租约和订阅版本。选择教学班轮换账号时按额度逐个取候选，保留原轮换顺序、未通过资格校验时的补位和邮件投递规则。发布时同步重启已启用的提醒进程。
 - 网页前台每 60 秒刷新未读提示。聊天和公告同时需要更新时，向 `/api/chat/unread` 发送 `X-Announcement-Summary: 1`，聊天仍独立鉴权。单查时使用 `/api/announcements` 加同一请求头。打开弹窗才读取完整公告。无该请求头的旧客户端继续使用原接口。聊天内容轮询周期不变。
+- 登录后，同一轮检查带上 `X-Feedback-Summary: 1` 获取反馈未读数量和最新回复编号，不传输反馈正文。管理员或其他同学回复时，在同一事务写入 `feedback_unread_replies`。只给原发帖账号提醒，自己追问和启用前的历史回复不产生提醒。首次升级由 `init_db()` 建表，同一账号的不同设备共享已读状态。
+- `GET /api/feedback/unread` 返回本人最新一条未读回复和对应反馈。阅读后，`POST /api/feedback/<id>/read` 在请求体中提交 `reply_id`，只清除匹配的未读标记。提醒为站内功能，关闭网页期间收到的回复在下次登录后可见。
 - 管理概览按原始数据分块复用首次绑定、支付和返佣小计。文件型 SQLite 另用每进程一条只读连接比较提交版本，数据变化、北京时间跨日、未来记账时间到达或会员到期都会触发对应复核。MySQL、内存库、已有事务或监视连接不可用时仍读取当前数据。变更后仍需扫描输入字段，只重新计算未命中的分块。不会在支付、登录或反馈事务中写入统计表。
 
 以下对照以含上一轮优化的旧源码为基线。脚本使用临时目录与模拟账号，成绩提醒脚本禁用实际查分和发信。比较前应先确认完整名单摘要、已读状态和后台响应校验均通过。管理统计分别测量首次读取、无变化刷新与每次写入后的刷新。
@@ -375,6 +400,7 @@ log_format urp '$remote_addr [$time_local] "$request_method $urp_log_uri $server
 - 更新依赖并重启主服务。首次初始化将自动建表。主服务需要能通过当前 Python 解释器启动 PDF 处理进程，并能使用系统临时目录。Nginx 示例的 `25m` 请求体限制足够容纳文件和表单。保持上述访问日志脱敏配置，禁止代理缓存试卷接口。
 - 服务端用 `pikepdf` 校验、重写 PDF，拒绝加密或含脚本、嵌入附件的文件，清理常见文档元数据、批注作者字段和外部链接动作。请使用可信阅读器人工核对内容，特别是图片、批注、正文和标题。文件检查无法替代病毒扫描或个人信息核查。
 - `exam_papers`、`exam_paper_chunks`、`exam_paper_reports`、`exam_paper_storage` 分别保存记录、文件分块、举报和容量。文件随业务库备份和迁移，无需公开文件目录。SQLite 导入 MySQL/MariaDB 时会校验源文件的大小和摘要，目标库已有试卷数据时会停止导入，避免覆盖或混用审核记录。
+- 审核发布按块校验顺序、大小和摘要。下载时不超过 1 MiB 的文件留在内存，较大的文件写入系统临时目录。校验通过并释放数据库连接后才发送，响应关闭时释放临时文件。请按并发大文件下载数预留临时空间，每个请求最多约 20 MiB。临时目录使用内存文件系统时也要计入内存预算。
 - 后台显示当前文件用量。容量以处理后的 PDF 字节数计，数据库索引、日志、临时空间、历史备份占用需另外预留。删除记录后数据库文件可能不会立即缩小。按服务器空间调整 `URP_PAPER_STORAGE_MB`，变更后重启服务。
 
 ### 从网站导入 WakeUp 课程表

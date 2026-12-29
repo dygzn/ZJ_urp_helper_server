@@ -56,6 +56,15 @@ Thumbs.db
 !/tests/test_grade_reads.py
 !/tests/test_read_pool.py
 !/tests/bench_read_paths.py
+!/tests/bench_study_transfer.py
+!/tests/bench_feedback.py
+!/tests/bench_paper_download.py
+!/tests/bench_web_startup.cjs
+!/tests/test_feedback_pagination.py
+!/tests/browser_feedback.cjs
+!/tests/browser_feedback_workspace.cjs
+!/tests/test_feedback_notifications.py
+!/tests/browser_feedback_notifications.cjs
 !/tests/browser_lazy_pages.cjs
 !/tests/test_app_error_handling.py
 !/tests/test_course_selection_ui.js
@@ -155,6 +164,7 @@ Thumbs.db
 /tests/helpers/*
 !/tests/helpers/app-source.js
 !/tests/helpers/browser-api.js
+!/tests/helpers/bench_mysql.py
 
 # Keep reports and development notes local; track deployment and design guides
 /*.md

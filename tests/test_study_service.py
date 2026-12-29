@@ -1,6 +1,9 @@
 import json
+import random
 import tempfile
 import unittest
+from collections import defaultdict
+from itertools import product
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +14,93 @@ from services import study_service as study
 def course(room, first=1, length=2, day=1, building='A', campus='东校区'):
     return {'校区': campus, '教学楼': building, '教室': room,
             '星期': day, '节次': first, '节数': length}
+
+
+def exhaustive_transfer(windows, locations, start, end, before, after):
+    """旧版逐对枚举，保留中途按插入顺序、终点按路径排序的两种同分规则。"""
+    paths = defaultdict(dict)
+    paths[start][None] = (0, 0, 0, ())
+    for at in sorted({start, *(b for _, b, _ in windows if b < end)}):
+        for a, b, name in windows:
+            if not a <= at < b:
+                continue
+            target = locations[name]
+            for prev, (cost, count, first, path) in paths[at].items():
+                origin = locations[prev] if prev else before
+                if prev and (origin[0] != target[0] or
+                             (not target[0] and (not target[1] or target[1] != origin[1]))):
+                    continue
+                score = cost + study._distance(origin, target)
+                if b == end:
+                    score += study._distance(target, after)
+                rank = (score, count + 1, first if count else -b)
+                if name not in paths[b] or rank < paths[b][name][:3]:
+                    paths[b][name] = (*rank, path + ((at, b, name),))
+    if not paths[end]:
+        return []
+    return [dict(name=n, start=a, end=b) for a, b, n in min(paths[end].values())[-1]]
+
+
+class TransferTests(unittest.TestCase):
+    def test_ties_keep_first_origin_but_sort_final_paths(self):
+        # 保证索引生效，且按房号、按名称排序都与前驱原顺序相反。
+        locations = {'z': ('东', 'A', '203'), 'a': ('东', 'A', '201')}
+        locations.update({str(i): ('东', 'A', str(i)) for i in range(301, 325)})
+        windows = [(0, 2, name) for name in locations]
+        for i in reversed(range(12)):
+            name = f't{i}'
+            locations[name] = ('东', 'A', f'202-{i}')
+            windows.append((1, 3, name))
+        self.assertEqual(study._transfer(windows, locations, 0, 3, None, None),
+                         [dict(name='z', start=0, end=2), dict(name='t0', start=2, end=3)])
+
+    def test_all_small_window_combinations(self):
+        locations = {'乙': ('东', 'A', '203'), '甲': ('东', 'A', '201'), '丙': ('东', 'A', '202')}
+        for spans in product([(a, b) for b in range(1, 5) for a in range(b)], repeat=3):
+            windows = [(a, b, name) for name, (a, b) in zip(locations, spans)]
+            args = windows, locations, 0, 4, None, locations['丙']
+            self.assertEqual(study._transfer(*args), exhaustive_transfer(*args), windows)
+
+    def test_dense_transfers_match_exhaustive(self):
+        rng = random.Random(8751)
+        # 房号末两位相同、相差八层以上、缺少楼栋/校区、无可解析房号、同址不同名字。
+        numbers = ('001', '101', 'A101', '102', '199', '801', '901', '9999', '教室2', '报告厅')
+        zones = [('东', 'A'), ('东', 'B'), ('东', ''), ('西', 'A'), ('', 'A'), ('', 'B'), ('', '')]
+        for case in range(160):
+            locations = {}
+            windows = []
+            for i in range(64):
+                zone = rng.choice(zones) if case % 2 else zones[(case // 2) % len(zones)]
+                locations[str(i)] = (*zone, rng.choice(numbers))
+                if i < 24:
+                    windows.append((0, 2, str(i)))
+                    if i % 4 == 0:
+                        windows.append((5, 7, str(i)))
+                else:
+                    a = rng.randrange(6)
+                    windows.append((a, rng.randint(a + 1, 7 if a else 4), str(i)))
+            rng.shuffle(windows)
+            anchors = [None, *locations.values()]
+            before = None if case % 3 == 0 else rng.choice(anchors)
+            after = None if case % 5 == 0 else rng.choice(anchors)
+            args = windows, locations, 0, 7, before, after
+            self.assertEqual(study._transfer(*args), exhaustive_transfer(*args), case)
+
+    def test_same_building_does_not_score_every_pair(self):
+        locations = {str(i): ('东', 'A', str(i)) for i in range(100, 900)}
+        windows = [(0, 2, n) if int(n) < 500 else (1, 3, n) for n in locations]
+        calls = 0
+        distance = study._distance
+
+        def counted(a, b):
+            nonlocal calls
+            calls += 1
+            return distance(a, b)
+
+        with patch.object(study, '_distance', counted):
+            segments = study._transfer(windows, locations, 0, 3, None, None)
+        self.assertEqual(segments, [dict(name='400', start=0, end=2), dict(name='500', start=2, end=3)])
+        self.assertLess(calls, 20 * len(locations))
 
 
 class StudyTests(unittest.TestCase):

@@ -197,6 +197,7 @@ async function createMockContext(browser, { width, height, theme = 'workspace', 
             return route.fulfill({ json: { ok: true, message: '已关闭出分邮箱提醒。' } });
         }
         if (pathname.startsWith('/api/grades/')) {
+            if (pathname === '/api/grades/gpa' && server.holdGpa) await server.holdGpa;
             return route.fulfill({ json: gradeFixtures[pathname] || { success: true, grades: [], semesters: [term] } });
         }
         return route.fulfill({ json: { success: true, announcements: [], unread_count: 0, event: null, data: {} } });
@@ -234,6 +235,7 @@ async function runFullFlow(browser, { width, height, tag, theme = 'workspace', d
         // 1. Default clean first-screen grades + compact header trigger
         await page.waitForFunction(() => document.getElementById('grade-alerts-trigger')?.dataset.state === 'off');
         assert.equal(await page.locator('#grade-alerts-modal').isVisible(), false);
+        await page.locator('#grades-reload[aria-busy="false"]').waitFor();
         assert.equal(await page.locator('#grades-kpi-gpa').innerText(), '3.82');
         await assertTriggerLayoutAndA11y(page, width, `${tag}-off`);
         if (takeScreenshots) {
@@ -341,9 +343,20 @@ async function runFullFlow(browser, { width, height, tag, theme = 'workspace', d
         await page.locator('#grades-content').getByText('数据结构与算法').waitFor({ state: 'visible' });
 
         // 8. Verify error -> retry -> recovery + nonmember / unbound guidance
+        // 提醒状态、成绩概览和绩点是独立请求。刻意让提醒先失败、绩点最后到达。
+        let releaseGpa;
+        server.holdGpa = new Promise(resolve => { releaseGpa = resolve; });
         server.failNextGet = true;
-        await page.evaluate(() => switchPage('grades'));
-        await page.waitForFunction(() => document.getElementById('grade-alerts-trigger')?.dataset.state === 'load_error');
+        try {
+            await page.evaluate(() => switchPage('grades'));
+            await page.waitForFunction(() => document.getElementById('grade-alerts-trigger')?.dataset.state === 'load_error');
+            await page.locator('#grades-content').getByText('数据结构与算法').waitFor();
+            assert.equal(await page.locator('#grades-gpa-note').innerText(), '查询中');
+        } finally {
+            releaseGpa();
+            server.holdGpa = null;
+        }
+        await page.locator('#grades-reload[aria-busy="false"]').waitFor();
         assert.equal(await page.locator('#grades-kpi-gpa').innerText(), '3.82');
 
         server.alertState = {

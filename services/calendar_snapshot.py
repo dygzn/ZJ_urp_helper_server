@@ -36,7 +36,12 @@ def calendar_version(user, kind, config):
               config.get('semester_start'), config.get('semester_cache_reset_at_ns')]
     if kind == 'schedule':
         fields.append(urp_service.get_schedule_period_times(username))
-    names = ('schedule.json', 'schedule_reference.json', 'exams.json') if kind == 'schedule' else ('exams.json',)
+        names = ('schedule.json', 'schedule_reference.json', 'exams.json')
+    else:
+        # 考试弹窗的空表核验还依赖当日和更新标记，不能跨日或失败后沿用旧结论。
+        from services.exam_cache_service import exam_today
+        fields.append(exam_today().isoformat())
+        names = ('exams.json', '.exams.failed', 'daily_exams.json')
     try:
         fields.extend(_file_revision(urp_service.user_data_file(username, name)) for name in names)
     except OSError:
@@ -51,6 +56,8 @@ def complete_calendar_read(username, data):
                 and _file_revision(urp_service.user_data_file(username, 'schedule_reference.json'))):
             return False
         if not data['exams']:
+            if 'empty_verified' in data:
+                return data['empty_verified']
             path = urp_service.user_data_file(username, 'exams.json')
             if _file_revision(path):
                 with open(path, encoding='utf-8') as handle:

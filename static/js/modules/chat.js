@@ -1,29 +1,23 @@
-import { registerChatIndicator, setChatUnreadIndicator } from './announcements.js';
+import { chatEnabled, disableChatIndicators, initializeChatIndicators, markChatRead, noteLatestChatId } from './chat-indicators.js';
 import { expireChatSession } from './auth.js';
 import { pageResources } from './lifecycle.js';
 import { getNoticeDismissal, noticeFingerprint, setNoticeDismissal } from './notices.js';
-import { state, store } from './store.js';
+import { state } from './store.js';
 import { closeUiModal, focusUiElement, openUiModal, requestUiConfirmation, resolveUiConfirmation, showUiToast } from './ui.js';
 
+// 旧入口仍从 chat.js 静态导入这个函数，保留链接兼容性。
+export { initializeChatIndicators };
 const resources = pageResources('chat');
-const indicatorResources = pageResources('chat-indicator');
-const seenPrefix = 'urp_chat_last_seen_id:';
-const readInMemory = new Map();
 const pollDelays = [4000, 8000, 12000];
 const timeZone = 'Asia/Shanghai';
 const dateFormat = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const fullTimeFormat = new Intl.DateTimeFormat('zh-CN', { timeZone, dateStyle: 'medium', timeStyle: 'short' });
 
-let enabled = true;
 let mounted = null;
-let viewerKey = '';
-let latestUnreadId = 0;
 
 const byId = id => document.getElementById(id);
 const now = room => Date.now() + room.clockOffset;
-const eligible = () => Boolean(state.currentUsername && !state.isGuestMode && !state.chatSessionStale
-    && (!state.temporarySessionExpiresAt || state.temporarySessionExpiresAt > Date.now()));
 
 export function chatDateLabel(value, reference = Date.now()) {
     const date = Date.parse(value);
@@ -45,80 +39,20 @@ export function needsChatDate(previous, current) {
         || dateFormat.format(before) !== dateFormat.format(date);
 }
 
-function seenId(key) {
-    if (!key) return 0;
-    const memory = readInMemory.get(key) || 0;
-    try {
-        return Math.max(memory, Number(localStorage.getItem(seenPrefix + key)) || 0);
-    } catch {
-        return memory;
-    }
-}
-
-function setUnread(unread) {
-    const entry = byId('more-chat-entry');
-    const dot = entry?.querySelector('.chat-entry-dot');
-    if (dot) dot.hidden = !unread;
-    if (entry) entry.setAttribute('aria-label', unread ? '公共聊天室，有新消息' : '公共聊天室');
-    setChatUnreadIndicator(unread);
-}
-
 function rememberRead(room) {
     if (document.hidden || !room.viewer?.viewer_key || room.resync || !atBottom(room.feed)) return;
-    const key = room.viewer.viewer_key;
-    const id = Math.max(room.cursor, seenId(key));
-    readInMemory.set(key, id);
-    try { localStorage.setItem(seenPrefix + key, String(id)); } catch { /* In-memory state still works. */ }
+    markChatRead(room.viewer.viewer_key, room.cursor);
     room.newIds.clear();
     updateNewButton(room);
-    viewerKey = key;
-    setUnread(latestUnreadId > id);
 }
 
 function disableChat() {
-    enabled = false;
-    document.querySelectorAll('[data-page="chat"]').forEach(entry => { entry.hidden = true; });
-    setUnread(false);
+    disableChatIndicators();
     if (!mounted) return;
     const { page } = mounted;
     unmountChat();
     page.querySelector('#chat-status-text').textContent = '公共聊天室暂未开放';
     page.querySelector('#chat-status').hidden = false;
-}
-
-export function initializeChatIndicators() {
-    if (!byId('page-chat')) return;
-    const refreshAccount = registerChatIndicator({
-        shouldPoll: () => enabled && eligible() && state.currentPage !== 'chat',
-        apply(payload, status) {
-            if (payload.code === 'CHAT_DISABLED' || payload.data?.enabled === false) {
-                disableChat();
-            } else if (payload.success && payload.data) {
-                viewerKey = payload.data.viewer_key;
-                latestUnreadId = payload.data.latest_id || 0;
-                setUnread(latestUnreadId > seenId(viewerKey));
-            } else if (status === 401) {
-                latestUnreadId = 0;
-                setUnread(false);
-            }
-        },
-    });
-    const syncAccount = () => {
-        const entry = byId('home-chat-entry');
-        if (entry) entry.hidden = !enabled || !eligible();
-        viewerKey = '';
-        latestUnreadId = 0;
-        setUnread(false);
-        refreshAccount();
-    };
-    indicatorResources.addCleanup(store.subscribe((_value, key) => {
-        if (['user', 'currentUsername', 'isGuestMode', 'temporarySessionExpiresAt', 'chatSessionStale'].includes(key)) syncAccount();
-        if (key === 'currentPage' && state.currentPage === 'chat') refreshAccount();
-    }));
-    indicatorResources.listen(window, 'storage', event => {
-        if (event.key === seenPrefix + viewerKey) setUnread(eligible() && latestUnreadId > seenId(viewerKey));
-    });
-    syncAccount();
 }
 
 function create(tag, className = '', value = '') {
@@ -449,7 +383,7 @@ function updateRoomPolicy(room, data) {
     if (data.history_version != null) room.historyFloor = Math.max(room.historyFloor, data.history_version);
     const time = Date.parse(data.server_time);
     if (Number.isFinite(time)) room.clockOffset = time - Date.now();
-    latestUnreadId = Math.max(latestUnreadId, data.latest_id || 0);
+    noteLatestChatId(data.latest_id);
     const focused = document.activeElement;
     const noticeFocused = room.notice.contains(focused) || focused === room.rules;
     syncControls(room);
@@ -1020,7 +954,7 @@ function bindChat(room) {
 
 export function mountChat(page) {
     if (!page) return;
-    if (!enabled) {
+    if (!chatEnabled) {
         byId('chat-status').hidden = false;
         byId('chat-status-text').textContent = '公共聊天室暂未开放';
         return;

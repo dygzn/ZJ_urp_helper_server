@@ -1,10 +1,17 @@
+import { gradeSemesterKey, gradesScoreClass, gradesTotalCredits, gradesFormatExamTime, gradesCurrentSemesterGpa } from './grade-format.js';
+import { gradesBuildEvaluationNotice, gradesBuildSimpleTable, gradesBuildFailedTable, gradesBuildLatestSummary } from './grade-format.js';
+import { gradesBuildMakeupSummary, gradesBuildMakeupTable, gradeStatus, gradeHistoryNotice } from './grade-format.js';
+import { requiresEvaluation, hasEvaluationBlock, hasPublishedOrPendingMakeupRows, gradeOrder, sortAttributes } from './grade-format.js';
 import { pageResources } from './lifecycle.js';
 import { getNoticeDismissal, noticeFingerprint, setNoticeDismissal } from './notices.js';
 import { closeUiModal, focusUiElement, openUiModal } from './ui.js';
 import { state, store } from './store.js';
 import { openHomeShortcut } from './router.js';
-import { buildGradeTrend, gradeTermKey, gradeTrendDetail, matchGradeSemester } from './grade-trend.js';
+import { buildGradeTrend, gradeTermKey, matchGradeSemester } from './grade-trend.js';
 import { openGradeAlertsModal, mountGradeAlerts, resetGradeAlertsForAccountSwitch, unmountGradeAlerts } from './grade-alerts.js';
+export { gradesScoreClass, gradesTotalCredits, gradesFormatExamTime, gradesCurrentSemesterGpa };
+export { gradesBuildEvaluationNotice, gradesBuildSimpleTable, gradesBuildFailedTable, gradesBuildLatestSummary };
+export { gradesBuildMakeupSummary, gradesBuildMakeupTable };
 const resources = pageResources('grades');
 let retryGradeSection = null;
 let lastMainGradeRetry = null;
@@ -293,79 +300,6 @@ export function gradesShowResult(title, kind) {
     setGradeBusy(true);
 }
 
-function gradeSemesterKey(row, index = 0) {
-    const cnTerms = { '一': 1, '二': 2, '三': 3, '四': 4 };
-    const text = String(row?.['学年学期'] || '');
-    const years = Array.from(text.matchAll(/(?:19|20)\d{2}/g), match => Number(match[0]));
-    const year = years.length ? Math.max(...years) : -1;
-    const termMatch = text.match(/第\s*([一二三四\d]+)\s*学期/) || text.match(/\d{4}-\d{4}-([1-4])(?:-|$)/);
-    const rawTerm = termMatch?.[1] || '';
-    const term = /^\d+$/.test(rawTerm) ? Number(rawTerm)
-        : cnTerms[rawTerm] || (/[下春]/.test(text) ? 2 : /[上秋]/.test(text) ? 1 : 0);
-    return [year, term, index];
-}
-
-export function gradesCurrentSemesterGpa(gpa = {}, semester = '') {
-    const details = Array.isArray(gpa['学期绩点明细'])
-        ? gpa['学期绩点明细']
-        : Array.isArray(gpa.semester_details) ? gpa.semester_details : [];
-    if (semester) {
-        const matched = gradeTrendDetail(gpa, semester);
-        return matched?.['学分绩点'] ?? matched?.['平均学分绩点'] ?? null;
-    }
-    const latest = details.reduce((selected, row, index) => {
-        if (!row || typeof row !== 'object') return selected;
-        if (!selected) return { row, key: gradeSemesterKey(row, index) };
-        const key = gradeSemesterKey(row, index);
-        for (let part = 0; part < key.length; part++) {
-            if (key[part] === selected.key[part]) continue;
-            return key[part] > selected.key[part] ? { row, key } : selected;
-        }
-        return selected;
-    }, null)?.row || {};
-    return latest['学分绩点'] ?? latest['平均学分绩点'] ?? gpa['学分绩点'] ?? null;
-}
-
-export function gradesTotalCredits(grades = []) {
-    const total = grades.reduce((sum, grade) => {
-        const credit = Number.parseFloat(grade?.credit);
-        return Number.isFinite(credit) ? sum + credit : sum;
-    }, 0);
-    return Math.round(total * 100) / 100;
-}
-
-function requiresEvaluation(result) {
-    return result?.code === 'EVALUATION_REQUIRED';
-}
-
-function hasEvaluationBlock(result) {
-    return requiresEvaluation(result) || Boolean(result?.errors?.some?.(requiresEvaluation));
-}
-
-function hasPublishedOrPendingMakeupRows(data) {
-    return Boolean(
-        data?.latest_published?.results?.length
-        || data?.latest_session?.pending_results?.length
-    );
-}
-
-export function gradesBuildEvaluationNotice({ blocked = [], retryScope = 'main', spacing = false } = {}) {
-    const partial = Array.isArray(blocked) && blocked.length > 0;
-    const title = partial ? '部分成绩需完成教学评估后查看' : '教学评估尚未完成';
-    const targetText = partial ? escapeHtml(blocked.join('和')) : '成绩';
-    const scope = ['picker','record'].includes(retryScope) ? retryScope : 'main';
-    return `
-        <div class="grade-eval-notice${spacing ? ' is-inline' : ''}" role="status">
-            <strong class="grade-eval-notice-title">${title}</strong>
-            <p class="grade-eval-notice-desc">教务系统要求完成本学期教学评估后才能查看${targetText}。可前往本站“教学评估”一键评教，或在学校教务系统完成后重新查询。</p>
-            <div class="grade-eval-notice-actions">
-                <button class="btn-primary" type="button" onclick="gradesGoToEvaluation()">前往教学评估</button>
-                <button class="btn-secondary" type="button" onclick="gradesRetryEvaluationBlockedQuery('${scope}')">重新查询</button>
-            </div>
-        </div>
-    `.trim();
-}
-
 export function gradesGoToEvaluation() {
     cancelGradeQueries();
     for (const id of ['semester-picker-modal', 'exam-picker-modal', 'grade-record-modal']) {
@@ -389,30 +323,6 @@ export function gradesRetryEvaluationBlockedQuery(scope = 'main') {
 
 export function gradesRetrySection(section) {
     return retryGradeSection?.(section);
-}
-
-const RETRY_LABELS = {
-    summary: '重新查询成绩概览',
-    failed: '重新查询未通过记录',
-    gpa: '重新查询学分绩点',
-    makeup: '重新查询补考成绩',
-};
-
-function gradeStatus(message, scope, failed = false) {
-    const action = ['main','picker','record'].includes(scope)
-        ? `gradesRetryEvaluationBlockedQuery('${scope}')` : `gradesRetrySection('${scope}')`;
-    const label = RETRY_LABELS[scope] || '重新查询';
-    return `<div class="grade-query-status${failed ? ' is-error' : ''}" role="status">
-        <span>${escapeHtml(message)}</span>
-        <button type="button" class="btn-secondary" data-retry-scope="${escapeHtml(scope)}" aria-label="${escapeHtml(label)}" onclick="${action}">重新查询</button>
-    </div>`;
-}
-
-function gradeHistoryNotice(data, label, scope = 'main') {
-    if (!data?.success || !data.stale || hasEvaluationBlock(data)) return '';
-    const time = String(data.cached_at || '').match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
-    const saved = time ? `，保存于 ${time[1]} ${time[2]}（北京时间）` : '，保存时间未知';
-    return gradeStatus(`${label}暂时无法获取，显示历史数据${saved}。`, scope);
 }
 
 function gradeFailure(data, scope = 'main') {
@@ -526,7 +436,7 @@ export function renderGradesDashboard(summaryData, gpaData, makeupData, failed =
     const keepSortFocus = document.activeElement?.classList?.contains('gw-sort') && content.contains(document.activeElement);
     content.innerHTML = notice
         + gradeHistoryNotice(summaryData, gradeView.query === 'semester' ? '及格成绩' : '及格成绩和不及格记录', 'summary')
-        + dashboardGpaStatus(gpaData) + failedStatus + gradesBuildLatestSummary(summaryData) + makeupStatus;
+        + dashboardGpaStatus(gpaData) + failedStatus + gradesBuildLatestSummary(summaryData, gradeView.sort) + makeupStatus;
     if (keepSortFocus) focusUiElement(content.querySelector('.gw-sort'));
 }
 
@@ -663,30 +573,6 @@ export function gradesChangeView(value) {
     return gradesLoadDashboard();
 }
 
-export function gradesScoreClass(scoreValue) {
-    if (String(scoreValue).trim() === '优秀') return 'score-high';
-    const score = parseFloat(scoreValue);
-    if (isNaN(score)) return 'score-medium';
-    if (score >= 90) return 'score-high';
-    if (score < 60) return 'score-low';
-    return 'score-medium';
-}
-
-// 数字按分数比较，文字评价与待发布分别保持原序。点击第三次恢复教务顺序。
-function gradeOrder(a, b, direction) {
-    if (!direction) return a.index - b.index;
-    const category = value => !value ? 2 : Number.isFinite(Number(value)) ? 0 : 1;
-    const kind = category(a.score);
-    return kind - category(b.score) || (kind ? 0 : (Number(a.score) - Number(b.score)) * direction)
-        || a.index - b.index;
-}
-
-function sortAttributes(direction) {
-    if (direction < 0) return ['descending', '按分数从低到高排序'];
-    if (direction > 0) return ['ascending', '恢复教务顺序'];
-    return ['none', '按分数从高到低排序'];
-}
-
 function cycleGradesSort(button) {
     const table = button.closest('table');
     const body = table.tBodies[0];
@@ -699,47 +585,6 @@ function cycleGradesSort(button) {
     body.replaceChildren(...items.map(item => item.row));
     button.closest('th').setAttribute('aria-sort', order);
     button.setAttribute('aria-label', label);
-}
-
-export function gradesBuildSimpleTable(grades, heading = '课程名称') {
-    const hasCredit = grades.some(grade => String(grade.credit ?? '').trim());
-    const [order, label] = sortAttributes(gradeView.sort);
-    const items = grades.map((grade, index) => ({grade, index, score:String(grade.score ?? '').trim()}));
-    if (gradeView.sort) items.sort((a, b) => gradeOrder(a, b, gradeView.sort));
-    const rows = items.map(({grade, index, score}) => {
-        const scoreClass = score ? gradesScoreClass(score) : 'gw-wait';
-        return `<tr data-index="${index}" data-score="${escapeHtml(score)}"><td>${escapeHtml(grade.course || '-')}</td>${hasCredit ? `<td>${escapeHtml(grade.credit ?? '-')}</td>` : ''}<td class="${scoreClass}">${escapeHtml(score || '暂未发布')}</td></tr>`;
-    }).join('');
-    return `<div class="gw-box"><table class="grades-table grades-course-table gw-table"><thead><tr>
-        <th scope="col">${escapeHtml(heading)}</th>${hasCredit ? '<th scope="col">学分</th>' : ''}
-        <th scope="col" aria-sort="${order}">
-            <button class="gw-sort" type="button" aria-label="${label}">成绩
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path class="gw-sort-up" d="m4.5 6 3.5-3.5L11.5 6"/>
-                    <path class="gw-sort-down" d="m4.5 10 3.5 3.5 3.5-3.5"/>
-                </svg>
-            </button>
-        </th>
-    </tr></thead><tbody>${rows}</tbody></table></div>`;
-}
-
-export function gradesFormatExamTime(value) {
-    const s = String(value || '').trim();
-    return s.length === 8 ? `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)}` : (s || '-');
-}
-
-export function gradesBuildFailedTable(list, resolved = false) {
-    let html = '<table class="grades-table grades-failed-table"><thead><tr><th>课程名称</th><th>学分</th><th>成绩</th><th>考试时间</th></tr></thead><tbody>';
-    list.forEach(g => {
-        html += `<tr><td>${escapeHtml(g.course || '-')}</td><td>${escapeHtml(g.credit ?? '-')}</td><td class="${resolved ? 'score-medium' : 'score-low'}">${escapeHtml(g.score ?? '-')}</td><td>${escapeHtml(gradesFormatExamTime(g.exam_time))}</td></tr>`;
-    });
-    return html + '</tbody></table>';
-}
-
-export function gradesBuildLatestSummary(data = {}) {
-    const passed = Array.isArray(data.passed) ? data.passed : [];
-    return passed.length ? gradesBuildSimpleTable(passed, '已通过课程')
-        : '<p class="grade-summary-empty">该学期暂无已通过课程，可按考试场次查看出分情况。</p>';
 }
 
 function buildFailedRecords(data) {
@@ -842,56 +687,6 @@ function handleRecordClick(event) {
         focusUiElement(document.getElementById('grades-exam-tab'));
         return openExamView({search:'补考'});
     }
-}
-
-export function gradesBuildMakeupSummary(data = {}, retry = 'makeup') {
-    // 评估限制在概览中统一说明，仅在确有已查到补考记录时保留列表。
-    if (requiresEvaluation(data) || (hasEvaluationBlock(data) && !hasPublishedOrPendingMakeupRows(data))) return '';
-    if (data === null) {
-        return '<section class="makeup-summary"><h3>补考成绩</h3><p class="loading" role="status">正在查询补考场次与成绩…</p></section>';
-    }
-    if (!data?.success) {
-        return `<section class="makeup-summary"><h3>补考成绩</h3>${gradeStatus(`补考成绩暂时无法查询。${data?.message || ''}`, retry, true)}</section>`;
-    }
-    const latest = data.latest_session;
-    const published = data.latest_published;
-    let html = '<section class="makeup-summary"><h3>补考成绩</h3>' + gradeHistoryNotice(data, '补考成绩', retry);
-    if (!latest) {
-        return html + '<p class="grade-summary-empty">暂未发现补考场次。</p></section>';
-    }
-    const label = escapeHtml(latest.label || '最新学期');
-    const status = latest.status === 'error' ? `${label}补考查询失败，请稍后重试`
-        : latest.status === 'partial' ? `${label}补考仅查询到部分场次`
-        : latest.status === 'published'
-        ? `${label}补考已查询到成绩`
-        : latest.status === 'pending'
-            ? `${label}补考成绩暂未发布`
-            : `${label}补考暂无成绩`;
-    html += `<p class="makeup-status">${status}</p>`;
-    if (latest.pending_count) html += `<p class="grade-summary-empty">${Number(latest.pending_count) || 0} 条课程成绩暂未发布。</p>`;
-    if (Array.isArray(latest.pending_results) && latest.pending_results.length) {
-        html += gradesBuildMakeupTable(latest.pending_results);
-    }
-    if (data.errors?.length && !hasEvaluationBlock(data)) {
-        html += gradeStatus('部分场次查询失败，结果可能不完整。', retry, true);
-    }
-    if (data.truncated) html += '<p class="grade-summary-empty">已查询最近部分补考学期，更早记录请按考试场次手动查询。</p>';
-    if (!published || !Array.isArray(published.results) || !published.results.length) {
-        return html + '<p class="grade-summary-empty">可按考试场次查询其他学期或校区。</p></section>';
-    }
-    html += '<div class="makeup-published-heading"><h4>最近一次已发布的补考成绩</h4>';
-    html += `<span>${escapeHtml(published.label || '')}</span></div>`;
-    return html + gradesBuildMakeupTable(published.results) + '</section>';
-}
-
-export function gradesBuildMakeupTable(results) {
-    let html = '<div class="grades-table-wrap"><table class="grades-table makeup-results-table"><thead><tr><th>课程名称</th><th>学分</th><th>成绩</th><th>考试场次</th></tr></thead><tbody>';
-    results.forEach(row => {
-        const sessions = Array.isArray(row.sessions) ? row.sessions.join('、') : '';
-        const score = row.score === '' || row.score == null ? '暂未发布' : row.score;
-        html += `<tr><td>${escapeHtml(row.course || '-')}</td><td>${escapeHtml(row.credit ?? '-')}</td><td class="${gradesScoreClass(row.score)}">${escapeHtml(score)}</td><td>${escapeHtml(sessions || '-')}</td></tr>`;
-    });
-    return html + '</tbody></table></div>';
 }
 
 export async function gradesLoadLatestSummary() {
@@ -1193,7 +988,7 @@ export function examPickExam(jxzxjh, ksbh, examName) {
             : `已发布 ${data.grades.length - pending} 门${pending ? `，待发布 ${pending} 门` : ''}`;
         const alerts = document.getElementById('grades-alert-link');
         if (alerts) alerts.hidden = !pending;
-        return `<div class="gw-meta"><b>本场成绩</b><span>${label}</span></div>` + gradesBuildSimpleTable(data.grades);
+        return `<div class="gw-meta"><b>本场成绩</b><span>${label}</span></div>` + gradesBuildSimpleTable(data.grades, undefined, gradeView.sort);
     }, 'exam');
 }
 
@@ -1228,7 +1023,7 @@ function buildGradeResult(grades) {
         }
     });
 
-    let html = courseGrades.length ? gradesBuildSimpleTable(courseGrades) : '';
+    let html = courseGrades.length ? gradesBuildSimpleTable(courseGrades, undefined, gradeView.sort) : '';
 
     // 添加绩点信息卡片
     if (creditGpa !== null || degreeGpa !== null) {

@@ -1,11 +1,14 @@
 // No application server or real accounts. All requests, including imports, are intercepted.
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const { renderedIndex } = require('./browser_schedule_actions.cjs');
 const root = path.resolve(__dirname, '..');
 const deferred = ['lab', 'lab-report-pdf', 'lab-reports', 'course-selection', 'classrooms',
     'study-range', 'study-finder', 'study-results'].map(file => file + '.js');
+const gradeAssets = ['grades.js', 'grade-alerts.js', 'grade-trend.js', 'notices.js', 'grades.css', 'grade-picker.css',
+    'grade-workspace.css', 'grade-trend.css'];
+const pageStyles = ['lab.css', 'course-selection.css', 'study.css', 'study-finder.css', 'papers.css'];
 const rooms = {
     date:'2026-10-21', today:'2026-10-21', period:1, first:'2026-09-07', last:'2027-02-28',
     periods:Array.from({length:10}, (_, i) => [500+i*60, 545+i*60]),
@@ -33,6 +36,12 @@ async function check(browser) {
             '/api/lab/status':{student_id:'student', password_bound:false},
             '/api/course_selection/overview':{data:{available:false, message:'选课暂未开放'}},
             '/api/classrooms':{data:rooms},
+            '/api/grades/latest_summary':{semester:'2026秋',passed:[{course:'离线测试课',credit:'3',score:'95'}],
+                failed:{current:[],past:[]}},
+            '/api/grades/gpa':{gpa:{学分绩点:'3.8'}},
+            '/api/grades/latest_makeup':{latest_session:null,latest_published:null},
+            '/api/member/status':{data:{is_member:true,member_type:'basic'}},
+            '/api/grade-alerts':{ok:true,state:'off'},
         };
         return route.fulfill({json:{...basic, ...mock[pathname]}});
     });
@@ -40,19 +49,58 @@ async function check(browser) {
     await page.goto('http://urp.test/');
     await home();
     assert.deepEqual(imports(), []);
+    const cold = () => requests.filter(item => [...gradeAssets, ...pageStyles, 'chat.js', 'member.js',
+        'evaluation.js', 'feedback.css'].includes(item));
+    assert.deepEqual(cold(), [], '首页不请求成绩和未访问页面的脚本与样式');
     assert.equal(await page.evaluate(() => {
         URP.lab.resetLabState();
         return typeof loadLabPage === 'function' && typeof URP.lab.initializeLab === 'function'
             && typeof submitSelectedCourses === 'function' && typeof URP.courseSelection.dropSelectedCourse === 'function'
             && gradesScoreClass('92') === 'score-high' && URP.grades.gradesScoreClass('59') === 'score-low';
     }), true);
-    await page.evaluate(() => URP.store.setState({isGuestMode:true}));
-    for (const name of ['lab', 'course-selection', 'classrooms']) {
+    // 通过实际模块入口检查首次进入前的同步接口，覆盖访客与已绑定账号。
+    for (const guest of [false,true]) {
+        assert.equal(await page.evaluate(isGuestMode => {
+            URP.store.setState({isGuestMode});
+            const rows = [{course:'<课程>',score:0,credit:0}];
+            return gradesCurrentSemesterGpa({'学分绩点':3.5}) === 3.5
+                && URP.grades.gradesCurrentSemesterGpa({semester_details:[{'学年学期':'2026秋','学分绩点':3.5}]}, '2026秋') === 3.5
+                && [gradesBuildSimpleTable(rows), gradesBuildFailedTable(rows), gradesBuildLatestSummary({passed:rows}),
+                    gradesBuildMakeupTable(rows)].every(s => typeof s === 'string' && s.includes('&lt;课程&gt;'))
+                && typeof gradesBuildMakeupSummary() === 'string' && typeof gradesBuildEvaluationNotice() === 'string'
+                && formatFeedbackContent('<x>') === '&lt;x&gt;' && formatFeedbackTime('bad') === ''
+                && URP.feedback.buildFeedbackCard({id:1,content:'<test>'}).includes('&lt;test&gt;');
+        }, guest), true);
+    }
+    for (const name of ['lab', 'course-selection', 'classrooms', 'grades', 'papers', 'member', 'evaluation', 'feedback']) {
         await page.evaluate(key => switchPage(key), name);
         await page.locator('#page-' + name + ' [data-page-access-gate] button').waitFor();
     }
     await page.evaluate(() => { URP.store.setState({isGuestMode:false}); switchPage('home'); });
     assert.deepEqual(imports(), []);
+    assert.deepEqual(cold(), [], '访客权限门不触发延迟资源');
+
+    // CSS 未加载时不展示无样式控件。换号或离页后，不得再发起上个账号的查询。
+    let allowStyle;
+    const cssGate = new Promise(resolve => { allowStyle = resolve; });
+    await page.route('**/grade-workspace.css*', async route => { await cssGate; await route.fallback(); }, {times:1});
+    await Promise.all([page.waitForRequest('**/grade-workspace.css*'), page.evaluate(() => switchPage('grades'))]);
+    await page.locator('#page-grades > .loading').waitFor();
+    assert.ok(await page.locator('#grades-one-click').isHidden());
+    await page.evaluate(() => { switchPage('home'); switchPage('grades'); URP.store.setState({currentUsername:'other'}); });
+    allowStyle();
+    await page.locator('#page-grades > .error-message').filter({hasText:'账号已切换'}).waitFor();
+    assert.equal(count('/api/grades/latest_summary'), 0);
+    await page.evaluate(() => { URP.store.setState({currentUsername:'student'}); switchPage('home'); });
+    await page.locator('.home-feature-card', {hasText:'成绩与绩点'}).click();
+    await page.locator('#grades-content').getByText('离线测试课').waitFor();
+    assert.equal(count('/api/grades/latest_summary'), 1);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'grades-page-title');
+    await page.evaluate(() => switchPage('home'));
+    await page.click('#desktop-navigation [data-page=grades]');
+    await page.locator('#grades-content').getByText('离线测试课').waitFor();
+    for (const asset of gradeAssets) assert.equal(count(asset), 1, asset);
+    await page.evaluate(() => switchPage('home'));
 
     // Hold a dependency while two visits share a single module fetch.
     let unblock;
@@ -98,6 +146,21 @@ async function check(browser) {
     await page.locator('.study-controls:not([inert]) #study-period').waitFor();
     assert.equal(count('/api/classrooms'), 2);
     assert.deepEqual(imports().sort(), [...deferred].sort());
+    for (const name of pageStyles.filter(name => name !== 'papers.css')) assert.equal(count(name), 1, name);
+    assert.equal(count('papers.css'), 0);
+
+    await page.reload();
+    await home();
+    await page.route('**/grade-picker.css*', route => route.abort(), {times:1});
+    await page.evaluate(() => switchPage('grades'));
+    await page.locator('#page-grades').getByRole('button', {name:'重新加载网页'}).waitFor();
+    assert.equal(count('/api/grades/latest_summary'), 2);
+    const priorStyles = gradeAssets.filter(key => key.endsWith('.css')).map(key => [key, count(key)]);
+    await page.evaluate(() => { switchPage('home'); switchPage('grades'); });
+    await page.locator('#grades-content').getByText('离线测试课').waitFor();
+    for (const [name, n] of priorStyles) {
+        assert.equal(count(name), n + Number(name === 'grade-picker.css'), '只重试失败的样式 ' + name);
+    }
 
     // A failed child import may stay in the browser's module map until reload.
     await page.reload();
@@ -126,11 +189,23 @@ async function check(browser) {
     await page.locator('#lab-query:enabled').waitFor();
     assert.equal(count('/api/lab/status'), 4);
     assert.equal(await page.locator('#lab-kinds').count(), 1);
+    // 键盘聚焦只预取资源，不会在点击前查成绩、会员或出分提醒。
+    await page.reload();
+    await home();
+    const entry = page.locator('.home-feature-card[data-preload-page=grades]');
+    const beforeFocus = [count('/api/grades/latest_summary'), count('/api/grade-alerts')];
+    await Promise.all([page.waitForResponse('**/grade-alerts.js*'), entry.focus()]);
+    assert.deepEqual([count('/api/grades/latest_summary'), count('/api/grade-alerts')], beforeFocus);
+    await entry.press('Enter');
+    await page.locator('#grades-content').getByText('离线测试课').waitFor();
+    assert.equal(count('/api/grades/latest_summary'), beforeFocus[0] + 1);
     assert.deepEqual(errors, []);
 }
 
 (async () => {
-    const browser = await chromium.launch({headless:true});
+    const engine = process.env.BROWSER || 'chromium';
+    const browser = await playwright[engine].launch({headless:true,
+        executablePath:engine === 'webkit' ? process.env.WEBKIT_EXECUTABLE : undefined});
     try {
         await check(browser);
         console.log('PASS: deferred imports, account and navigation guards, focus, entry points and reload');

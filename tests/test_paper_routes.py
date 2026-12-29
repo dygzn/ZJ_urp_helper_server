@@ -1,16 +1,18 @@
 """用隔离的两人账号、真实 PDF 和临时 SQLite 验证试卷共享，不请求教务系统。"""
 
+import hashlib
 import io
 import logging
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import Barrier
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import unquote
 
 import pikepdf
@@ -463,12 +465,167 @@ class PaperRoutesTest(unittest.TestCase):
 
         ident = self.submit(raw=pdf_bytes(change=add_image))
         self.assertGreater(self.storage(), 1000000)
-        self.assertEqual(self.download(ident, ADMIN).status_code, 200)
+        with self.download(ident, ADMIN) as response:
+            self.assertEqual(response.status_code, 200)
         with database.get_db() as conn:
             conn.execute('DELETE FROM exam_paper_chunks WHERE paper_id = ? AND chunk_no = 1', (ident,))
         self.assertEqual(self.review(ident).status_code, 503)
         self.assertEqual(self.download(ident, ADMIN).status_code, 503)
         self.assertEqual(self.admin()['total'], 1)
+
+    def test_large_download_owns_file_after_transaction_and_closes_on_abort_or_head(self):
+        data = b'X' * (paper_service.CHUNK_SIZE * 5 + 3)
+        with patch.object(paper_pdf, 'prepare_pdf', return_value=data):
+            ident = self.submit()
+        with patch('tempfile.TemporaryFile', side_effect=AssertionError('审核不应生成文件')), \
+                patch('services.paper_service.io', autospec=True) as memory:
+            memory.BytesIO.side_effect = AssertionError('审核不应拼接正文')
+            self.assertEqual(self.review(ident).status_code, 200)
+        path = f'/api/papers/{ident}/download'
+        for method in ('GET', 'HEAD'):
+            with self.subTest(method=method), tempfile.TemporaryFile() as output, \
+                    patch('tempfile.TemporaryFile', return_value=output) as create:
+                with self.client.open(path, method=method, headers=OTHER) as response:
+                    create.assert_called_once()
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.content_length, len(data))
+                    self.assertEqual(response.headers['Cache-Control'], 'private, no-store')
+                    self.assertEqual(response.headers['Content-Security-Policy'], "sandbox; default-src 'none'")
+                    if method == 'GET':
+                        self.assertFalse(output.closed)
+                        self.assertLess(len(next(iter(response.response))), len(data))
+                self.assertTrue(output.closed)
+        with self.download(ident) as response:
+            # 在客户端读完之前撤回，当前快照仍完整，后续下载被拒。
+            with database.get_db() as conn:
+                conn.execute('PRAGMA busy_timeout=100')
+                conn.execute('BEGIN EXCLUSIVE')
+            withdrawal = self.client.post(f'/api/papers/{ident}/withdraw', headers=FIRST, json={})
+            self.assertEqual(withdrawal.status_code, 200)
+            digest = hashlib.sha256()
+            for block in response.response:
+                digest.update(block)
+            self.assertEqual(digest.digest(), hashlib.sha256(data).digest())
+        self.assertEqual(self.download(ident).status_code, 404)
+
+    def test_cleanup_error_does_not_hide_failed_seek_or_response(self):
+        data = b'x' * (paper_service.CHUNK_SIZE * 3 + 1)
+        with patch.object(paper_pdf, 'prepare_pdf', return_value=data):
+            ident = self.submit()
+        output = MagicMock()
+        output.write.side_effect = len
+        output.seek.side_effect = OSError('seek failed')
+        output.close.side_effect = OSError('close failed')
+        with patch('tempfile.TemporaryFile', return_value=output):
+            response = self.download(ident, ADMIN)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json['code'], 'FILE_UNAVAILABLE')
+            self.assertNotIn(b'failed', response.data)
+            output.seek.assert_called_once_with(0)
+            output.close.assert_called_once()
+        output.seek.side_effect = None
+        output.close.reset_mock()
+        with patch('tempfile.TemporaryFile', return_value=output), \
+                patch('routes.paper_routes.send_file', side_effect=ValueError('send failed')):
+            with self.assertRaisesRegex(ValueError, 'send failed'):
+                self.download(ident, ADMIN)
+            output.close.assert_called_once()
+
+    def test_large_download_cleanup_on_write_response_and_integrity_failures(self):
+        with patch.object(paper_pdf, 'prepare_pdf', return_value=b'x' * (paper_service.CHUNK_SIZE * 5)):
+            ident = self.submit()
+
+        @contextmanager
+        def failed_commit():
+            with database.get_db() as conn:
+                yield conn
+                raise sqlite3.OperationalError('commit failed')
+
+        with tempfile.TemporaryFile() as output, patch('tempfile.TemporaryFile', return_value=output), \
+                patch.object(paper_service, 'get_db', failed_commit):
+            self.assertEqual(self.download(ident, ADMIN).json['code'], 'DATABASE_UNAVAILABLE')
+            self.assertTrue(output.closed)
+        output = MagicMock()
+        output.write.side_effect = OSError('sensitive path')
+        with patch('tempfile.TemporaryFile', return_value=output):
+            response = self.download(ident, ADMIN)
+            self.assertEqual(response.status_code, 503)
+            self.assertNotIn(b'sensitive path', response.data)
+            output.close.assert_called_once()
+        with tempfile.TemporaryFile() as output, patch('tempfile.TemporaryFile', return_value=output), \
+                patch('routes.paper_routes.send_file', side_effect=ValueError('send failed')):
+            with self.assertRaisesRegex(ValueError, 'send failed'):
+                self.download(ident, ADMIN)
+            self.assertTrue(output.closed)
+        with database.get_db() as conn:
+            conn.execute('UPDATE exam_paper_chunks SET payload = ? WHERE chunk_no = 1 AND paper_id = ?',
+                         (b'y' * paper_service.CHUNK_SIZE, ident))
+        with tempfile.TemporaryFile() as output, patch('tempfile.TemporaryFile', return_value=output):
+            self.assertEqual(self.download(ident, ADMIN).json['code'], 'FILE_UNAVAILABLE')
+            self.assertTrue(output.closed)
+        self.assertEqual(self.review(ident).json['code'], 'FILE_UNAVAILABLE')
+        self.assertEqual(self.admin()['items'][0]['version'], 1)
+
+    def test_mysql_stream_uses_unbuffered_cursor_and_closes_on_error_before_next_query(self):
+        import pymysql
+        from pymysql.cursors import SSDictCursor
+
+        raw = pymysql.connect(defer_connect=True)
+        conn = database.MySQLConnectionAdapter(raw, pooled=True)
+        with patch.object(SSDictCursor, 'execute', autospec=True) as execute, \
+                self.assertRaisesRegex(OSError, 'disk full'):
+            with conn.stream('SELECT payload FROM exam_paper_chunks WHERE paper_id = ?', (3,)) as rows:
+                self.assertIs(rows.connection, raw)
+                raise OSError('disk full')
+        execute.assert_called_once_with(rows, 'SELECT payload FROM exam_paper_chunks WHERE paper_id = %s', (3,))
+        self.assertIsNone(rows.connection)
+        conn.detach()
+        with self.assertRaises(RuntimeError):
+            with conn.stream('SELECT 1'):
+                self.fail('不能借用旧连接')
+
+    def test_mysql_stream_disconnect_preserves_driver_error_and_releases_pool_slot(self):
+        for pool_size in (1, 0):
+            for on_close in (True, False):
+                with self.subTest(pool_size=pool_size, on_close=on_close):
+                    self._check_stream_disconnect(pool_size, on_close)
+
+    def _check_stream_disconnect(self, pool_size, on_close):
+        import pymysql
+        from pymysql.connections import MySQLResult
+        from pymysql.cursors import SSDictCursor
+        from services import mysql_pool
+
+        config = {'database': {'type': 'mysql', 'mysql': {
+            'host': 'fixture.invalid', 'database': 'test', 'user': 'synthetic'}}}
+        raw = pymysql.connect(defer_connect=True)
+        raw._sock = MagicMock()
+        raw._rfile = reader = MagicMock()
+        reader.read.return_value = b''
+        result = MySQLResult(raw)
+
+        def execute(rows, sql, params):
+            raw._result = rows._result = result
+            result.unbuffered_active = True
+            rows._executed = sql
+
+        pool = mysql_pool.MySQLPool(pool_size)
+        self.addCleanup(pool.drain)
+        expected = OSError if on_close else pymysql.err.OperationalError
+        with patch.object(mysql_pool, 'pool', pool), patch.object(database, 'get_config', return_value=config), \
+                patch.object(database, '_connect_mysql', return_value=database.MySQLConnectionAdapter(raw)), \
+                patch.object(SSDictCursor, 'execute', execute), self.assertRaises(expected) as error:
+            with database.get_db() as conn, conn.stream('SELECT 1') as rows:
+                if on_close:
+                    raise OSError('disk full')
+                next(rows)
+        self.assertEqual(error.exception.args[0], 'disk full' if on_close else 2013)
+        self.assertEqual(pool._total, 0)
+        self.assertFalse(raw.open)
+        self.assertIsNone(rows.connection)
+        self.assertFalse(result.unbuffered_active)
+        self.assertIsNone(result.connection)
+        reader.read.assert_called_once()
 
     def test_migration_preserves_review_and_file_without_overwriting_a_target(self):
         ident = self.submit()

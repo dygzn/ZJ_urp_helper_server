@@ -1380,23 +1380,26 @@ def is_calendar_cache_stale(username, kind, config=None):
         return False
 
 
-def get_exams(username):
-    """读取考试安排文件"""
+def get_exams(username, *, verify_empty=None):
+    """传入学期配置时，只有已核验的空表才返回 []，无法确认时返回 None。"""
     exams_file = user_data_file(username, 'exams.json')
-
-    if not os.path.exists(exams_file):
-        return []
+    unavailable = None if verify_empty is not None else []
 
     try:
         with open(exams_file, 'r', encoding='utf-8') as f:
             exams_data = json.load(f)
+            if verify_empty is not None and (exams_data == [] or (
+                    isinstance(exams_data, dict) and all(rows == [] and re.fullmatch(r'[1-9][0-9]*', week)
+                                                        for week, rows in exams_data.items()))):
+                from services.exam_cache_service import current_empty_cache
+                return [] if current_empty_cache(f, verify_empty) else None
 
         result = []
         if isinstance(exams_data, dict):
             for week, exams in exams_data.items():
                 if isinstance(exams, list):
                     for exam in exams:
-                        if not isinstance(exam, dict):
+                        if not isinstance(exam, dict) or (verify_empty is not None and not exam):
                             continue
                         result.append({
                             'exam_name': exam.get('考试名', ''),
@@ -1410,15 +1413,19 @@ def get_exams(username):
                             'room': exam.get('教室', ''),
                             'seat': exam.get('座位号', '')
                         })
-            return result
+            return result or unavailable
 
         if isinstance(exams_data, list):
+            if verify_empty is not None:
+                return [exam for exam in exams_data if isinstance(exam, dict) and exam] or None
             return exams_data
 
-        return []
+        return unavailable
+    except FileNotFoundError:
+        return unavailable
     except Exception as e:
         print(f"读取考试安排失败: {str(e)}")
-        return []
+        return unavailable
 
 
 def get_semesters(username):

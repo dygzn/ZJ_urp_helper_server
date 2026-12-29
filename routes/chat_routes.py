@@ -12,7 +12,7 @@ except ImportError:
         pass
 
 from auth import require_admin, require_binding
-from routes.misc_routes import announcement_summary
+from routes.misc_routes import announcement_summary, feedback_indicator_summary
 from services import chat_service as chat
 from services.chat_service import ChatError
 
@@ -26,11 +26,16 @@ def _success(data, status=200):
 @chat_bp.after_request
 def _private_response(response):
     response.headers['Cache-Control'] = 'private, no-store'
-    # 在绑定检查和错误处理之后附加公共公告，保留聊天室的 HTTP 状态及错误码。
-    if (request.endpoint == 'chat.chat_unread' and response.is_json
-            and request.headers.get('X-Announcement-Summary') == '1'):
+    # 独立摘要不改变聊天室的 HTTP 状态及错误码，认证过期时不返回账号消息。
+    announcements = request.headers.get('X-Announcement-Summary') == '1'
+    feedback = request.headers.get('X-Feedback-Summary') == '1'
+    if request.endpoint == 'chat.chat_unread' and response.is_json and (announcements or feedback):
         payload = response.get_json()
-        payload['announcement_summary'] = announcement_summary()
+        if announcements:
+            payload['announcement_summary'] = announcement_summary()
+        if feedback:
+            payload['feedback_summary'] = ({'success': False, 'code': 'AUTH_EXPIRED'}
+                                           if response.status_code == 401 else feedback_indicator_summary())
         response.set_data(current_app.json.response(payload).get_data())
     return response
 

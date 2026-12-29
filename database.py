@@ -75,13 +75,42 @@ class MySQLConnectionAdapter:
         self.conn = conn
         self._cursors = WeakSet() if pooled else None
 
-    def _cursor(self):
+    def _cursor(self, *, stream=False):
         if self.conn is None:
             raise RuntimeError('数据库事务已结束')
-        cursor = self.conn.cursor()
+        if stream:
+            from pymysql.cursors import SSDictCursor
+            cursor = self.conn.cursor(SSDictCursor)
+        else:
+            cursor = self.conn.cursor()
         if self._cursors is not None:
             self._cursors.add(cursor)
         return cursor
+
+    @contextmanager
+    def stream(self, sql, params=None):
+        cursor = self._cursor(stream=True)
+        raw = cursor.connection
+        try:
+            cursor.execute(_normalize_mysql_sql(sql), params or ())
+            yield cursor
+        except BaseException:
+            # 仍在线时排空未读结果。排空中再次断线也要保留原业务或驱动异常。
+            if raw.open:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
+            raise
+        else:
+            cursor.close()
+        finally:
+            if not raw.open:
+                # PyMySQL 1.1.1 断线后仍会在游标和结果析构时读包，须同时解除引用。
+                cursor.connection = None
+                if cursor._result is not None:
+                    cursor._result.unbuffered_active = False
+                    cursor._result.connection = None
 
     def detach(self):
         self.conn = None
@@ -110,7 +139,9 @@ class MySQLConnectionAdapter:
         self.conn.commit()
 
     def rollback(self):
-        self.conn.rollback()
+        # 连接已断开就不能再发 ROLLBACK，否则会把原始断线错误覆盖成 InterfaceError。
+        if self.conn.open:
+            self.conn.rollback()
 
     def close(self):
         self.conn.close()
@@ -941,6 +972,8 @@ def _create_indexes(conn):
         'CREATE INDEX idx_feedback_device ON feedbacks(device_id)',
         'CREATE INDEX idx_feedback_username_time ON feedbacks(username, create_time)',
         'CREATE INDEX idx_feedback_visibility ON feedbacks(visibility)',
+        'CREATE INDEX idx_feedback_visibility_time ON feedbacks(visibility, create_time, id, username)',
+        'CREATE INDEX idx_feedback_reply_time ON feedback_replies(feedback_id, create_time, id)',
         'CREATE INDEX idx_feedback_reply_fid ON feedback_replies(feedback_id)',
         'CREATE INDEX idx_ad_click_stats_date ON ad_click_stats(click_date)',
         'CREATE INDEX idx_inviter ON invitations(inviter_username)',
@@ -1121,6 +1154,11 @@ def init_db(config_override=None, *, admin_username=None):
         _create_paper_schema(conn, db_config['type'])
         _create_lab_upload_tasks(conn, db_config['type'])
         suffix = ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' if db_config['type'] == 'mysql' else ''
+        # 只保存上线后新产生的未读关系，不复制反馈正文或设备信息。
+        conn.execute('''CREATE TABLE IF NOT EXISTS feedback_unread_replies (
+            feedback_id INTEGER NOT NULL, reply_id INTEGER NOT NULL,
+            PRIMARY KEY (feedback_id, reply_id)
+        )''' + suffix)
         conn.execute('''CREATE TABLE IF NOT EXISTS admin_grants (
             request_id VARCHAR(64) PRIMARY KEY, username VARCHAR(64) NOT NULL,
             requested_type VARCHAR(16) NOT NULL, days INTEGER NOT NULL,
@@ -1348,6 +1386,7 @@ MIGRATION_TABLES = {
     'user_read_announcements': ['device_id', 'announcement_id', 'read_time', 'never_show'],
     'feedbacks': ['id', 'device_id', 'username', 'content', 'visibility', 'create_time'],
     'feedback_replies': ['id', 'feedback_id', 'device_id', 'username', 'content', 'create_time'],
+    'feedback_unread_replies': ['feedback_id', 'reply_id'],
     'ad_click_stats': ['ad_key', 'click_date', 'impression_count', 'click_count', 'copy_count', 'dismiss_count', 'updated_at'],
     'ad_copy_users': ['ad_key', 'username'],
     'memberships': ['username', 'member_type', 'expire_time', 'create_time'],

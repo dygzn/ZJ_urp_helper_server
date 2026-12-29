@@ -255,7 +255,13 @@ export async function loadExams(autoFetched = false, owner = resources) {
             state.semesterStart = new Date(`${data.semester_start}T00:00:00`);
         }
         if (!Array.isArray(data.exams)) throw new Error('考试数据异常，请重试。');
-        if (!data.exams.length && !autoFetched && !inline && state.cachedExams?.length !== 0) {
+        if (autoFetched && !data.exams.length && data.empty_verified === false) {
+            throw new Error('未能确认最新考试安排，请重试。');
+        }
+        // 旧服务没有标志时，仍按本页的首次读取规则兜底。
+        const knownEmpty = data.empty_verified === true
+            || (data.empty_verified === undefined && state.cachedExams?.length === 0);
+        if (!data.exams.length && !autoFetched && !inline && !knownEmpty) {
             contentDiv.innerHTML = '<p style="text-align:center">正在从教务系统获取考试安排…</p>';
             return updateExamsData();
         }

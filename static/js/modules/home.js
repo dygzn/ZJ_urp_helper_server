@@ -200,13 +200,15 @@ export async function loadUrgentEvent() {
     setHomeRefreshing(true);
     if (!retain) contentDiv.innerHTML = '<div class="home-events-loading" role="status" aria-label="正在读取课程、考试和自习安排"><span></span><span></span><p>正在读取安排…</p></div>';
 
+    // 首页只读本地缓存。页面作用域的 fetch 会把同一个取消信号保留到正文读取结束。
+    const deadline = new AbortController();
+    const timer = operation.setTimeout(() => deadline.abort(), 10000);
     try {
-        const response = await operation.wait(resources.fetch('/api/urgent_event', {
-            headers: {
-                'X-Device-ID': getDeviceId()
-            }
-        }));
-        const data = await operation.wait(response.json());
+        const response = await operation.fetch('/api/urgent_event', {
+            signal: deadline.signal,
+            headers: { 'X-Device-ID': getDeviceId() },
+        });
+        const data = await response.json();
         if (!isCurrent()) return;
         if (day !== getCalendarChinaToday()) return loadUrgentEvent();
 
@@ -244,12 +246,13 @@ export async function loadUrgentEvent() {
             reportError(data.message || '查询失败，请重试。');
         }
     } catch (error) {
-        if (error?.name === 'AbortError') return;
-        if (!isCurrent()) return;
+        if (error?.name === 'AbortError' && !deadline.signal.aborted) return;
+        if (!operation.isActive() || !isCurrent()) return;
         if (day !== getCalendarChinaToday()) return loadUrgentEvent();
-        console.error('加载紧急事件失败:', error);
+        if (!deadline.signal.aborted) console.error('加载紧急事件失败:', error);
         reportError('请检查网络后重试。');
     } finally {
+        operation.clearTimeout(timer);
         if (homeRequest === request) {
             homeRequest = null;
             setHomeRefreshing(false);

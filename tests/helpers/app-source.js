@@ -10,6 +10,10 @@ function readAppSource(only = null) {
         'schedule-time', 'schedule-gestures', 'schedule-views', 'schedule', 'home-agenda', 'home', 'exams', 'calendar', 'grade-alerts', 'grade-trend', 'grades', 'evaluation',
         'announcements', 'feedback', 'member', 'service'];
     const files = ['store', 'lifecycle'];
+    if (modules.includes('announcements') || modules.includes('feedback')) files.push('feedback-indicators');
+    if (modules.includes('feedback')) files.push('feedback-inbox');
+    if (modules.includes('grades') || modules.includes('grade-trend')) files.push('grade-format');
+    if (modules.includes('chat')) files.push('chat-indicators');
     if (modules.includes('schedule') || modules.includes('exams')) files.push('calendar-snapshot');
     files.push(...modules);
     let source = `
@@ -33,6 +37,7 @@ globalThis.DOMException ||= class extends Error {
     for (const name of files) {
         source += '\n' + fs.readFileSync(path.join(directory, `${name}.js`), 'utf8')
             .replace(/^import .*;\r?\n/gm, '')
+            .replace(/^export \{.*\};\r?\n/gm, '')
             .replace(/^export /gm, '')
             .replace(/\bresources\b/g, `${name.replaceAll('-', '_')}Resources`);
     }

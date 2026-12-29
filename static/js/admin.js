@@ -189,7 +189,7 @@ document.addEventListener('DOMContentLoaded', function() {
             trigger?.focus();
         }
     });
-    document.getElementById('feedback-filter').addEventListener('change', renderFeedbackList);
+    document.getElementById('feedback-filter').addEventListener('change', () => loadAdminFeedbacks());
     document.getElementById('withdrawal-filter').addEventListener('change', renderWithdrawals);
     const appearance = document.querySelector('.appearance-trigger-admin');
     if (appearance) {
@@ -360,6 +360,7 @@ function switchTab(name, trigger = null) {
     const next = view?.id.slice(4) || tab;
 
     if (next !== 'users') AdminOverview.stop();
+    if (next !== 'feedback') ++feedbackRequest;
     if (next !== 'forecast') AdminForecast.stop();
     if (next !== 'config') {
         stopUrpConfigTimers();
@@ -2818,38 +2819,69 @@ async function deleteAnnouncement(id) {
 
 // ==================== 反馈管理 ====================
 let currentReplyFeedbackId = null;
+let feedbackDialog = 0;
 
-let feedbackItems = null;
 let feedbackRequest = 0;
-async function loadAdminFeedbacks() {
-    const request = ++feedbackRequest;
+
+async function loadAdminFeedbacks(cursor = null, more = null) {
+    const request = more ? feedbackRequest : ++feedbackRequest;
+    const session = adminSession;
     const list = document.getElementById('feedback-list');
-    feedbackItems = null;
-    list.innerHTML = '<div class="loading">加载中...</div>';
+    const filter = document.getElementById('feedback-filter').value;
+    if (more) {
+        more.disabled = true;
+        more.textContent = '加载中...';
+    } else {
+        list.innerHTML = '<div class="loading">加载中...</div>';
+    }
     try {
-        const response = await adminFetch('/api/admin/feedback');
+        const query = new URLSearchParams({ page_size: 20, filter });
+        if (cursor) query.set('cursor', cursor);
+        const response = await adminFetch('/api/admin/feedback?' + query);
         const data = await response.json();
-        if (request !== feedbackRequest) return;
+        if (request !== feedbackRequest || session !== adminSession) return;
         if (!response.ok || !data.success || !Array.isArray(data.feedbacks)) throw new Error();
-        const lastTime = item => item.replies?.at(-1)?.create_time || item.create_time || '';
-        feedbackItems = data.feedbacks.sort((a,b) => lastTime(b).localeCompare(lastTime(a)));
-        renderFeedbackList();
+        let items = data.feedbacks;
+        const pending = filter === 'pending';
+        // 兼容滚动发布中仍返回完整列表的旧服务端。
+        if (!('next' in data)) {
+            const lastTime = item => item.replies?.at(-1)?.create_time || item.create_time || '';
+            items.sort((a, b) => lastTime(b).localeCompare(lastTime(a)));
+            data.unknown = items.some(item => item.needs_reply == null);
+            if (pending) items = items.filter(item => item.needs_reply === true);
+        }
+        if (more) {
+            more.remove();
+            items = items.filter(item => !document.getElementById('admin-feedback-' + item.id));
+        } else if (!items.length) {
+            list.textContent = pending && data.unknown ? '部分反馈状态未知，请查看全部反馈。'
+                : pending ? '暂无待跟进反馈' : '暂无反馈';
+            return;
+        }
+        const cards = displayAdminFeedbacks(items, Boolean(more));
+        let button;
+        if (data.next) {
+            button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'btn-secondary feedback-more';
+            button.textContent = '加载更多反馈';
+            button.addEventListener('click', () => loadAdminFeedbacks(data.next, button));
+            list.append(button);
+        }
+        if (more) (cards[0] || button || list.lastElementChild)?.focus();
     } catch {
-        if (request === feedbackRequest) list.textContent = '加载失败，请刷新重试。';
+        if (request !== feedbackRequest || session !== adminSession) return;
+        if (more) {
+            more.disabled = false;
+            more.textContent = '重新加载更多反馈';
+            showAdminToast('加载失败，请重试', 'error');
+        } else {
+            list.textContent = '加载失败，请刷新重试。';
+        }
     }
 }
 
-function renderFeedbackList() {
-    if (!feedbackItems) return;
-    const pending = document.getElementById('feedback-filter').value === 'pending';
-    const items = pending ? feedbackItems.filter(item => item.needs_reply === true) : feedbackItems;
-    if (items.length) return displayAdminFeedbacks(items);
-    const empty = pending && feedbackItems.some(item => item.needs_reply == null)
-        ? '部分反馈状态未知，请查看全部反馈。' : pending ? '暂无待跟进反馈' : '暂无反馈';
-    document.getElementById('feedback-list').textContent = empty;
-}
-
-function displayAdminFeedbacks(feedbacks) {
+function displayAdminFeedbacks(feedbacks, append = false) {
     const listDiv = document.getElementById('feedback-list');
     const element = (tag, className = '', text = null) => {
         const node = document.createElement(tag);
@@ -2857,8 +2889,52 @@ function displayAdminFeedbacks(feedbacks) {
         if (text !== null) node.textContent = text;
         return node;
     };
+    function replyRows(id, data) {
+        const replies = data.replies || [];
+        const offset = Math.max(0, (data.reply_count || 0) - replies.length);
+        const rows = [];
+        if (offset && replies.length) {
+            const earlier = element('button', 'btn-secondary feedback-more', `查看更早回复（${offset} 条）`);
+            earlier.type = 'button';
+            earlier.addEventListener('click', async () => {
+                const generation = feedbackRequest;
+                const session = adminSession;
+                earlier.disabled = true;
+                const label = earlier.textContent;
+                earlier.textContent = '加载中...';
+                try {
+                    const response = await adminFetch(`/api/admin/feedback/${id}/replies?before=${replies[0].id}&page_size=20`);
+                    const part = await response.json();
+                    if (generation !== feedbackRequest || session !== adminSession || !earlier.isConnected) return;
+                    if (!response.ok || !part.success || !part.replies?.length) throw new Error();
+                    const nodes = replyRows(id, part);
+                    earlier.replaceWith(...nodes);
+                    nodes.find(row => row.classList.contains('thread-reply'))?.focus();
+                } catch {
+                    if (generation !== feedbackRequest || session !== adminSession) return;
+                    earlier.disabled = false;
+                    earlier.textContent = label;
+                    showAdminToast('加载失败，请重试', 'error');
+                }
+            });
+            rows.push(earlier);
+        }
+        replies.forEach((reply, index) => {
+            const row = element('div', 'thread-reply' + (reply.username === '管理员' ? ' admin-reply' : ''));
+            const heading = element('div', 'reply-meta');
+            heading.append(element('span', 'reply-floor', `${offset + index + 2}楼`),
+                element('strong', 'reply-author', reply.username ?? ''),
+                element('span', 'reply-time', new Date(reply.create_time).toLocaleString('zh-CN')));
+            row.append(heading, element('div', 'reply-text', reply.content ?? ''));
+            row.tabIndex = -1;
+            rows.push(row);
+        });
+        return rows;
+    }
     const cards = feedbacks.map(fb => {
         const card = element('div', 'announcement-card');
+        card.id = 'admin-feedback-' + fb.id;
+        card.tabIndex = -1;
         const header = element('div', 'announcement-header');
         header.append(element('h3', '', fb.username ?? ''), element('span',
             `announcement-status ${fb.visibility === 'public' ? 'active' : 'inactive'}`,
@@ -2867,15 +2943,7 @@ function displayAdminFeedbacks(feedbacks) {
         content.append(element('strong', 'reply-floor', '1楼'), element('div', 'reply-text', fb.content ?? ''));
         if (fb.needs_reply === true) header.append(element('span', 'feedback-pending', '待跟进'));
         card.append(header, content);
-        (fb.replies || []).forEach((reply, index) => {
-            const row = element('div', 'thread-reply' + (reply.username === '管理员' ? ' admin-reply' : ''));
-            const heading = element('div', 'reply-meta');
-            heading.append(element('span', 'reply-floor', `${index + 2}楼`),
-                element('strong', 'reply-author', reply.username ?? ''),
-                element('span', 'reply-time', new Date(reply.create_time).toLocaleString('zh-CN')));
-            row.append(heading, element('div', 'reply-text', reply.content ?? ''));
-            card.append(row);
-        });
+        card.append(...replyRows(fb.id, fb));
         const footer = element('div', 'announcement-footer');
         const actions = element('div', 'announcement-actions');
         const replyButton = element('button', 'edit-btn', '回复');
@@ -2888,10 +2956,13 @@ function displayAdminFeedbacks(feedbacks) {
         card.append(footer);
         return card;
     });
-    listDiv.replaceChildren(...cards);
+    if (append) listDiv.append(...cards);
+    else listDiv.replaceChildren(...cards);
+    return cards;
 }
 
 function showFeedbackReplyModal(feedbackId, content) {
+    ++feedbackDialog;
     currentReplyFeedbackId = feedbackId;
     const original = document.createElement('p');
     original.className = 'reply-text';
@@ -2909,6 +2980,15 @@ function closeFeedbackReplyModal() {
     currentReplyFeedbackId = null;
 }
 
+async function refreshFeedbackAfterChange() {
+    const session = adminSession;
+    const generation = feedbackRequest + 1;
+    await loadAdminFeedbacks();
+    if (feedbackRequest === generation && session === adminSession && !adminModalState.activeModal) {
+        (document.querySelector('#feedback-list .announcement-card') || document.getElementById('feedback-filter')).focus();
+    }
+}
+
 async function handleFeedbackReplySubmit(event) {
     event.preventDefault();
 
@@ -2919,6 +2999,12 @@ async function handleFeedbackReplySubmit(event) {
         return;
     }
 
+    const submit = event.currentTarget.querySelector('[type="submit"]');
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const dialog = feedbackDialog;
+    const generation = feedbackRequest;
+    const session = adminSession;
     try {
         const response = await adminFetch(`/api/admin/feedback/${currentReplyFeedbackId}/reply`, {
             method: 'POST',
@@ -2929,17 +3015,21 @@ async function handleFeedbackReplySubmit(event) {
         });
 
         const data = await response.json();
+        if (dialog !== feedbackDialog || generation !== feedbackRequest || session !== adminSession) return;
 
         if (data.success) {
             showAdminToast('回复成功', 'success');
             closeFeedbackReplyModal();
-            loadAdminFeedbacks();
+            await refreshFeedbackAfterChange();
         } else {
             showAdminToast(data.message || '回复失败', 'error');
         }
     } catch (error) {
+        if (dialog !== feedbackDialog || generation !== feedbackRequest || session !== adminSession) return;
         console.error('回复反馈失败:', error);
         showAdminToast('网络错误，请重试', 'error');
+    } finally {
+        submit.disabled = false;
     }
 }
 
@@ -2948,20 +3038,24 @@ async function deleteAdminFeedback(id) {
         return;
     }
 
+    const generation = feedbackRequest;
+    const session = adminSession;
     try {
         const response = await adminFetch(`/api/admin/feedback/${id}`, {
             method: 'DELETE',
         });
 
         const data = await response.json();
+        if (generation !== feedbackRequest || session !== adminSession) return;
 
         if (data.success) {
             showAdminToast('反馈删除成功', 'success');
-            loadAdminFeedbacks();
+            await refreshFeedbackAfterChange();
         } else {
             showAdminToast(data.message || '删除失败', 'error');
         }
     } catch (error) {
+        if (generation !== feedbackRequest || session !== adminSession) return;
         console.error('删除反馈失败:', error);
         showAdminToast('网络错误，请重试', 'error');
     }

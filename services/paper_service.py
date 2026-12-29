@@ -6,9 +6,10 @@ import os
 import re
 import sqlite3
 import subprocess
+import tempfile
 import time
 import unicodedata
-from contextlib import contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 
 from database import get_db
@@ -17,6 +18,7 @@ from services.user_service import binding_is_current
 
 BEIJING = timezone(timedelta(hours=8))
 CHUNK_SIZE = 512 * 1024
+DOWNLOAD_MEMORY_LIMIT = 1024 * 1024
 MAX_PENDING = 5
 MAX_DAILY = 10
 REPORT_BATCH = 5
@@ -265,28 +267,52 @@ def submit(user, data, upload):
         return _personal(_get(conn, paper_id))
 
 
-def _read_pdf(conn, row):
-    # 在读取快照内拼好文件后立即释放数据库连接，慢速客户端下载不持锁。
-    output = io.BytesIO()
+def _check_pdf(conn, row, output=None):
+    # SQLite 已按行读取。MySQL 默认游标会一次缓存所有 BLOB，须使用无缓冲游标。
+    sql = 'SELECT chunk_no, payload FROM exam_paper_chunks WHERE paper_id = ? ORDER BY chunk_no'
+    params = (row['id'],)
+    chunks = (closing(conn.execute(sql, params)) if isinstance(conn, sqlite3.Connection)
+              else conn.stream(sql, params))
     digest = hashlib.sha256()
-    chunks = conn.execute('SELECT payload FROM exam_paper_chunks WHERE paper_id = ? ORDER BY chunk_no',
-                          (row['id'],))
-    while chunk := chunks.fetchone():
-        digest.update(chunk['payload'])
-        output.write(chunk['payload'])
-    if (not output.tell() or output.tell() != row['file_size']
-            or digest.hexdigest() != row['content_sha256']):
+    size = 0
+    with chunks as cursor:
+        for number, chunk in enumerate(cursor):
+            payload = chunk['payload']
+            size += len(payload)
+            if not payload or chunk['chunk_no'] != number or size > row['file_size']:
+                raise PaperError('FILE_UNAVAILABLE', '试卷文件不完整，请联系管理员。', 503)
+            digest.update(payload)
+            if output is not None and output.write(payload) != len(payload):
+                raise OSError('试卷文件写入不完整')
+    if not size or size != row['file_size'] or digest.hexdigest() != row['content_sha256']:
         raise PaperError('FILE_UNAVAILABLE', '试卷文件不完整，请联系管理员。', 503)
-    output.seek(0)
-    return output
+
+
+def discard_download(output):
+    # 仅用于失败后的清理，关闭时的 I/O 错误不能覆盖原异常。
+    with suppress(OSError):
+        output.close()
 
 
 def download(user, paper_id, *, admin=False):
-    with _transaction(user) as (conn, _):
-        row = _get(conn, paper_id)
-        if row['status'] != 'published' and not (admin and row['status'] == 'pending'):
-            raise _not_found()
-        return _read_pdf(conn, row), _download_name(row['title'])
+    # 校验、写入及事务提交全部成功后才把文件移交给响应，慢速下载不占用连接。
+    with ExitStack() as cleanup:
+        with _transaction(user) as (conn, _):
+            row = _get(conn, paper_id)
+            if row['status'] != 'published' and not (admin and row['status'] == 'pending'):
+                raise _not_found()
+            name = _download_name(row['title'])
+            size = row['file_size']
+            try:
+                # 分块已足够大。直接写入可及时发现磁盘空间不足，避免关闭时重复刷写尾块。
+                output = io.BytesIO() if size <= DOWNLOAD_MEMORY_LIMIT else tempfile.TemporaryFile(buffering=0)
+                cleanup.callback(discard_download, output)
+                _check_pdf(conn, row, output)
+                output.seek(0)
+            except OSError:
+                raise PaperError('FILE_UNAVAILABLE', '暂时无法读取试卷，请稍后重试。', 503) from None
+        cleanup.pop_all()
+        return output, name, size
 
 
 def _retire(conn, row, status, now, reason=None):
@@ -353,7 +379,7 @@ def review(admin_user, paper_id, data):
         else:
             title, course, year = _metadata(data)
             if action == 'publish':
-                _read_pdf(conn, row).close()
+                _check_pdf(conn, row)
             conn.execute('''UPDATE exam_papers SET status = 'published', title = ?, course = ?,
                             exam_year = ?, published_at = COALESCE(published_at, ?),
                             updated_at = ?, version = version + 1 WHERE id = ?''',

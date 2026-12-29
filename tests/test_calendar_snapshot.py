@@ -3,12 +3,13 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 from flask import Flask
 from routes import data_routes
-from services import urp_service
+from services import calendar_snapshot, exam_cache_service, urp_service
 
 
 class CalendarSnapshotTests(unittest.TestCase):
@@ -107,6 +108,99 @@ class CalendarSnapshotTests(unittest.TestCase):
         with patch('builtins.print'):
             for kind in tokens:
                 self.assertNotIn('version', self.read(kind))
+
+    def test_confirmed_empty_exam_cache_and_missing_or_broken_files_are_distinct(self):
+        path = self.folder / 'exams.json'
+        for valid in ({}, [], {'1': [], '2': []}):
+            self.write('exams', valid)
+            with self.subTest(valid=valid):
+                result = self.read('exams')
+                self.assertTrue(result['empty_verified'])
+                self.assertEqual(result['exams'], [])
+                self.assertTrue(self.read('exams', result['version'])['unchanged'])
+                with patch.dict(self.user, temporary=True):
+                    self.assertTrue(self.read('exams')['empty_verified'])
+        for content in (None, b'{', b'null', b'{"1": {}}', b'{"1": [null]}', b'{"invalid": []}',
+                        b'[null]', b'{"1": [{}]}'):
+            if content is None:
+                path.unlink()
+            else:
+                path.write_bytes(content)
+            with self.subTest(content=content), patch('builtins.print'):
+                result = self.read('exams')
+                self.assertFalse(result.get('empty_verified'))
+                self.assertEqual(result['exams'], [])
+                self.assertNotIn('version', result)
+
+    def test_newer_daily_marker_must_identify_a_success_or_a_different_generation(self):
+        self.write('exams', {})
+        stat = (self.folder / 'exams.json').stat()
+        semester = exam_cache_service.exam_semester(self.config)
+        today = exam_cache_service.exam_today().isoformat()
+        for value in ({}, {'date': 'broken'}, {'date': '2000-01-01'},
+                      {'retry_at': 'bad', 'before': 'bad'}, {'retry_at': 1, 'before': stat.st_ino},
+                      {'date': today, 'retry_at': 1, 'before': None}, {'retry_at': 1}, {'retry_at': 1, 'before': 'bad'}):
+            with self.subTest(marker=value):
+                self.write('daily_exams', dict(value, semester=semester))
+                result = self.read('exams')
+                self.assertFalse(result['empty_verified'])
+                self.assertNotIn('version', result)
+        for value in ({'date': today}, {'retry_at': 1, 'before': stat.st_ino + 1}, {'retry_at': 1, 'before': None}):
+            self.write('daily_exams', dict(value, semester=semester))
+            self.assertTrue(self.read('exams')['empty_verified'])
+        marker = self.folder / 'daily_exams.json'
+        marker.write_text('broken')
+        os.utime(marker, ns=(stat.st_mtime_ns - 10**9,) * 2)
+        self.assertTrue(self.read('exams')['empty_verified'])
+
+    def test_empty_hit_during_publication_cannot_hide_new_exams(self):
+        self.write('exams', {})
+        token = self.read('exams')['version']
+        failure = self.folder / '.exams.failed'
+        failure.touch()
+        revision = calendar_snapshot._file_revision
+
+        def publish_during_check(path):
+            result = revision(path)
+            if Path(path).name == 'exams.json' and failure.exists():
+                self.write('exams', [{'course':'新考试'}])
+                failure.unlink()
+            return result
+
+        with patch.object(calendar_snapshot, '_file_revision', side_effect=publish_during_check):
+            data = self.read('exams', token)
+        self.assertNotIn('unchanged', data)
+        self.assertEqual(data['exams'], [{'course':'新考试'}])
+
+    def test_unversioned_empty_check_rejects_replaced_file(self):
+        self.write('exams', {})
+
+        def replace(*args, **kwargs):
+            self.write('exams', [{'course': '新考试'}])
+            return True
+
+        with patch.object(exam_cache_service, '_valid_markers', side_effect=replace):
+            self.assertFalse(self.read('exams', None).get('empty_verified'))
+
+    def test_empty_exam_verification_follows_day_failure_and_semester_boundaries(self):
+        self.write('exams', {})
+        version = self.read('exams')['version']
+        for marker in ('.exams.failed', 'daily_exams.json'):
+            flag = self.folder / marker
+            flag.write_text('{}')
+            result = self.read('exams', version)
+            self.assertNotIn('unchanged', result)
+            self.assertFalse(result.get('empty_verified'))
+            flag.unlink()
+        with patch('services.exam_cache_service.exam_today', return_value=(
+                datetime.now(urp_service.CHINA) + timedelta(days=1)).date()):
+            result = self.read('exams', version)
+            self.assertNotIn('unchanged', result)
+            self.assertFalse(result.get('empty_verified'))
+        self.config['semester_cache_reset_at_ns'] = 10**19
+        result = self.read('exams', version)
+        self.assertTrue(result['cache_stale'])
+        self.assertFalse(result.get('empty_verified'))
 
     def test_concurrent_update_during_full_read_and_hit(self):
         original = data_routes.get_exams

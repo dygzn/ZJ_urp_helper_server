@@ -446,11 +446,8 @@ def _calendar_response(user, kind, read):
             payload = read(config)
             if isinstance(payload, tuple):  # 导出自习失败，保留原错误状态码。
                 return payload
-        if unchanged and kind == 'exams':
-            # 单文件原子发布，命中时以本次 stat 为读取点，沿用请求内学期快照。
-            payload['version'] = version
-        elif version:
-            # 课表跨多个文件。并发发布或切换学期时重读一次，不签发可复用版本。
+        if version:
+            # 课表和考试核验都涉及多个文件。并发发布或切换学期时重读一次，不签发可复用版本。
             complete = unchanged or complete_calendar_read(user['username'], payload.get('data', payload))
             latest = get_config(fresh=True)
             if version != calendar_version(user, kind, latest):
@@ -535,14 +532,17 @@ def api_historical_schedule(user):
 @require_binding
 def api_exams(user):
     def read(config):
-        exams = get_exams(user['username'])
-        return {
+        exams = get_exams(user['username'], verify_empty=config)
+        payload = {
             'success': True,
-            'exams': exams,
+            'exams': exams or [],
             'account': user['username'],
             'semester_start': config.get('semester_start', ''),
             'cache_stale': is_calendar_cache_stale(user['username'], 'exams', config),
         }
+        if not exams:
+            payload['empty_verified'] = exams is not None and not payload['cache_stale']
+        return payload
 
     return _calendar_response(user, 'exams', read)
 

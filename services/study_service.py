@@ -1,9 +1,11 @@
 """从收录的原始课表中推算连续自习方案。时间用北京时间当天的分钟数表示。"""
 
 import re
+from bisect import bisect_right
 from collections import defaultdict
 from datetime import datetime
 from functools import lru_cache
+from itertools import accumulate
 
 from services.classroom_service import _index, course_slot, exam_slots, period_minutes, room_identity, room_parts
 from services.personal_schedule_service import CHINA
@@ -30,10 +32,14 @@ def _occupied(mask, clocks):
     return _merge(spans)
 
 
+_FLOOR_CAP = 8
+_FLOOR_UNIT = 100
+
+
 @lru_cache(maxsize=4096)
 def _number(room):
     match = re.search(r'([0-9]{3,4})(?![0-9])', room)
-    return divmod(int(match[1]), 100) if match else None
+    return divmod(int(match[1]), _FLOOR_UNIT) if match else None
 
 
 def _distance(a, b):
@@ -47,7 +53,80 @@ def _distance(a, b):
     x, y = _number(a[2]), _number(b[2])
     if not x or not y:
         return 100
-    return 1 + abs(x[1] - y[1]) + min(8, abs(x[0] - y[0])) * 100
+    return 1 + abs(x[1] - y[1]) + min(_FLOOR_CAP, abs(x[0] - y[0])) * _FLOOR_UNIT
+
+
+def _room_profile(points):
+    """楼层代价固定时，房号 x 到 y 的最优前驱只需比较左右各一个。"""
+    points.sort()
+    numbers = [x for x, _ in points]
+    # x <= y 时最小化 cost - x，x > y 时最小化 cost + x。保留完整同分顺序。
+    left = list(accumulate(((r[0] - x, *r[1:]) for x, r in points), min))
+    right = list(accumulate(((r[0] + x, *r[1:]) for x, r in reversed(points)), min))
+
+    def candidates(y):
+        split = bisect_right(numbers, y)
+        if split:
+            yield left[split - 1][-1]
+        if split < len(numbers):
+            yield right[-1 - split][-1]
+
+    return min(rank[0] for _, rank in points), candidates
+
+
+class _TransferIndex:
+    """同一换室时刻共享前驱索引，只筛选可能最优的前驱，最终仍按 _distance 计分。"""
+    def __init__(self, paths, locations):
+        self.items = list(paths.items())
+        self.best = {}
+        groups = defaultdict(list)
+        for i, (name, state) in enumerate(self.items):
+            room = locations[name]
+            # 序号对应原有 dict 的遍历顺序，不能用路径或教室名代替。
+            rank = (*state[:3], i)
+            number = _number(room[2])
+            keys = [room[:1], room[:2], room]
+            if not number:
+                keys.append((*room[:2], None))
+            for key in keys:
+                if key not in self.best or rank < self.best[key]:
+                    self.best[key] = rank
+            if not room[1] or not number:
+                continue
+            floor, x = number
+            groups[room[:2], floor].append((x, rank))
+            groups[room[:2], None].append((x, rank))
+        self.profiles = {key: _room_profile(points) for key, points in groups.items()}
+        self.by_target_floor = {}
+
+    def _floors(self, zone, floor):
+        # min(楼差, 上限) 可拆成整栋统一按上限计分，以及未封顶的各楼层。
+        # 整栋最优若来自近楼层，按实际楼差重算只会更优。
+        cost, profile = self.profiles[zone, None]
+        bounds = [(cost + _FLOOR_CAP * _FLOOR_UNIT, profile)]
+        for f in range(floor - _FLOOR_CAP + 1, floor + _FLOOR_CAP):
+            if (zone, f) in self.profiles:
+                cost, profile = self.profiles[zone, f]
+                bounds.append((cost + abs(floor - f) * _FLOOR_UNIT, profile))
+        # 末两位房号的距离最多 99，无法抵消多出的一整层代价。
+        limit = min(cost for cost, _ in bounds) + _FLOOR_UNIT
+        return [profile for cost, profile in bounds if cost < limit]
+
+    def candidates(self, target):
+        # 跨楼、无房号和同址分别是固定代价。同校区最优若就在目标楼内，
+        # 实际代价只会更低，因此无需再选一个别楼的前驱。
+        zone = target[:2]
+        keys = [target[:1], target]
+        number = _number(target[2])
+        keys.append((*zone, None) if number else zone)
+        indices = {self.best[k][-1] for k in keys if k in self.best}
+        if number and (zone, None) in self.profiles:
+            floor, y = number
+            if (zone, floor) not in self.by_target_floor:
+                self.by_target_floor[zone, floor] = self._floors(zone, floor)
+            for profile in self.by_target_floor[zone, floor]:
+                indices.update(profile(y))
+        return (self.items[i] for i in sorted(indices))
 
 
 def _transfer(windows, locations, start, end, before, after):
@@ -58,19 +137,20 @@ def _transfer(windows, locations, start, end, before, after):
     for at in sorted({start, *(stop for _, stop, _ in windows if stop < end)}):
         if at not in paths:
             continue
-        for begin, stop, name in windows:
-            if not begin <= at < stop:
-                continue
+        targets = [(stop, name) for begin, stop, name in windows if begin <= at < stop]
+        # 只有两侧都较多时才值得建立索引。首段和可选去处很少的时刻直接枚举。
+        index = _TransferIndex(paths[at], locations) if len(paths[at]) > 16 and len(targets) > 8 else None
+        for stop, name in targets:
             target = locations[name]
             best = paths[stop].get(name)
-            for previous, (cost, count, first_stop, path) in paths[at].items():
+            predecessors = index.candidates(target) if index else paths[at].items()
+            onward = _distance(target, after) if stop == end else 0
+            for previous, (cost, count, first_stop, path) in predecessors:
                 origin = locations[previous] if previous else before
                 if previous and (origin[0] != target[0] or
                                  (not target[0] and (not target[1] or target[1] != origin[1]))):
                     continue
-                score = cost + _distance(origin, target)
-                if stop == end:
-                    score += _distance(target, after)
+                score = cost + _distance(origin, target) + onward
                 # 距离相等时优先少换教室、尽量延长首段。
                 rank = (score, count + 1, first_stop if count else -stop)
                 if best is None or rank < best[:3]:

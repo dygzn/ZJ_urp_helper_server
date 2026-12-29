@@ -3,6 +3,14 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const ui = require('../static/js/ui-ux.js');
 
+test('cached older SPA entry still resolves all three named chat imports', async () => {
+    const original = await import('../static/js/modules/chat.js?v=2');
+    const indicators = await import('../static/js/modules/chat-indicators.js');
+    assert.equal(original.initializeChatIndicators, indicators.initializeChatIndicators);
+    assert.equal(typeof original.mountChat, 'function');
+    assert.equal(typeof original.unmountChat, 'function');
+});
+
 test('chat visitors receive a login gate and the mobile primary navigation has four entries', () => {
     assert.equal(ui.getGuestAccessCopy('chat').title, '公共聊天室需要登录教务账号');
     const html = readFileSync(new URL('../templates/index.html', 'file://' + __filename), 'utf8');
