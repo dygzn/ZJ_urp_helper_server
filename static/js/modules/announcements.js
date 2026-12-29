@@ -116,7 +116,10 @@ async function pollIndicators({ controller, chat, announcements, feedback, loadI
     const device = announcementDeviceId();
     const headers = { 'X-Device-ID': device };
     if (announcements) headers['X-Announcement-Summary'] = '1';
-    if (feedback) headers['X-Feedback-Summary'] = '1';
+    if (feedback) {
+        headers['X-Feedback-Summary'] = '1';
+        headers['X-Feedback-Account'] = encodeURIComponent(feedback.account);
+    }
     const options = { headers, cache: 'no-store', signal };
     const stillCurrent = () => !signal.aborted && !indicatorsHidden() && device === getDeviceId();
     let readCount = locallyReadAnnouncementIds.size;

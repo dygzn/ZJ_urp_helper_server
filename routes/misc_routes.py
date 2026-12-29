@@ -2,6 +2,7 @@
 公告、反馈、主题路由
 """
 import re
+from urllib.parse import unquote
 from datetime import datetime
 from flask import Blueprint, request, jsonify, current_app
 from database import get_db
@@ -197,6 +198,14 @@ def announcement_summary():
     return summary
 
 
+def _feedback_binding_current(conn, user, *, write=False):
+    # 请求到达前设备可能已换号。客户端账号只用于拒绝旧页面，不能作为授权依据。
+    expected = request.headers.get('X-Feedback-Account')
+    if expected is not None and unquote(expected) != user['username']:
+        return False
+    return feedback_service.binding_current(conn, user, write=write)
+
+
 def feedback_indicator_summary():
     """仅供显式请求的站内摘要使用。身份来自设备绑定，与公告的访客可见性分开。"""
     try:
@@ -204,7 +213,7 @@ def feedback_indicator_summary():
         if not user:
             return {'success': False, 'code': 'AUTH_EXPIRED'}
         with get_db() as conn:
-            if not feedback_service.binding_current(conn, user):
+            if not _feedback_binding_current(conn, user):
                 return {'success': False, 'code': 'AUTH_EXPIRED'}
             return feedback_service.unread_summary(conn, user['username'])
     except Exception as error:
@@ -283,7 +292,7 @@ def _feedback_auth_expired():
 def _feedback_page(reader, *args, verify_user=None, **kwargs):
     try:
         with get_db() as conn:
-            if verify_user and not feedback_service.binding_current(conn, verify_user):
+            if verify_user and not _feedback_binding_current(conn, verify_user):
                 return _feedback_auth_expired()
             result = reader(conn, request.args, *args, **kwargs)
     except feedback_service.InvalidPage:
@@ -310,7 +319,7 @@ def handle_feedback(user):
 
         created = datetime.now().isoformat()
         with get_db() as conn:
-            if not feedback_service.binding_current(conn, user, write=True):
+            if not _feedback_binding_current(conn, user, write=True):
                 return _feedback_auth_expired()
             cursor = conn.execute('''
                 INSERT INTO feedbacks (device_id, username, content, visibility, create_time)
@@ -333,7 +342,7 @@ def handle_feedback(user):
     username = user['username']
 
     with get_db() as conn:
-        if not feedback_service.binding_current(conn, user):
+        if not _feedback_binding_current(conn, user):
             return _feedback_auth_expired()
         # 旧页面仍可读取完整列表。按与分页、详情一致的精确账号和可见性规则过滤。
         own, params = feedback_service.owner_match(conn, username)
@@ -386,7 +395,7 @@ def handle_feedback(user):
 @require_binding(auth_error=True)
 def get_unread_feedback_reply(user):
     with get_db() as conn:
-        if not feedback_service.binding_current(conn, user):
+        if not _feedback_binding_current(conn, user):
             return _feedback_auth_expired()
         data = feedback_service.unread_reply(conn, user['username'])
     return jsonify(success=True, **data), 200, {'Cache-Control': 'private, no-store'}
@@ -400,7 +409,7 @@ def mark_feedback_reply_read(feedback_id, user):
     if type(reply_id) is not int or not 1 <= reply_id < 2**63:
         return jsonify(success=False, message='回复编号无效'), 400
     with get_db() as conn:
-        if not feedback_service.binding_current(conn, user, write=True):
+        if not _feedback_binding_current(conn, user, write=True):
             return _feedback_auth_expired()
         summary = feedback_service.mark_reply_read(conn, user['username'], feedback_id, reply_id)
     if summary is None:
@@ -430,7 +439,7 @@ def user_reply_feedback(feedback_id, user):
         return jsonify({'success': False, 'message': '回复内容不能为空'})
 
     with get_db() as conn:
-        if not feedback_service.binding_current(conn, user, write=True):
+        if not _feedback_binding_current(conn, user, write=True):
             return _feedback_auth_expired()
         error = feedback_service.save_reply(conn, feedback_id, content, user=user)
         if error:

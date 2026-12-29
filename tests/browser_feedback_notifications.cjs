@@ -77,6 +77,9 @@ async function check(browser, width, chat) {
         if (pathname.startsWith('/static/')) return route.fulfill({path:path.join(root, pathname)});
         const send = data => route.fulfill({json:{success:true, ...data}});
         const headers = req.headers();
+        if (pathname.startsWith('/api/feedback') || headers['x-feedback-summary'] === '1') {
+            assert.equal(headers['x-feedback-account'], encodeURIComponent(old.username));
+        }
         if (['/api/chat/unread','/api/announcements'].includes(pathname)) {
             const payload = {data:{enabled:true, viewer_key:'offline', latest_id:chat ? 3 : 0},
                 announcement_summary:{success:true, unread_count:news, preview:null}};

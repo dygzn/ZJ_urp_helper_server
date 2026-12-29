@@ -119,7 +119,8 @@ async function feedbackJson(url, body, withSummary = false) {
     try {
         const response = await operation.fetch(url, {
             cache: 'no-store',
-            headers: { 'X-Device-ID': identity.device, ...(body && { 'Content-Type': 'application/json' }),
+            headers: { 'X-Device-ID': identity.device, 'X-Feedback-Account': encodeURIComponent(identity.account),
+                ...(body && { 'Content-Type': 'application/json' }),
                 ...(withSummary && { 'X-Feedback-Summary': '1' }) },
             ...(body && { method: 'POST', body: JSON.stringify(body) }),
         });

@@ -194,6 +194,31 @@ class FeedbackNotifications(unittest.TestCase):
                     self.assertNotIn('私密', response.text)
         self.assertEqual(counts(), before)
 
+    def test_old_tab_cannot_read_or_post_after_rebind_before_request_arrives(self):
+        self.post(3, content='新账号的私密答复')
+        rid = self.current('other')['reply']['id']
+        with get_db() as db:
+            db.execute("UPDATE users SET username='bob' WHERE device_id='one'")
+        stale = {'X-Device-ID': 'one', 'X-Feedback-Account': 'Alice'}
+        for path in ('/api/feedback', '/api/feedback?page_size=1', '/api/feedback/3/replies', '/api/feedback/unread'):
+            response = self.client.get(path, headers=stale)
+            self.assertEqual(response.status_code, 401, path)
+            self.assertEqual(response.json['code'], 'AUTH_EXPIRED')
+            self.assertNotIn('新账号的私密答复', response.text)
+        for path, body in [('/api/feedback', {'content': '旧标签的草稿'}),
+                           ('/api/feedback/2/reply', {'content': '旧标签的回复'}),
+                           ('/api/feedback/3/read', {'reply_id': rid})]:
+            self.assertEqual(self.client.post(path, headers=stale, json=body).status_code, 401, path)
+        for path in ('/api/announcements', '/api/chat/unread'):
+            response = self.client.get(path, headers={**stale, 'X-Feedback-Summary': '1', 'X-Announcement-Summary': '1'})
+            self.assertEqual(response.json['feedback_summary'], {'success': False, 'code': 'AUTH_EXPIRED'})
+            self.assertTrue(response.json['announcement_summary']['success'])
+        self.assertEqual(self.summary('other')['unread_count'], 1)
+        self.assertEqual(self.summary('two')['unread_count'], 0)
+        self.assertEqual(len(self.client.get('/api/feedback', headers={'X-Device-ID': 'one'}).json['my_feedbacks']), 1)
+        self.assertTrue(self.client.get('/api/feedback/unread', headers={
+            'X-Device-ID': 'one', 'X-Feedback-Account': '%62ob'}).json['success'])
+
     def test_temporary_session_tracks_the_account_not_the_device(self):
         self.post()
         with get_db() as db:
