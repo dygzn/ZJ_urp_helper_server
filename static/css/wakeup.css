@@ -24,6 +24,7 @@
     h2 { font-size: 15px; margin-bottom: 4px; }
     p { text-wrap: pretty; }
     .confirmation, .sheet {
+        box-shadow: var(--ui-shadow-panel);
         border: 1px solid var(--ui-line);
         border-radius: var(--ui-radius);
         background: var(--ui-surface);

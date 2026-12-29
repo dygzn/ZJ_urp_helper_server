@@ -97,7 +97,9 @@
     border-radius: var(--ui-radius, 12px);
     background: var(--ui-surface);
     min-width: 0;
+    box-shadow: var(--ui-shadow-panel);
 }
+.cs-card:has(.cs-tabs:not([hidden])) { gap: 8px; padding-bottom: 4px; }
 
 .cs-context-row {
     display: flex;
@@ -156,40 +158,34 @@
     min-width: 0;
 }
 
+/* 分类来自教务系统。窄屏换行显示，不让最后一项卡在屏幕外。 */
 .cs-tabs {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    overflow-x: auto;
-    padding-bottom: 2px;
-    scrollbar-width: thin;
+    align-items: stretch;
+    flex-wrap: wrap;
+    gap: 4px 24px;
 }
-
 .cs-tab-btn {
-    flex: 0 0 auto;
-    min-height: 44px;
-    padding: 8px 14px;
-    border: 1px solid var(--ui-line);
-    border-radius: var(--ui-radius-sm, 8px);
-    background: var(--ui-surface);
-    color: var(--ui-ink);
-    font-family: inherit;
-    font-size: 14px;
-    font-weight: 500;
+    position: relative;
+    min-height: var(--ui-control-height);
+    min-width: 0;
+    padding: 6px 2px;
+    border: 0;
+    background: transparent;
+    color: var(--ui-muted);
+    font: 550 14px/1.4 var(--ui-font);
     cursor: pointer;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
 }
-
-.cs-tab-btn:hover {
-    background: var(--ui-surface-soft);
-    border-color: var(--ui-control-hover-line, var(--ui-control-line));
-}
-
-.cs-tab-btn[aria-selected="true"] {
-    background: var(--ui-accent-soft);
-    border-color: var(--ui-accent);
-    color: var(--ui-accent);
-    font-weight: 650;
+.cs-tab-btn:hover, .cs-tab-btn[aria-selected="true"] { color: var(--ui-accent); }
+.cs-tab-btn[aria-selected="true"] { font-weight: 680; }
+.cs-tab-btn[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 2px 0;
+    height: 3px;
+    border-radius: 3px;
+    background: currentColor;
 }
 
 .cs-feedback {
@@ -288,7 +284,7 @@
 
 .cs-server-filter {
     border-top: 1px solid var(--ui-line);
-    padding-top: 12px;
+    padding-top: 6px;
 }
 
 .cs-server-filter summary {
@@ -302,6 +298,17 @@
     cursor: pointer;
 }
 
+.cs-server-filter summary::-webkit-details-marker { display: none; }
+.cs-server-filter summary::after {
+    content: "";
+    width: 7px;
+    height: 7px;
+    margin: 0 0 3px 3px;
+    border: solid var(--ui-muted);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+}
+.cs-server-filter[open] summary::after { margin-bottom: -3px; transform: rotate(225deg); }
 .cs-server-filter-form {
     display: grid;
     gap: 12px;
@@ -675,6 +682,8 @@
         padding: 14px;
     }
 
+    .cs-tabs { gap: 4px clamp(6px, 2.6vw, 18px); }
+    .cs-tab-btn { padding-inline: 1px; }
     .cs-head-actions {
         width: 100%;
         justify-content: space-between;
@@ -718,6 +727,10 @@
     }
 }
 
+@media (max-width: 359px) {
+    .cs-tab-btn { font-size: 13px; }
+    .cs-tabs { column-gap: 6px; }
+}
 @media (prefers-reduced-motion: reduce) {
     .cs-course-item {
         transition: none;

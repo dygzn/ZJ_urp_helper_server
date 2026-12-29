@@ -13,6 +13,7 @@
         border: 1px solid var(--ui-line);
         border-radius: var(--ui-radius);
         background: var(--ui-surface);
+        box-shadow: var(--ui-shadow-panel);
     }
     .grade-trend-total {
         background: var(--gw-tint);
@@ -81,6 +82,13 @@
         display: none;
     }
     .grade-trend-column .join-narrow { display: block; }
+    .grade-trend-column polygon {
+        stroke: none;
+        fill: var(--ui-accent);
+        opacity: .08;
+        -webkit-mask-image: linear-gradient(black, transparent);
+        mask-image: linear-gradient(black, transparent);
+    }
     .grade-trend-term, .grade-trend-courses {
         appearance: none;
         padding: 0;
@@ -123,6 +131,8 @@
     }
     .grade-trend-term[aria-pressed="true"] { color: var(--ui-accent); font-weight: 720; }
     .grade-trend-term[aria-pressed="true"] b { font-weight: inherit; }
+    .grade-trend-plot .grade-trend-term span { padding: 3px 5px; border-radius: 6px; }
+    .grade-trend-plot .grade-trend-term[aria-pressed="true"] span { background: var(--ui-accent-soft); }
     .grade-trend-term[aria-pressed="true"] i {
         width: 13px;
         height: 13px;
@@ -178,6 +188,32 @@
     }
     @container gpa (min-width: 520px) {
         .grade-trend-plot { grid-template-columns: repeat(var(--term-wide), minmax(0, 1fr)); }
+        .grade-trend-total {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            padding: 22px 0;
+        }
+        .grade-trend-total > div, .grade-trend-total > div:first-child {
+            display: grid;
+            justify-content: center;
+            text-align: center;
+            align-content: start;
+            gap: 8px;
+            padding: 0 8px;
+            margin: 0;
+            border: 0;
+            color: var(--ui-muted);
+            font-size: 14px;
+            font-weight: 480;
+            line-height: 1.35;
+        }
+        .grade-trend-total > div + div { margin: 0; border-inline-start: 1px solid var(--gw-tint-line); }
+        .grade-trend-total > div .gpa-value, .grade-trend-total > div:first-child .gpa-value {
+            font-size: 32px;
+            line-height: 1.2;
+            text-align: center;
+            font-weight: 660;
+        }
         .grade-trend-column .join-narrow { display: none; }
         .grade-trend-column .join-wide { display: block; }
         .grade-trend-term { font-size: 14px; }

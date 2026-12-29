@@ -46,7 +46,8 @@ export function initMobileWorkspaceLayout() {
             : '访客';
         const desktopAccount = document.querySelector?.('.desktop-account');
         if (desktopAccount) {
-            desktopAccount.textContent = loggedIn ? displayName : '登录账号';
+            const label = desktopAccount.querySelector('span') || desktopAccount;
+            label.textContent = loggedIn ? displayName : '登录账号';
             desktopAccount.setAttribute('title', loggedIn ? `当前账号：${displayName}（点击换绑）` : '点击登录教务账号');
         }
         const rebindBtn = document.querySelector?.('.sidebar-footer .rebind-btn');

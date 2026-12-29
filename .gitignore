@@ -70,6 +70,7 @@ Thumbs.db
 !/tests/test_course_selection_ui.js
 !/tests/test_home_events.js
 !/tests/browser_home_agenda.cjs
+!/tests/browser_workspace_layout.cjs
 !/tests/browser_more_hub.cjs
 !/tests/test_home_agenda.py
 !/tests/test_schedule_navigation.js

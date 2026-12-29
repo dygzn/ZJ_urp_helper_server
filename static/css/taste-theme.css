@@ -1,21 +1,21 @@
 /* Theme tokens: light defaults, one dark palette, manual/system selection. */
 @layer themes {
 :where(:root) {
---ui-color-scheme: light;
-        --ui-canvas: #fafafa;
-        --ui-admin-canvas: #fafafa;
+        --ui-color-scheme: light;
+        --ui-canvas: #ffffff;
+        --ui-admin-canvas: #f7f7f6;
         --ui-surface: #ffffff;
-        --ui-surface-soft: #f7f7f8;
-        --ui-surface-quiet: #f0f0f2;
-        --ui-ink: #18181b;
-        --ui-muted: #52525b;
-        --ui-subtle: #71717a;
-        --ui-line: #e4e4e7;
-        --ui-control-line: #c4c4cb;
-        --ui-control-hover-line: #a1a1aa;
-        --ui-accent: #2055a2;
-        --ui-accent-hover: #173e7b;
-        --ui-accent-soft: #e9f0fb;
+        --ui-surface-soft: #f7f7f6;
+        --ui-surface-quiet: #efefed;
+        --ui-ink: #1e1e1d;
+        --ui-muted: #60605e;
+        --ui-subtle: #70706d;
+        --ui-line: #e8e8e6;
+        --ui-control-line: #d2d2ce;
+        --ui-control-hover-line: #a5a5a0;
+        --ui-accent: #20201f;
+        --ui-accent-hover: #383836;
+        --ui-accent-soft: #f4f4f2;
         --ui-on-accent: #ffffff;
         --ui-primary-fill: var(--ui-accent);
         --ui-primary-hover-fill: var(--ui-accent-hover);
@@ -36,8 +36,8 @@
         --ui-course-surface: var(--ui-surface);
         --ui-marker-mix: #ffffff;
         --ui-marker-mix-amount: 0%;
-        --ui-radius: 12px;
-        --ui-radius-sm: 8px;
+        --ui-radius: 16px;
+        --ui-radius-sm: 10px;
         --ui-space-1: 4px;
         --ui-space-2: 8px;
         --ui-space-3: 12px;
@@ -53,13 +53,29 @@
         --ui-control-height: 44px;
         --ui-duration: 160ms;
         --ui-ease: cubic-bezier(.2, .8, .2, 1);
-        --ui-shadow-popover: 0 4px 6px -2px rgb(0 0 0 / 4%), 0 12px 32px -8px rgb(0 0 0 / 12%);
+        --ui-signal: var(--ui-accent);
+        --ui-shadow-panel: none;
+        --ui-shadow-action: 0 1px 2px rgb(0 0 0 / 3%);
+        --ui-shadow-popover: 0 2px 6px rgb(25 25 20 / 5%), 0 14px 38px -8px rgb(25 25 20 / 16%);
         --ui-shadow-dialog: 0 24px 80px -20px rgb(0 0 0 / 24%);
+        --ui-scrim: rgb(22 22 20 / 42%);
         --ui-font: system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
+/* 强调点仅用于标志、日程和未读状态，正文与操作用墨色。 */
+:where(html[data-ui-template="workspace"]) {
+    --ui-signal: #f45a34;
+    --ui-shadow-panel: 0 1px 2px rgb(24 24 22 / 3%), 0 4px 12px -7px rgb(24 24 22 / 5%);
+}
+@media (prefers-contrast: more) {
+    :where(html[data-ui-template="workspace"]) {
+        --ui-line: var(--ui-control-line);
+        --ui-signal: var(--ui-accent);
+    }
+}
+
 :where(:root) {
---ui-dark-color-scheme: dark;
+    --ui-dark-color-scheme: dark;
     --ui-dark-canvas: #000000;
     --ui-dark-admin-canvas: #000000;
     --ui-dark-surface: #121212;
@@ -70,10 +86,10 @@
     --ui-dark-subtle: #aaaaaa;
     --ui-dark-line: #303030;
     --ui-dark-control-line: #555555;
-    --ui-dark-control-hover-line: #93c5fd;
-    --ui-dark-accent: #93c5fd;
-    --ui-dark-accent-hover: #bfdbfe;
-    --ui-dark-accent-soft: #202020;
+    --ui-dark-control-hover-line: #f1f1ef;
+    --ui-dark-accent: #f1f1ef;
+    --ui-dark-accent-hover: #d8d8d5;
+    --ui-dark-accent-soft: #282827;
     --ui-dark-on-accent: #000000;
     --ui-dark-success: #86efac;
     --ui-dark-success-hover: #bbf7d0;

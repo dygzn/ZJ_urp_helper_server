@@ -1,3 +1,9 @@
+# 站点标志
+
+`urp.svg` 中的 `#mark` 是站点原创书页图形。页面引用 64 × 64 的 SVG，书页继承当前文字色，圆点使用 `--ui-signal`。浏览器标签页的独立 SVG 按系统明暗切换书页色。
+
+安装图标沿用同一组路径。导出时使用 `viewBox="-13 -14 90 90"`，在 `#20201f` 实底上用白色书页和 `#f45a34` 圆点。180px 供 Apple 触屏图标使用，192px 与 512px 供 Web 应用清单使用。
+
 # Lucide SVG
 
 来源：https://lucide.dev / https://github.com/lucide-icons/lucide

@@ -43,16 +43,17 @@ function row(paper, mine, open, download, paused) {
     li.append(main);
 
     const actions = node('div', '', 'papers-actions');
-    const add = (label, handler) => {
+    const add = (label, handler, className) => {
         const button = node('button', label, 'btn-secondary');
+        if (className) button.classList.add(className);
         button.type = 'button';
         button.setAttribute('aria-label', label + '《' + paper.title + '》');
         if (label !== '下载') button.setAttribute('aria-haspopup', 'dialog');
         button.addEventListener('click', () => handler(button));
         actions.append(button);
     };
-    if (!mine || paper.status === 'published') add('下载', button => download(paper, button, feedback));
-    if (!mine) add('举报', button => open('report', button, paper, feedback));
+    if (!mine || paper.status === 'published') add('下载', button => download(paper, button, feedback), 'papers-download');
+    if (!mine) add('举报', button => open('report', button, paper, feedback), 'papers-report');
     else if (['pending', 'published'].includes(paper.status)) add('撤回', button => open('withdraw', button, paper));
     else if (!paused && paper.status === 'rejected') add('重新上传', button => open('upload', button, paper));
     if (actions.childElementCount) li.append(actions);

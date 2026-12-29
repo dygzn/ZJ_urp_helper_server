@@ -4,8 +4,10 @@
 
     const storageKey = 'urp_ui_template';
     const colorStorageKey = 'urp_ui_color_mode';
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    const canvasColor = themeMeta?.content || '#ffffff';
     const templates = [
-        { id: 'workspace', name: '清晰工作台', description: '中性灰与品牌蓝，专注教务日常', canvas: '#fafafa' },
+        { id: 'workspace', name: '清晰工作台', description: '黑白与暖灰，突出日程和数据', canvas: canvasColor },
         { id: 'glass', name: '液态玻璃', description: '通透材质，流动高光', canvas: '#e9e7e2' },
         { id: 'paper', name: '纸间书桌', description: '暖纸白与棕墨，像翻开一本笔记', canvas: '#f2eee4' },
         { id: 'garden', name: '苔庭', description: '灰绿与松色，柔和安静', canvas: '#edf1e8' },
@@ -14,8 +16,6 @@
     const choices = templates.map(template => template.id);
     const colorModes = ['light', 'dark', 'system'];
     const root = document.documentElement;
-    const themeMeta = document.querySelector('meta[name="theme-color"]');
-    const canvasColor = themeMeta?.content || '#fafafa';
     const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
 
     function syncMoreAppearance() {
@@ -95,6 +95,10 @@
         button.type = 'button';
         button.className = `appearance-trigger ${className}`;
         button.textContent = '外观';
+        if (className === 'appearance-trigger-header') {
+            const icon = document.querySelector('#more-appearance-trigger svg');
+            if (icon) button.prepend(icon.cloneNode(true));
+        }
         button.setAttribute('aria-haspopup', 'dialog');
         button.setAttribute('aria-controls', 'appearance-dialog');
         container.prepend(button);

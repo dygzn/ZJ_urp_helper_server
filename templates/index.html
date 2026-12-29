@@ -6,7 +6,11 @@
 </aside>
 {%- endmacro %}
 {% macro brand_logo() -%}
-<svg class="urp-logo" viewBox="30 32 72 56" fill="currentColor" aria-hidden="true"><use href="{{ static_versioned('icons/urp.svg') }}#mark"/></svg>
+<svg class="urp-logo" viewBox="0 0 64 64" fill="currentColor" aria-hidden="true"><use href="{{ static_versioned('icons/urp.svg') }}#mark"/></svg>
+{%- endmacro %}
+{% macro account_icon() -%}
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="5" />
+  <path d="M20 21a8 8 0 0 0-16 0" /></svg>
 {%- endmacro %}
 {% macro admin_icon() -%}
 <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M14 17H5" /><path d="M19 7h-9" /><circle cx="17" cy="17" r="3" /><circle cx="7" cy="7" r="3" /></svg>
@@ -37,6 +41,20 @@
 </button>
 {% endfor %}
 {%- endmacro %}
+{% macro qr_icon() -%}
+<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><rect width="5" height="5" x="3" y="3" rx="1" />
+  <rect width="5" height="5" x="16" y="3" rx="1" />
+  <rect width="5" height="5" x="3" y="16" rx="1" />
+  <path d="M21 16h-3a2 2 0 0 0-2 2v3" />
+  <path d="M21 21v.01" />
+  <path d="M12 7v3a2 2 0 0 1-2 2H7" />
+  <path d="M3 12h.01" />
+  <path d="M12 3h.01" />
+  <path d="M12 16v.01" />
+  <path d="M16 12h1" />
+  <path d="M21 12v.01" />
+  <path d="M12 21v-1" /></svg>
+{%- endmacro %}
 {% macro chat_icon() -%}
 <svg class="nav-icon chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#message-square"/></svg>
 {%- endmacro %}
@@ -55,7 +73,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#fafafa">
+    <meta name="theme-color" content="#ffffff">
     <script src="{{ static_versioned('js/appearance.js') }}"></script>
     <script src="{{ static_versioned('js/liquid-glass.js') }}" defer></script>
     <script src="{{ static_versioned('js/mobile-nav.js') }}" defer></script>
@@ -166,9 +184,9 @@
         <header class="header">
             <a class="desktop-only desktop-brand" href="#" onclick="event.preventDefault();openHomeShortcut('home')">{{ brand_logo() }}<span>URP 教务助手</span></a>
             <div id="desktop-navigation" class="desktop-only"></div>
-            <details id="desktop-nav-more" class="desktop-only desktop-menu"><summary id="desktop-more-trigger">更多</summary><div class="desktop-menu-items"><button id="desktop-miniapp-trigger" class="miniapp-menu-trigger btn-secondary" type="button" onclick="openMiniAppDialog()" aria-haspopup="dialog" aria-controls="miniapp-dialog" disabled>微信小程序</button></div></details>
+            <details id="desktop-nav-more" class="desktop-only desktop-menu"><summary id="desktop-more-trigger">更多</summary><div class="desktop-menu-items"><button id="desktop-miniapp-trigger" class="miniapp-menu-trigger btn-secondary" type="button" onclick="openMiniAppDialog()" aria-haspopup="dialog" aria-controls="miniapp-dialog" disabled>{{ qr_icon() }}微信小程序</button></div></details>
             <div id="desktop-member-slot" class="desktop-only desktop-member-slot"></div>
-            <button class="desktop-only desktop-account btn-secondary" type="button" onclick="showRebindDialog()">账号</button>
+            <button class="desktop-only desktop-account btn-secondary" type="button" onclick="showRebindDialog()">{{ account_icon() }}<span>账号</span></button>
             <button id="menu-trigger" class="menu-btn" type="button" onclick="openSidebar()" aria-label="打开导航菜单" aria-controls="sidebar" aria-expanded="false"><span></span><span></span><span></span></button>
             <h1 id="page-title" tabindex="-1">首页</h1>
             {% if ad.enabled %}
@@ -217,8 +235,7 @@
                 </div>
                 <section class="mh-group mh-identity" aria-label="账号与会员">
                     <div class="mh-person">
-                        <span class="mh-avatar" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="5" />
-  <path d="M20 21a8 8 0 0 0-16 0" /></svg></span>
+                        <span class="mh-avatar" aria-hidden="true">{{ account_icon() }}</span>
                         <div class="mh-account-text">
                             <button id="more-account-toggle" type="button" class="mh-id" aria-pressed="false" disabled>
                                 <b id="more-account-name">未登录</b><small id="more-account-visibility" hidden>显示</small>
@@ -270,18 +287,7 @@
                     <h3 id="more-settings-heading">快捷访问</h3>
                     <div class="mh-group mh-access">
                         <button id="more-miniapp-trigger" class="more-row mh-go" type="button" onclick="openMiniAppDialog()" aria-haspopup="dialog" aria-controls="miniapp-dialog" disabled>
-                            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><rect width="5" height="5" x="3" y="3" rx="1" />
-  <rect width="5" height="5" x="16" y="3" rx="1" />
-  <rect width="5" height="5" x="3" y="16" rx="1" />
-  <path d="M21 16h-3a2 2 0 0 0-2 2v3" />
-  <path d="M21 21v.01" />
-  <path d="M12 7v3a2 2 0 0 1-2 2H7" />
-  <path d="M3 12h.01" />
-  <path d="M12 3h.01" />
-  <path d="M12 16v.01" />
-  <path d="M16 12h1" />
-  <path d="M21 12v.01" />
-  <path d="M12 21v-1" /></svg>
+                            {{ qr_icon() }}
                             <span>微信小程序</span>
                         </button>
                         <button type="button" class="more-row mh-go" data-install hidden>
@@ -387,11 +393,11 @@
                             </div>
                             <button id="home-member-cta" class="btn-primary home-member-cta" type="button" onclick="openHomeShortcut('member')">开通会员</button>
                         </section>
+                        {% if chat_enabled | default(false) %}
+                        <a id="home-chat-entry" class="nav-item chat-home-entry" href="#page-chat" data-page="chat" hidden>{{ chat_icon() }}<span>公共聊天室</span><small>全校同学群聊</small><span aria-hidden="true">›</span></a>
+                        {% endif %}
                     </div>
                 </div>
-                {% if chat_enabled | default(false) %}
-                <a id="home-chat-entry" class="nav-item chat-home-entry" href="#page-chat" data-page="chat" hidden>{{ chat_icon() }}<span>公共聊天室</span><small>全校同学群聊</small><span aria-hidden="true">›</span></a>
-                {% endif %}
                 <button class="btn-secondary" type="button" data-install data-home-install hidden>将教务助手添加到桌面</button>
                 <aside id="miniapp-notice" class="miniapp-notice" aria-labelledby="miniapp-notice-title" hidden>
                     <div class="miniapp-notice-copy"><strong id="miniapp-notice-title">微信小程序</strong></div>
@@ -562,6 +568,7 @@
                         </nav>
                         <div class="gw-tools" id="grades-tools">
                             <button id="grades-term-quick" type="button" class="gw-term" aria-haspopup="dialog">
+                                <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-calendar"/></svg>
                                 <span id="grades-kpi-semester">选择学期</span>
                             </button>
                             <h3 id="grades-gpa-scope" hidden>总体绩点 · 全部学期</h3>
@@ -595,8 +602,8 @@
                             <div id="grades-content" class="grades-content gw-content" aria-live="polite"></div>
                         </div>
                         <div class="gw-links" id="grades-links">
-                            <button id="grades-makeup-button" type="button" class="gw-line" data-grade-query="makeup" aria-haspopup="dialog" aria-controls="grade-record-modal"><span>补考成绩</span><span class="gw-arrow" id="grades-makeup-status">查询中</span></button>
-                            <button type="button" class="gw-line" data-grade-query="current"><span>教务本学期成绩</span><span class="gw-arrow">备用查询</span></button>
+                            <button id="grades-makeup-button" type="button" class="gw-line" data-grade-query="makeup" aria-haspopup="dialog" aria-controls="grade-record-modal"><span><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-exam"/></svg>补考成绩</span><span class="gw-arrow" id="grades-makeup-status">查询中</span></button>
+                            <button type="button" class="gw-line" data-grade-query="current"><span><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-grades"/></svg>教务本学期成绩</span><span class="gw-arrow">备用查询</span></button>
                             <button type="button" class="gw-line" id="grades-alert-link" aria-haspopup="dialog" aria-controls="grade-alerts-modal" hidden><span>出分邮箱提醒</span><span class="gw-arrow" id="grades-alert-link-status">查看设置</span></button>
                         </div>
                     </div>
@@ -1026,7 +1033,7 @@
                             <div class="cs-local-toolbar">
                                 <div class="cs-search-field">
                                     <label for="cs-local-search">页内查找</label>
-                                    <input id="cs-local-search" type="search" autocomplete="off" placeholder="输入课程名、课程号或教师快速筛选">
+                                    <input id="cs-local-search" type="search" autocomplete="off" placeholder="课程名、课程号或教师">
                                 </div>
                                 <div class="cs-quick-toggles">
                                     <label class="cs-toggle-label"><input id="cs-only-remaining" type="checkbox"><span>仅看有余量</span></label>
@@ -1172,69 +1179,73 @@
 
     <section id="login-modal" class="login-page" aria-labelledby="login-modal-title">
         <div class="login-card">
-            <header class="login-heading">
-                <div class="login-brand">{{ brand_logo() }}URP 教务助手</div>
-                <button class="login-link login-about" type="button" data-login-info="login-about-modal">关于本站<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
-            </header>
-            {{ wechat_tip() }}
-            <ul class="login-features" aria-label="功能介绍">
-                <li>
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7.5 2.5V7m9-4.5V7M3 10h18M8 15h2m4 0h2"/></svg>
-                    <strong>日程表</strong><span>免费查看课表和考试安排</span>
-                </li>
-                <li>
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20v-6m8 6V4m8 16V9" stroke-width="2.5"/></svg>
-                    <strong>成绩查询</strong><span>{% if grades_require_member | default(true) %}会员可查成绩、绩点和补考记录{% else %}限时免费查成绩、绩点和补考记录{% endif %}</span>
-                </li>
-                <li>
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 6 5 4 5-7 5 7 5-4-2.5 14h-15z"/></svg>
-                    <strong>会员功能</strong><span>网上选课、实验提交、一键评教</span>
-                </li>
-            </ul>
-            <dl class="login-stats" aria-label="网站使用情况" hidden>
-                <div data-stat="total_users" title="按历史绑定的教务账号去重" hidden><dt>累计绑定用户</dt><dd></dd></div>
-                <div data-stat="active_users" title="按北京时间统计，跨端按教务账号去重" hidden><dt>近 7 日活跃</dt><dd></dd></div>
-                <div data-stat="running_days" title="从最早的绑定记录起算，含当天" hidden><dt>运行天数</dt><dd></dd></div>
-            </dl>
-            <h2 id="login-modal-title" tabindex="-1">登录教务账号</h2>
-            <form id="login-form" method="post" onsubmit="handleLogin(event)">
-                <div class="login-field">
-                    <label for="username">学号</label>
-                    <input type="text" id="username" name="username" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="请输入学号">
-                </div>
-                <div class="login-field">
-                    <div class="login-field-heading">
-                        <label for="password">教务密码</label>
-                        <button type="button" class="login-link" data-login-info="login-password-modal">为什么需要密码？</button>
+            <div class="login-overview">
+                <header class="login-heading">
+                    <div class="login-brand">{{ brand_logo() }}URP 教务助手</div>
+                    <button class="login-link login-about" type="button" data-login-info="login-about-modal">关于本站<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+                </header>
+                {{ wechat_tip() }}
+                <ul class="login-features" aria-label="功能介绍">
+                    <li>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7.5 2.5V7m9-4.5V7M3 10h18M8 15h2m4 0h2"/></svg>
+                        <strong>日程表</strong><span>免费查看课表和考试安排</span>
+                    </li>
+                    <li>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20v-6m8 6V4m8 16V9" stroke-width="2.5"/></svg>
+                        <strong>成绩查询</strong><span>{% if grades_require_member | default(true) %}会员可查成绩、绩点和补考记录{% else %}限时免费查成绩、绩点和补考记录{% endif %}</span>
+                    </li>
+                    <li>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 6 5 4 5-7 5 7 5-4-2.5 14h-15z"/></svg>
+                        <strong>会员功能</strong><span>网上选课、实验提交、一键评教</span>
+                    </li>
+                </ul>
+                <dl class="login-stats" aria-label="网站使用情况" hidden>
+                    <div data-stat="total_users" title="按历史绑定的教务账号去重" hidden><dt>累计绑定用户</dt><dd></dd></div>
+                    <div data-stat="active_users" title="按北京时间统计，跨端按教务账号去重" hidden><dt>近 7 日活跃</dt><dd></dd></div>
+                    <div data-stat="running_days" title="从最早的绑定记录起算，含当天" hidden><dt>运行天数</dt><dd></dd></div>
+                </dl>
+            </div>
+            <div class="login-access">
+                <h2 id="login-modal-title" tabindex="-1">登录教务账号</h2>
+                <form id="login-form" method="post" onsubmit="handleLogin(event)">
+                    <div class="login-field">
+                        <label for="username">学号</label>
+                        <input type="text" id="username" name="username" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="请输入学号">
                     </div>
-                    <div class="login-password">
-                        <input type="password" id="password" name="password" required autocomplete="current-password" placeholder="请输入教务密码">
-                        <button type="button" id="login-reveal" class="login-link login-reveal" aria-label="显示密码" aria-controls="password" aria-pressed="false">
-                            <svg viewBox="0 0 24 24" aria-hidden="true">
-                                <path d="M1.7 12S5.5 5 12 5s10.3 7 10.3 7S18.5 19 12 19 1.7 12 1.7 12Z"/>
-                                <circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/>
-                            </svg>
-                        </button>
+                    <div class="login-field">
+                        <div class="login-field-heading">
+                            <label for="password">教务密码</label>
+                            <button type="button" class="login-link" data-login-info="login-password-modal">为什么需要密码？</button>
+                        </div>
+                        <div class="login-password">
+                            <input type="password" id="password" name="password" required autocomplete="current-password" placeholder="请输入教务密码">
+                            <button type="button" id="login-reveal" class="login-link login-reveal" aria-label="显示密码" aria-controls="password" aria-pressed="false">
+                                <svg viewBox="0 0 24 24" aria-hidden="true">
+                                    <path d="M1.7 12S5.5 5 12 5s10.3 7 10.3 7S18.5 19 12 19 1.7 12 1.7 12Z"/>
+                                    <circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/>
+                                </svg>
+                            </button>
+                        </div>
                     </div>
-                </div>
-                <div class="login-bind-option">
-                    <label for="bind-account">
-                        <input type="checkbox" id="bind-account" name="bind_account" autocomplete="off" aria-describedby="login-session-note">
-                        保存密码并长期登录
-                    </label>
-                    <button id="password-disclaimer-trigger" class="login-link" type="button" data-login-info="password-disclaimer-modal">《免责声明》</button>
-                </div>
-                <p id="login-session-note" class="login-session-note" aria-live="polite">默认临时登录，最多 10 分钟，不保存密码。</p>
-                <div id="login-error" class="login-error" role="alert"></div>
-                <button type="submit" class="btn-primary btn-full login-submit">立即登录</button>
-            </form>
-            <footer class="login-footer">
-                <div class="login-links">
-                    <button class="login-link" type="button" data-login-info="login-privacy-modal">隐私说明</button>
-                    <button class="login-link" type="button" data-login-info="login-contact-modal">联系开发者</button>
-                </div>
-                <p>本站为第三方工具，非学校官方网站</p>
-            </footer>
+                    <div class="login-bind-option">
+                        <label for="bind-account">
+                            <input type="checkbox" id="bind-account" name="bind_account" autocomplete="off" aria-describedby="login-session-note">
+                            保存密码并长期登录
+                        </label>
+                        <button id="password-disclaimer-trigger" class="login-link" type="button" data-login-info="password-disclaimer-modal">《免责声明》</button>
+                    </div>
+                    <p id="login-session-note" class="login-session-note" aria-live="polite">默认临时登录，最多 10 分钟，不保存密码。</p>
+                    <div id="login-error" class="login-error" role="alert"></div>
+                    <button type="submit" class="btn-primary btn-full login-submit">立即登录</button>
+                </form>
+                <footer class="login-footer">
+                    <div class="login-links">
+                        <button class="login-link" type="button" data-login-info="login-privacy-modal">隐私说明</button>
+                        <button class="login-link" type="button" data-login-info="login-contact-modal">联系开发者</button>
+                    </div>
+                    <p>本站为第三方工具，非学校官方网站</p>
+                </footer>
+            </div>
         </div>
     </section>
 

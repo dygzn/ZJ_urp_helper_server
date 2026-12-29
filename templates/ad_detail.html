@@ -3,7 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#fafafa">
+    <link rel="icon" type="image/svg+xml" href="{{ static_versioned('icons/urp.svg') }}">
+    <meta name="theme-color" content="#ffffff">
     <script src="{{ static_versioned('js/appearance.js') }}"></script>
     <script src="{{ static_versioned('js/liquid-glass.js') }}" defer></script>
     <title>{{ (ad.detail_title or ad.title) if ad.enabled else '暂无活动' }} - URP教务助手</title>

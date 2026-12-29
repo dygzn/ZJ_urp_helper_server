@@ -7,6 +7,7 @@
     min-width: 0;
     font-variant-numeric: tabular-nums;
     background-color: var(--ui-surface);
+    box-shadow: var(--ui-shadow-panel);
     color: var(--ui-ink);
 }
 .schedule-workbench .schedule-swipe-viewport {
@@ -81,7 +82,7 @@
     white-space: nowrap;
 }
 .schedule-workbench .schedule-period {
-    width: min(100%, 620px);
+    width: min(100%, 440px);
     align-self: center;
     padding-block: 8px;
 }
@@ -127,6 +128,12 @@
     transform: rotate(45deg);
 }
 .schedule-picker span:nth-child(2) { font-size: 12px; color: var(--ui-muted); line-height: 1.35; font-weight: 450; }
+@media (min-width: 769px) {
+    .schedule-workbench :is(.schedule-agenda, .schedule-exam-panel) {
+        width: min(100%, 880px);
+        align-self: center;
+    }
+}
 .schedule-workbench .schedule-picker select { width: auto; min-height: 44px; }
 .schedule-picker button:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
 .schedule-workbench .schedule-weeks {
@@ -305,7 +312,27 @@
     color: var(--ui-muted);
 }
 .agenda-item strong { font-size: 16px; font-weight: 640; line-height: 1.4; color: var(--ui-ink); }
-.agenda-info { padding-inline-start: 12px; border-inline-start: 3px solid var(--course-color); }
+.agenda-info {
+    position: relative;
+    padding-inline-start: 16px;
+}
+.agenda-info::before, .schedule-exam-info::before {
+    content: "";
+    position: absolute;
+    inset: 3px auto 3px 0;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--course-color);
+}
+.agenda-date-picker::after {
+    content: "";
+    width: 7px;
+    height: 7px;
+    margin: 0 0 4px 10px;
+    border: solid var(--ui-muted);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+}
 .agenda-exam strong, .agenda-warning { color: var(--ui-exam-ink); }
 @media (hover:hover) {
     .schedule-workbench :is(.week-step, .agenda-item, .agenda-days button:not([aria-pressed="true"])):enabled:hover {
@@ -315,7 +342,7 @@
     .schedule-workbench .schedule-picker button:hover { color: var(--ui-accent); }
 }
 @media (max-width:768px) {
-    .schedule-workbench.schedule-container { padding: 0; }
+    .schedule-workbench.schedule-container { padding: 0; box-shadow: none; }
     .schedule-workbench .schedule-weeks {
         margin: auto auto max(10px, env(safe-area-inset-bottom));
         padding-bottom: 16px;

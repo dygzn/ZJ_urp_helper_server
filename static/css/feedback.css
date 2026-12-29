@@ -37,7 +37,7 @@
         border: 1px solid var(--ui-line);
         background: var(--ui-surface);
         border-radius: var(--ui-radius);
-        box-shadow: var(--natural-panel-shadow, none);
+        box-shadow: var(--natural-panel-shadow, var(--ui-shadow-panel));
     }
     .feedback-workspace :is(.feedback-compose-head, .feedback-reply-bar, .feedback-floor-header) {
         display: flex;
@@ -121,7 +121,7 @@
         font: 400 15px/1.6 var(--ui-font);
         resize: vertical;
     }
-    .feedback-workspace textarea::placeholder { color: var(--ui-muted); }
+    .feedback-workspace textarea::placeholder { color: var(--ui-subtle); }
     .feedback-new-box textarea { min-height: 150px; }
     .feedback-audience { min-width: 0; padding: 0; margin: 0; border: 0; }
     .feedback-audience legend, .feedback-reply-box label { font-size: 14px; font-weight: 600; padding: 0; }

@@ -7,7 +7,7 @@
         --gw-inset: 13px;
         --gw-score-width: 85px;
         --gw-credit-width: 54px;
-        max-width: 868px;
+        max-width: 920px;
         min-width: 0;
         width: 100%;
         margin-inline: auto;
@@ -112,6 +112,7 @@
         font-weight: 650;
         gap: 8px;
     }
+    .gw-term .ui-icon { color: var(--ui-subtle); }
     .gw-tools .gw-term:disabled { opacity: 1; }
     .gw-reload {
         flex: none;
@@ -147,19 +148,27 @@
         display: grid;
         align-content: start;
         justify-items: center;
-        gap: 4px;
+        gap: 6px;
         text-align: center;
         line-height: 1.3;
     }
     .gw-sumitem + .gw-sumitem { border-inline-start: 1px solid var(--gw-tint-line); }
     .gw-sumitem > span { font-size: 13px; font-weight: 480; color: var(--ui-muted); }
-    .gw-sumitem strong { font-size: 24px; font-weight: 670; line-height: 1.2; letter-spacing: -.4px; }
+    .gw-sumitem strong { font-size: 26px; font-weight: 660; line-height: 1.2; letter-spacing: -.4px; }
     .gw-sumitem strong small { margin-left: 4px; font-size: 13px; font-weight: 500; letter-spacing: normal; }
     .gw-sumitem > small { color: var(--ui-muted); font-size: 12px; font-weight: 450; }
     .gw-sumitem:first-child strong, .gw-sumitem .gw-arrow { color: var(--ui-accent); }
     .gw-sumitem .gw-arrow { gap: 5px; }
     .gw-sumitem .gw-arrow::after { width: 6px; height: 6px; margin-right: 1px; }
-    .gw-links { margin-top: 10px; }
+    .gw-links {
+        margin-top: 16px;
+        padding-inline: var(--gw-inset);
+        background: var(--ui-surface);
+        border: 1px solid var(--ui-line);
+        border-radius: var(--ui-radius);
+    }
+    .gw-links:not(:has(> button:not([hidden]))) { display: none; }
+    .gw-links .ui-icon { color: var(--ui-muted); }
     .gw-links .gw-line + .gw-line { border-top: 1px solid var(--gw-fine); }
     .gw-line {
         width: 100%;
@@ -179,7 +188,13 @@
         color: var(--ui-muted);
     }
     .gw-risk { min-height: 48px; padding: 9px 2px; font-weight: 520; }
-    .gw-line .gw-attention { color: var(--ui-danger); font-weight: 620; }
+    .gw-line .gw-attention {
+        color: var(--ui-danger);
+        font-weight: 620;
+        padding: 4px 8px;
+        background: var(--ui-danger-soft);
+        border-radius: 6px;
+    }
     .gw-risk .gw-arrow { gap: 4px; }
     .gw-session {
         width: 100%;
@@ -230,7 +245,7 @@
         font-weight: 500;
     }
     .grade-workspace .gw-table td {
-        height: 47px;
+        height: 49px;
         font-size: 15px;
         border-top: 1px solid var(--gw-fine);
     }
@@ -261,7 +276,8 @@
     .grade-workspace .gw-table td.gw-wait { color: var(--ui-warning); font-size: 13px; font-weight: 540; }
 
     @media (hover: hover) {
-        .grade-workspace :is(.gw-line, .gw-session):hover { background-color: var(--ui-surface-soft); }
+        .grade-workspace :is(.gw-line, .gw-session, .gw-table tbody tr):hover { background-color: var(--ui-surface-soft); }
+        .grade-workspace button.gw-sumitem:hover .gw-arrow { text-decoration: underline; text-underline-offset: 4px; }
         .grade-workspace :is(.gw-nav button, .gw-term, .gw-sort):hover:not(:disabled) { color: var(--ui-accent); }
         .gw-links button:hover .gw-arrow { color: var(--ui-accent); }
     }
@@ -270,12 +286,15 @@
         .grade-workspace .grades-dashboard-header h2 { font-size: var(--ui-text-title); }
         .gw-nav { margin-top: 12px; }
         .gw-tools { padding-block: 12px; }
-        .gw-summary { padding-block: 20px; }
-        .gw-summary .gw-sumitem { gap: 6px; }
-        .gw-summary .gw-sumitem strong { font-size: 28px; }
+        .gw-summary { padding-block: 22px; }
+        .gw-summary .gw-sumitem { gap: 8px; }
+        .gw-summary .gw-sumitem > span { font-size: 14px; }
+        .gw-summary .gw-sumitem strong { font-size: 32px; }
         .grade-workspace .gw-line { min-height: 54px; font-size: 15px; }
         .gw-line .gw-arrow, .gw-term + .gw-reload { font-size: 14px; }
-        .grade-workspace .gw-table td { height: 51px; }
+        .grade-workspace .gw-table td { height: 55px; }
+        .grade-workspace .gw-table td:first-child { font-weight: 490; }
+        .grade-workspace .gw-table td:last-child { font-size: 18px; }
     }
     @media (max-width: 768px) {
         .grade-workspace :is(button, input) { scroll-margin-block-end: calc(88px + env(safe-area-inset-bottom)); }
@@ -287,6 +306,7 @@
         .gw-nav button { font-size: 15px; }
         .grade-workspace .gw-tools, .gw-term { gap: 5px; }
         .gw-term { font-size: 14px; }
+        .gw-term .ui-icon { display: none; }
         .gw-reload, .gw-sumitem > span, .gw-line .gw-arrow { font-size: 12px; }
         .gw-sumitem strong { font-size: 21px; }
         .grade-workspace .gw-table td { font-size: 14px; }
@@ -470,10 +490,10 @@
 }
 
 @layer components.appearance {
-    .grade-workspace :is(.gw-summary, .gw-box, .gw-session) {
-        box-shadow: var(--natural-panel-shadow, none);
+    .grade-workspace :is(.gw-summary, .gw-box, .gw-session, .gw-links) {
+        box-shadow: var(--natural-panel-shadow, var(--ui-shadow-panel));
     }
-    :where(html[data-ui-template="glass"]) .grade-workspace :is(.gw-summary, .gw-box, .gw-session) {
+    :where(html[data-ui-template="glass"]) .grade-workspace :is(.gw-summary, .gw-box, .gw-session, .gw-links) {
         background: var(--glass-light), var(--glass-fill);
         border-color: var(--glass-edge);
         box-shadow: var(--glass-shadow);

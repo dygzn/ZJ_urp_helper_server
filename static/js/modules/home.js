@@ -52,7 +52,7 @@ function renderHomeDate(eventData = {}) {
     today.dateTime = date;
     const label = new Date(`${date}T00:00:00Z`).toLocaleDateString('zh-CN', {
         timeZone: 'UTC', month: 'long', day: 'numeric', weekday: 'long',
-    });
+    }).replace(/日(?=星期)/, '日 ');
     const week = eventData.current_week;
     const weekLabel = Number.isInteger(week) && week > 0 ? `第 ${week} 周`
         : week === 0 ? '未开学' : week === null ? '周次未设置' : '';
@@ -297,13 +297,13 @@ function homePlanStatus(item, plan) {
         label = exam ? '正在考试' : study ? '正在自习' : '正在上课';
         if (item === plan.current && Number.isFinite(item.remaining)) {
             const action = plan.transfer ? '换教室' : exam ? '考试结束' : study ? '结束自习' : '下课';
-            clock = `<span class="home-plan-countdown"><span id="current-remaining">${item.remaining} 分钟</span>后${action}</span>`;
+            clock = `<span class="home-plan-countdown">${homeIcon('clock')}<span id="current-remaining">${item.remaining} 分钟</span>后${action}</span>`;
         }
     } else {
         label = exam ? '下一场考试' : plan.transfer ? '下一间教室' : study ? '下一段自习' : '下一节课';
         if (!plan.transfer && item.date === plan.today && Number.isFinite(item.countdown)) {
             const action = exam ? '考试' : study ? '自习' : '上课';
-            clock = `<span class="home-plan-countdown${item.countdown <= 10 ? ' is-urgent' : ''}"><span id="next-remaining">${formatMinutes(item.countdown)}</span>后${action}</span>`;
+            clock = `<span class="home-plan-countdown${item.countdown <= 10 ? ' is-urgent' : ''}">${homeIcon('clock')}<span id="next-remaining">${formatMinutes(item.countdown)}</span>后${action}</span>`;
         }
     }
     return `<div class="home-plan-status"><span>${label}</span>${clock}</div>`;
@@ -329,7 +329,7 @@ function homePlanRow(item, plan) {
             </div>
             <div class="home-plan-info">
                 <strong>${escapeHtml(title)}</strong>
-                <span>${escapeHtml(item.location || '地点待确认')}${seat}</span>
+                <span>${spotlight ? homeIcon('pin') : ''}${escapeHtml(item.location || '地点待确认')}${seat}</span>
                 ${crossDay ? `<small>${escapeHtml(clock)}</small>` : ''}
             </div>
         </div>

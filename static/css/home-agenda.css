@@ -1,10 +1,12 @@
 @layer components.workspace {
-/* 同一个时间列贯穿首项和后续安排。使用现有事件表面，外观层仍可提供材质。 */
+/* 一列钟点贯穿当前和后续安排。圆点随内容高度定位，长课程名不会改变下一行起始位置。 */
 :where(#page-home) .event-card.home-day-plan {
-    --plan-gutter: 22px;
-    --plan-time: 78px;
-    --plan-gap: 20px;
-    --plan-mark: var(--ui-line);
+    --plan-gutter: 24px;
+    --plan-time: 88px;
+    --plan-gap: 24px;
+    --plan-mark: var(--ui-control-hover-line);
+    --plan-inset: 14px;
+    --plan-surface: var(--ui-surface);
     display: block;
     min-width: 0;
     padding: 0;
@@ -14,45 +16,86 @@
     font-variant-numeric: tabular-nums;
     background: var(--ui-surface);
     color: var(--ui-ink);
+    box-shadow: var(--ui-shadow-panel);
 }
 .home-day-plan .home-plan-list {
     display: block;
     list-style: none;
-    padding: 0 0 5px;
+    padding: 0 0 6px;
     margin: 0;
 }
 .home-day-plan .home-plan-list:has(> .is-focus:last-child) { padding-bottom: 0; }
 .home-day-plan .home-plan-row {
+    position: relative;
     display: block;
-    padding: 13px var(--plan-gutter);
+    padding: 0 var(--plan-gutter);
     margin: 0;
     overflow-wrap: anywhere;
 }
-.home-plan-row.is-focus {
-    --plan-mark: var(--ui-accent);
-    background-color: var(--ui-accent-soft);
-    background-color: color-mix(in srgb, var(--ui-accent-soft) 76%, var(--ui-surface));
+.home-plan-row.is-focus, .home-state.home-state-empty {
+    background: var(--ui-accent-soft);
 }
 .home-day-plan .home-plan-row.is-focus {
-    padding-block: 18px 20px;
+    --plan-mark: var(--ui-signal);
+    padding-block: 20px 24px;
+    border-bottom: 1px solid color-mix(in srgb, var(--plan-mark) 9%, transparent);
 }
-.home-plan-row.is-focus + .home-plan-row { margin-top: 5px; }
+/* 默认外观让时间轴融入画布，仅最近一项保留底色。 */
+:where(html[data-ui-template="workspace"]) .event-card.home-day-plan {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    --plan-surface: var(--ui-canvas);
+    box-shadow: none;
+}
+:where(html[data-ui-template="workspace"]) .home-day-plan .home-plan-row.is-focus {
+    border: 0;
+    border-radius: var(--ui-radius);
+}
+:where(html[data-ui-template="workspace"]) .home-state-empty { border-color: transparent; }
+.home-plan-row.is-focus + .home-plan-row { margin-top: 6px; }
 .home-plan-status {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 3px 8px;
-    margin-bottom: 7px;
+    margin-bottom: 8px;
     color: var(--ui-accent);
     font-size: 14px;
-    font-weight: 620;
+    font-weight: 600;
     line-height: 1.5;
 }
-.home-plan-row.is-focus .home-plan-status { margin-bottom: 10px; font-size: 15px; }
-.home-plan-countdown { font-variant-numeric: tabular-nums; }
-.home-plan-countdown > span { font-weight: 680; }
-.home-plan-status .home-plan-countdown.is-urgent { color: var(--ui-danger); }
+.home-plan-row.is-focus .home-plan-status { margin-bottom: 14px; }
+.home-plan-row:not(.is-focus) .home-plan-status { padding-top: var(--plan-inset); margin-bottom: 0; }
+.is-focus .home-plan-status > span:first-child {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+}
+.is-focus .home-plan-status > span:first-child::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--plan-mark);
+}
+.home-plan-countdown {
+    display: inline-flex;
+    align-items: center;
+    font-variant-numeric: tabular-nums;
+    font-size: 13px;
+    font-weight: 530;
+}
+.home-plan-countdown .home-icon { width: 15px; height: 15px; margin-right: 5px; }
+.home-plan-countdown > span { font-weight: 660; }
+.is-focus .home-plan-countdown {
+    padding: 4px 10px;
+    border-radius: 20px;
+    background: color-mix(in srgb, var(--ui-surface) 76%, transparent);
+    color: var(--ui-accent);
+}
+.home-plan-status .home-plan-countdown.is-urgent { color: var(--ui-danger); background: var(--ui-danger-soft); }
 .home-plan-entry {
     display: grid;
     grid-template-columns: var(--plan-time) minmax(0, 1fr);
@@ -63,45 +106,78 @@
     display: grid;
     align-content: center;
     min-width: 0;
-    gap: 2px;
+    gap: 3px;
     color: var(--ui-muted);
     font-size: 14px;
-    line-height: 1.35;
+    line-height: 1.4;
 }
-.home-plan-time { white-space: nowrap; }
+.home-plan-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .home-plan-info { position: relative; }
+.home-plan-row:not(.is-focus) .home-plan-entry {
+    position: relative;
+    align-items: start;
+    padding-block: var(--plan-inset);
+}
+/* 点的上半段和下半段分别由相邻行连接；仅在自己的行内绘制。 */
+.home-plan-row:not(.is-focus) .home-plan-entry::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 var(--plan-time);
+    width: 1px;
+    background: var(--ui-line);
+}
+:is(.home-plan-row:first-child, .is-focus + .home-plan-row, .home-plan-row:has(.home-plan-status)) .home-plan-entry::before {
+    top: calc(var(--plan-inset) + 13px);
+}
+.home-plan-row:last-child .home-plan-entry::before { bottom: calc(100% - var(--plan-inset) - 13px); }
 .home-plan-info::before {
     content: "";
     position: absolute;
-    inset-block: 4px;
-    inset-inline-start: calc(-1 * var(--plan-gap));
-    width: 3px;
-    background-color: var(--plan-mark);
-    border-radius: 3px;
+    inset: 10px auto auto calc(-1 * var(--plan-gap) - 3px);
+    width: 7px;
+    height: 7px;
+    background: var(--plan-mark);
+    border-radius: 50%;
+    box-shadow: 0 0 0 3px var(--plan-surface);
+}
+.is-focus .home-plan-info::before {
+    inset: 5px auto 5px calc(-1 * var(--plan-gap));
+    width: 1px;
+    height: auto;
+    border: 0;
+    border-radius: 0;
+    background: var(--ui-control-line);
+    box-shadow: none;
 }
 .home-plan-info strong, .home-plan-time strong {
     font-size: 17px;
-    font-weight: 610;
+    font-weight: 590;
     color: var(--ui-ink);
     line-height: 1.35;
 }
 .home-plan-info small { font-size: 13px; }
-.home-plan-row.is-focus strong { font-size: 23px; font-weight: 670; letter-spacing: -.2px; }
-.is-focus .home-plan-time { font-size: 17px; }
-.is-focus .home-plan-time strong { color: var(--ui-accent); }
+.home-plan-row.is-focus strong { color: var(--ui-ink); font-size: 26px; font-weight: 640; }
+.is-focus .home-plan-time { font-size: 15px; }
+.is-focus .home-plan-time strong { color: var(--ui-accent); letter-spacing: -.025em; }
 .is-focus .home-plan-info {
-    color: var(--ui-ink);
-    color: color-mix(in srgb, var(--ui-accent) 38%, var(--ui-ink));
-    font-size: 17px;
-    font-weight: 560;
+    gap: 4px;
+    font-size: 15px;
+    font-weight: 450;
+}
+.home-plan-info .home-icon {
+    display: inline-block;
+    width: 1em;
+    height: 1em;
+    margin-right: 4px;
+    vertical-align: -.12em;
 }
 .home-plan-row[data-kind="exam"] { --plan-mark: var(--ui-danger); }
-.home-plan-row[data-kind="exam"] :is(strong,.home-plan-status) { color: var(--ui-exam-ink); }
-.home-plan-row[data-kind="exam"].is-focus { background-color: var(--ui-exam-surface); }
+.home-plan-row[data-kind="exam"] :is(strong, .home-plan-status, .home-plan-countdown) { color: var(--ui-exam-ink); }
+.home-plan-row[data-kind="exam"].is-focus { --plan-mark: var(--ui-danger); background: var(--ui-exam-surface); }
 .home-plan-row[data-kind="exam"] .home-plan-info { color: var(--ui-muted); }
 .home-day-plan .home-plan-row progress {
     display: block;
-    margin-top: 13px;
+    margin-top: 14px;
     accent-color: var(--plan-mark);
 }
 .home-day-plan .home-plan-row progress::-webkit-progress-value { background: var(--plan-mark); }
@@ -139,7 +215,26 @@
     color: var(--ui-accent);
     box-shadow: none;
 }
+.home-state.home-state-empty { padding-block: 32px; }
+.home-state-empty .home-state-icon { align-self: flex-start; background: var(--ui-surface); color: var(--ui-accent); }
+.home-state-empty > div { max-width: 25em; }
+.home-state-empty strong { color: var(--ui-ink); font-size: 20px; }
+.home-state-empty p { color: var(--ui-muted); font-size: 14px; }
 :where(#page-home) .home-source { overflow-wrap: anywhere; }
+.home-exams .home-agenda-list { box-shadow: var(--ui-shadow-panel); padding-inline: 22px; }
+.home-exams .home-exam-item { min-height: 80px; }
+.home-exams .home-exam-item > div strong { font-size: 16px; }
+:where(html[data-ui-template="workspace"]) .home-exams .home-agenda-list {
+    border-color: transparent;
+    background: var(--ui-surface-soft);
+    box-shadow: none;
+}
+.home-exams .home-exam-days {
+    justify-self: start;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--event-color) 8%, var(--ui-surface));
+}
 :where(#page-home) .home-source > div { flex-wrap: wrap; }
 @media (max-width: 768px) {
     :where(#page-home) :is(button, summary, a) {
@@ -147,15 +242,22 @@
     }
     :where(#page-home) .event-card.home-day-plan {
         --plan-gutter: 17px;
-        --plan-time: 67px;
-        --plan-gap: 17px;
+        --plan-time: 70px;
+        --plan-gap: 18px;
+        --plan-inset: 10px;
     }
-    .home-day-plan .home-plan-row { padding-block: 11px; }
-    .home-day-plan .home-plan-row.is-focus { padding-block: 14px 16px; }
-    .home-plan-row.is-focus .home-plan-status { font-size: 14px; margin-bottom: 9px; }
+    .home-day-plan .home-plan-row.is-focus { padding-block: 16px 18px; }
+    .home-plan-row.is-focus .home-plan-status { margin-bottom: 12px; }
+    .home-exams .home-exams-heading { margin-top: -6px; }
     .home-plan-row:not(.is-focus) strong { font-size: 16px; }
     .home-plan-row.is-focus strong { font-size: 21px; }
-    .is-focus .home-plan-time { font-size: 16px; }
+    .is-focus .home-plan-countdown { background: transparent; padding: 0; }
+    .is-focus .home-plan-countdown.is-urgent { padding-inline: 6px; }
+    .home-state.home-state-empty { padding-block: 20px; }
+    .home-state-empty strong { font-size: 18px; }
+    .home-exams .home-agenda-list { padding-inline: 14px; }
+    .home-exams .home-exam-item { min-height: 68px; }
+    .home-exams .home-exam-item > div strong { font-size: 15px; }
     :where(#page-home) .home-exams .home-exam-item { grid-template-columns: 96px minmax(0,1fr) auto; gap: 8px; }
 }
 @media (max-width: 374px) {
@@ -165,7 +267,7 @@
         --plan-gap: 13px;
     }
     .home-plan-row.is-focus strong { font-size: 19px; }
-    .is-focus .home-plan-info { font-size: 16px; }
+    .is-focus .home-plan-info { font-size: 14px; }
     :where(#page-home) .home-exams .home-exam-item {
         grid-template-columns: 100px minmax(0,1fr);
         row-gap: 3px;

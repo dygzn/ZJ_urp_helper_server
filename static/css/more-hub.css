@@ -54,11 +54,11 @@
         justify-content: space-between;
         gap: 10px;
     }
-    .mh-top { margin-bottom: 11px; }
+    .mh-top { margin-bottom: 14px; }
     .mh-app .mh-top h2 {
         margin: 0;
         color: var(--ui-ink);
-        font-size: 22px;
+        font-size: 23px;
         font-weight: 680;
         line-height: 1.25;
         letter-spacing: normal;
@@ -85,7 +85,7 @@
     }
     .mh-app :is(.mh-group, .mh-admin) {
         background: var(--ui-surface);
-        box-shadow: var(--natural-panel-shadow, none);
+        box-shadow: var(--natural-panel-shadow, var(--ui-shadow-panel));
         border-radius: var(--ui-radius);
         border: 1px solid var(--ui-line);
         overflow: clip;
@@ -139,8 +139,10 @@
     .mh-person {
         display: flex;
         align-items: center;
-        padding: 8px var(--mh-inset) 14px;
+        padding: 10px var(--mh-inset) 16px;
         gap: 12px;
+        color: var(--ui-ink);
+        background: var(--ui-accent-soft);
     }
     .mh-avatar {
         display: grid;
@@ -149,8 +151,9 @@
         width: 46px;
         height: 46px;
         margin-top: 6px;
-        border-radius: var(--ui-radius);
-        background: var(--ui-accent-soft);
+        border-radius: 50%;
+        background: var(--ui-surface);
+        box-shadow: var(--ui-shadow-panel);
     }
     .mh-app .mh-avatar svg { width: 24px; height: 24px; }
     .mh-app .mh-id { max-width: 100%; justify-content: flex-start; }
@@ -166,8 +169,6 @@
     }
     .mh-app .mh-member {
         min-height: 49px;
-        background: var(--ui-accent-soft);
-        background: color-mix(in srgb, var(--ui-accent-soft) 59%, transparent);
         border-top: 1px solid var(--mh-divider);
         font-size: 14px;
     }
@@ -250,11 +251,22 @@
         margin: 0;
     }
     .mh-app .mh-tools .more-feature strong { font-size: inherit; font-weight: 585; }
-    .mh-app .mh-grid .nav-icon { width: 22px; height: 22px; color: var(--ui-accent); }
+    .mh-grid .more-feature-top { position: relative; }
+    .mh-app .mh-grid .nav-icon {
+        width: 34px;
+        height: 34px;
+        padding: 6px;
+        border-radius: var(--ui-radius-sm);
+        background-color: var(--ui-accent-soft);
+        color: var(--ui-accent);
+    }
     .mh-grid .home-feature-badge {
+        position: absolute;
+        top: -3px;
+        left: calc(50% + 17px);
         font-size: 11px;
-        font-weight: 450;
-        color: var(--ui-muted);
+        font-weight: 500;
+        color: var(--ui-subtle);
         background: transparent;
         padding: 0;
         border: 0;
@@ -318,9 +330,12 @@
         .mh-app .mh-pair .more-feature { column-gap: 7px; }
         .mh-app .mh-access button { gap: 6px; }
     }
+    @media (max-width: 355px) {
+        .mh-app .mh-grid .nav-icon { width: 28px; height: 28px; padding: 4px; }
+        .mh-grid .home-feature-badge { left: calc(50% + 12px); }
+    }
     @media (max-width: 324px) {
         .mh-avatar { display: none; }
-        .mh-app .mh-grid .nav-icon { width: 19px; height: 19px; }
         .mh-id b { font-size: 17px; }
     }
 

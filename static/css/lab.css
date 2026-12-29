@@ -2,7 +2,7 @@
 @layer components.workspace {
 .lab-workspace {
     width: 100%;
-    max-width: 868px;
+    max-width: 920px;
     margin-inline: auto;
     color: var(--ui-ink);
     font-variant-numeric: tabular-nums;
@@ -88,6 +88,7 @@
     border-radius: var(--ui-radius);
     background: var(--ui-accent-soft);
     color: var(--ui-accent);
+    border: 1px solid var(--ui-line);
 }
 .lx-desk::before {
     content: "";

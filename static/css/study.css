@@ -37,11 +37,14 @@
 }
 .study-mode button[aria-pressed="true"] {
     color: var(--ui-accent);
+    font-weight: 650;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 6%);
     background: var(--ui-surface);
     border-color: var(--ui-line);
 }
 .study-layout {
     display: grid;
+    box-shadow: var(--ui-shadow-panel);
     grid-template-columns: minmax(360px, 45%) minmax(0, 1fr);
     background: var(--ui-surface);
     border: 1px solid var(--ui-line);

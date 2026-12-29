@@ -349,7 +349,7 @@ margin-top: 6px;
 :where(body.urp-admin) .ud-dist-row {
 min-height: 38px;
     padding: 8px 0;
-    border-bottom: 1px solid #edf1f5;
+    border-bottom: 1px solid var(--ui-line);
 }
 
 :where(body.urp-admin) .ud-dist-row:last-child {
@@ -523,7 +523,7 @@ color: var(--ui-muted);
 
 :where(body.urp-admin) :is(input:not([type="checkbox"]), select, textarea):focus {
 border-color: var(--ui-accent);
-    box-shadow: 0 0 0 3px rgb(32 85 162 / 14%);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 14%, transparent);
 }
 
 :where(body.urp-admin) :is(.admin-form, .config-section form:not(.form-grid)) > .btn-full {
@@ -1988,7 +1988,7 @@ border: 1px solid var(--admin-line);
 content: none;
 }
 
-:where(body.urp-admin) :is(#feedback-list .announcement-content, #feedback-reply-original) {
+:where(body.urp-admin) :is(:where(#feedback-list) .announcement-content, [id="feedback-reply-original"]) {
     background: var(--ui-surface-quiet);
     color: var(--ui-ink);
     border-color: var(--admin-line);
@@ -2645,10 +2645,8 @@ border: 1px solid var(--admin-line) !important;
     --desk-edge: clamp(20px, 4.4vw, 72px);
     --desk-gap: 20px;
     --desk-inset: 24px;
-    --desk-radius: calc(var(--ui-radius) + 2px);
-    --desk-blue: var(--ui-accent);
-    --desk-tint: color-mix(in srgb, var(--ui-accent) 8%, var(--ui-surface));
-    --desk-canvas: color-mix(in srgb, var(--ui-admin-canvas) 98%, var(--ui-accent));
+    --desk-radius: var(--ui-radius);
+    --desk-canvas: var(--ui-admin-canvas);
     --desk-round: var(--ui-radius-sm);
 }
 :where(.urp-admin) .admin-panel { background: var(--desk-canvas); padding: 0; color: var(--ui-ink); }
@@ -2674,9 +2672,7 @@ border: 1px solid var(--admin-line) !important;
     font-size: 17px; font-weight: 680; letter-spacing: -.02em;
 }
 :where(.urp-admin) .admin-mark {
-    display: inline-block; flex: none; width: 33px; height: 33px; background: var(--ui-accent);
-    -webkit-mask: url(../icons/urp.svg) center / contain no-repeat;
-    mask: url(../icons/urp.svg) center / contain no-repeat;
+    display: block; flex: none; width: 29px; height: 29px; color: var(--ui-accent);
 }
 :where(.urp-admin) .mast-brand h1 {
     font: 540 14px/18px var(--ui-font); color: var(--ui-muted); margin: 0 0 0 4px;
@@ -2696,9 +2692,19 @@ border: 1px solid var(--admin-line) !important;
 :where(.urp-admin) .admin-main-nav .tab-btn::after { content: none; }
 :where(.urp-admin) .admin-main-nav .tab-btn:hover { color: var(--ui-ink); background: var(--admin-soft); }
 :where(.urp-admin) .admin-main-nav .tab-btn.active {
-    background: var(--desk-tint); color: var(--ui-accent); font-weight: 690; transform: none;
+    background: transparent; color: var(--ui-accent); font-weight: 690; transform: none;
 }
-:where(.urp-admin) .admin-main-nav .tab-btn.active .desk-icon { stroke-width: 2.2; }
+:where(.urp-admin) .admin-main-nav .tab-btn.active .desk-icon { stroke-width: 2; }
+@media (min-width: 901px) {
+    :where(.urp-admin) .admin-main-nav .tab-btn.active::after {
+        content: "";
+        position: absolute;
+        inset: auto 12px -12px;
+        height: 3px;
+        border-radius: 3px 3px 0 0;
+        background: currentColor;
+    }
+}
 :where(.urp-admin) .nav-short { display: none; }
 :where(.urp-admin) .admin-header-actions { display: flex; gap: 7px; align-items: center; margin-left: auto; }
 :where(.urp-admin) .admin-header-actions :is(.appearance-trigger-admin, .logout-btn),
@@ -2732,7 +2738,7 @@ border: 1px solid var(--admin-line) !important;
 }
 :where(.urp-admin) .admin-views { gap: 24px; margin: -4px 0 22px; }
 :where(.urp-admin) .admin-views button { padding: 2px 5px; margin-bottom: -1px; color: var(--ui-muted); font-weight: 540; }
-:where(.urp-admin) .admin-views button[aria-pressed=true] { font-weight: 670; box-shadow: inset 0 -2px var(--ui-accent); }
+:where(.urp-admin) .admin-views button[aria-pressed=true] { font-weight: 670; box-shadow: inset 0 -3px var(--ui-accent); }
 :where(.urp-admin) .admin-views button:hover { color: var(--ui-accent); }
 :where(.urp-admin) .admin-view { min-width: 0; }
 :where(.urp-admin) .admin-view > .config-desc { color: var(--ui-muted); margin: 0 0 16px; }
@@ -2750,6 +2756,7 @@ border: 1px solid var(--admin-line) !important;
 :where(.urp-admin) :is(.overview-metrics,.overview-details,.overview-tasks,.ledger) {
     min-width: 0; border-radius: var(--desk-radius); border: 1px solid var(--admin-line);
     background: var(--ui-surface); color: var(--ui-ink); font-variant-numeric: tabular-nums;
+    box-shadow: var(--ui-shadow-panel);
 }
 :where(.urp-admin) .overview-metrics {
     margin: 0; padding: 23px 0; display: grid; grid-template-columns: repeat(4,minmax(0,1fr));
@@ -2760,20 +2767,20 @@ border: 1px solid var(--admin-line) !important;
     display: flex; align-items: center; gap: 7px; margin: 0;
     color: var(--ui-muted); font-size: 14px; font-weight: 520; line-height: 1.45;
 }
-:where(.urp-admin) .today-stat .desk-icon { width: 17px; height: 17px; color: var(--ui-muted); }
+:where(.urp-admin) .today-stat .desk-icon { width: 17px; height: 17px; color: var(--ui-subtle); }
 :where(.urp-admin) .today-stat dd {
     margin: 10px 0 0; color: var(--ui-ink); font-weight: 670; font-size: clamp(28px,2.7vw,38px);
     line-height: 1.12; letter-spacing: -.035em; overflow-wrap: anywhere;
 }
-:where(.urp-admin) .today-stat:last-child dd:first-of-type { color: var(--ui-accent); }
+:where(.urp-admin) .today-stat:last-child dd:first-of-type:not(.unknown-figure) { color: var(--ui-accent); }
 :where(.urp-admin) .today-stat dd.stat-context {
     font-size: 13px; font-weight: 440; color: var(--ui-muted); margin-top: 9px; line-height: 1.45; letter-spacing: 0;
 }
 :where(.urp-admin) .overview-body { display: grid; align-items: start; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--desk-gap); margin: var(--desk-gap) 0; }
 :where(.urp-admin) .overview-details {
-    --chart-current: color-mix(in srgb,var(--ui-accent) 91%,var(--ui-surface));
-    --chart-prior: color-mix(in srgb,var(--ui-accent) 26%,var(--ui-surface));
-    --chart-dash: color-mix(in srgb,var(--ui-accent) 41%,var(--ui-control-line));
+    --chart-current: color-mix(in srgb, var(--ui-accent) 93%, var(--ui-surface));
+    --chart-prior: color-mix(in srgb, var(--ui-accent) 32%, var(--ui-surface));
+    --chart-dash: color-mix(in srgb, var(--ui-accent) 44%, var(--ui-control-hover-line));
     padding: calc(var(--desk-inset) - 4px) var(--desk-inset) 8px;
 }
 :where(.urp-admin) :is(.panel-head,.report-heading,.report-foot,.growth-totals,[id="account-wechat"]) {
@@ -2840,7 +2847,7 @@ border: 1px solid var(--admin-line) !important;
     font: inherit; color: var(--ui-muted); background: transparent; position: relative; cursor: crosshair; overflow: visible;
 }
 :where(.urp-admin) .plot-marks { display: flex; justify-content: center; gap: 3px; position: absolute; inset: 0; }
-:where(.urp-admin) .plot-marks i { display: block; position: relative; pointer-events: none; width: min(32%,20px); border-radius: 4px 4px 0 0; }
+:where(.urp-admin) .plot-marks i { display: block; position: relative; pointer-events: none; width: min(31%,18px); border-radius: 5px 5px 0 0; }
 :where(.urp-admin) .bar-current { background: var(--chart-current); }
 :where(.urp-admin) .bar-previous { background: var(--chart-prior); }
 :where(.urp-admin) .plot-marks .uncounted { align-self: flex-end; height: 12px; width: min(64%,16px); background: repeating-linear-gradient(135deg,transparent 0 4px,var(--ui-line) 4px 5px); }
@@ -2967,9 +2974,38 @@ border: 1px solid var(--admin-line) !important;
 :where(.urp-admin) .urp-semester-form { align-items: end; }
 :where(.urp-admin) .urp-semester-form :is(input,button), :where(.urp-admin) .urp-mode-segmented button { min-height: 44px; }
 :where(.urp-admin) .admin-toast-region { z-index: 500; }
-:where(.urp-admin) .admin-login .login-box { border: 1px solid var(--admin-line); box-shadow: none; border-radius: var(--desk-radius); }
-:where(.urp-admin) .login-kicker { color: var(--ui-ink); font-size: 15px; font-weight: 610; }
-:where(.urp-admin) .admin-login .login-box h1 { margin-top: 24px; font-size: 23px; }
+:where(.urp-admin) .admin-login .login-box {
+    --sign-in-inset: clamp(20px, 5vw, 36px);
+    padding: var(--sign-in-inset);
+    border: 1px solid var(--admin-line);
+    border-radius: var(--desk-radius);
+    overflow: hidden;
+    box-shadow: var(--ui-shadow-popover);
+}
+:where(.urp-admin) .login-kicker {
+    justify-content: flex-start;
+    margin: 0;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ui-ink);
+    font-size: 18px;
+    font-weight: 680;
+}
+:where(.urp-admin) .admin-login .login-box h1 { margin-top: 24px; font-size: 24px; }
+:where(.urp-admin) .login-box .login-desc {
+    max-width: none;
+    margin: 6px 0 22px;
+    font-size: 14px;
+    text-wrap: balance;
+}
+:where(.urp-admin) .login-desc a { color: var(--ui-accent); text-underline-offset: 3px; }
+:where(.urp-admin) .login-box .form-group label { font-size: 14px; }
+:where(.urp-admin) .login-box .login-btn { box-shadow: var(--ui-shadow-action); font-size: 16px; }
+:where(.urp-admin) .login-box .error-message:empty { display: none; }
+@media (max-width: 540px) {
+    :where(.urp-admin) .admin-login { padding-inline: 16px; }
+}
 @media (max-width: 1130px) {
     :where(.urp-admin) .mast-product { display: none; }
     :where(.urp-admin) .mast-brand h1 { margin: 0; border: 0; padding: 0; font-size: 17px; font-weight: 660; color: var(--ui-ink); }
@@ -3005,10 +3041,14 @@ border: 1px solid var(--admin-line) !important;
         gap: 3px; flex-direction: column; min-height: 55px; font-size: 12px; padding: 4px 0;
     }
     :where(.urp-admin) .admin-main-nav .desk-icon { width: 21px; height: 21px; }
-    :where(.urp-admin) .admin-main-nav .tab-btn.active { background: transparent; color: var(--ui-accent); }
     :where(.urp-admin) .admin-main-nav .tab-btn.active::before {
-        content: ''; position: absolute; top: -5px; width: 34px; height: 3px;
-        border-radius: 0 0 3px 3px; background: currentColor;
+        content: "";
+        position: absolute;
+        top: -5px;
+        width: 30px;
+        height: 3px;
+        border-radius: 0 0 3px 3px;
+        background: currentColor;
     }
     :where(.urp-admin) .admin-content { padding-block: 18px calc(var(--dock-size) + 24px); }
     :where(.urp-admin) .admin-content :is(summary, input, button, textarea, select) { scroll-margin-bottom: calc(var(--dock-size) + 8px); }
@@ -3043,11 +3083,11 @@ border: 1px solid var(--admin-line) !important;
     :where(.urp-admin) .today-stat .desk-icon { width: 15px; height: 15px; }
     :where(.urp-admin) .overview-body {
         display: block; background: var(--ui-surface); padding: 12px var(--desk-inset) 4px;
-        border-radius: var(--desk-radius); border: 1px solid var(--admin-line);
+        border-radius: var(--desk-radius); border: 1px solid var(--admin-line); box-shadow: var(--ui-shadow-panel);
     }
     :where(.urp-admin) .phone-series { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); width: 100%; }
     :where(.urp-admin) .desk-switch.phone-series button { padding: 4px 0; min-width: 0; min-height: 36px; font-size: 13px; }
-    :where(.urp-admin) .overview-details { padding: 3px 0 0; background: transparent; border: 0; border-radius: 0; }
+    :where(.urp-admin) .overview-details { padding: 3px 0 0; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
     :where(.urp-admin) .overview-details .panel-head { display: none; }
     :where(.urp-admin) .activity-breakdown { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 4px; }
     :where(.urp-admin) .activity-breakdown strong { font-size: 19px; }
@@ -3141,7 +3181,11 @@ border: 1px solid var(--admin-line) !important;
 /* 二级视图依任务限定阅读宽度，查询结果与写入操作分区。 */
 @layer components.workspace {
 :where(body.urp-admin #tab-members) .member-status-none { color: var(--ui-muted); font-weight: 560; }
-:where(body.urp-admin #tab-members) .member-pane { padding: clamp(14px, 2vw, 24px); }
+:where(body.urp-admin #tab-members) .member-pane {
+    padding: clamp(14px, 2vw, 24px);
+    border-radius: var(--ui-radius);
+    box-shadow: var(--ui-shadow-panel);
+}
 :where(body.urp-admin #tab-members) .member-search,
 :where(body.urp-admin #tab-wechat) form {
     display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end;
@@ -3220,13 +3264,35 @@ border: 1px solid var(--admin-line) !important;
 :where(body.urp-admin) .admin-view .announcement-actions { gap: 8px; }
 :where(body.urp-admin #tab-members) .member-pane .commission-mini-grid,
 :where(body.urp-admin #tab-members) .member-pane .withdraw-history-item { font-size: 14px; }
-:where(body.urp-admin #tab-withdrawals) .member-table { background: var(--ui-surface); }
+@media (min-width: 769px) {
+    :where(body.urp-admin #tab-withdrawals) .member-table { background: var(--ui-surface); }
+}
+@media (max-width: 768px) {
+    :where(body.urp-admin :is(#tab-withdrawals, #tab-commission)) .member-table { background: transparent; }
+    :where(body.urp-admin :is(#tab-withdrawals, #tab-commission)) .member-table tbody tr {
+        background: var(--ui-surface);
+        border-radius: var(--ui-radius);
+        box-shadow: var(--ui-shadow-panel);
+    }
+}
 
-:where(body.urp-admin :is(#tab-feedback, #tab-announcements)) .announcement-card { padding: clamp(14px, 1.5vw, 20px); }
+:where(body.urp-admin :is(#tab-feedback, #tab-announcements)) .announcement-card {
+    padding: clamp(14px, 1.5vw, 20px);
+    border-radius: var(--ui-radius);
+    box-shadow: var(--ui-shadow-panel);
+}
 :where(body.urp-admin :is(#tab-feedback, #tab-announcements)) .announcement-header { flex-flow: row wrap; align-items: center; gap: 8px 12px; }
 :where(body.urp-admin :is(#tab-feedback, #tab-announcements)) .announcement-header h3 { min-width: 0; overflow-wrap: anywhere; }
 :where(body.urp-admin :is(#tab-feedback, #tab-announcements)) .announcement-content {
-    background: var(--ui-surface-soft); color: var(--ui-ink); border-color: var(--admin-line); overflow-wrap: anywhere;
+    background: var(--ui-surface-soft); color: var(--ui-ink); border: 0; overflow-wrap: anywhere;
+}
+:where(body.urp-admin #tab-feedback) .announcement-header { border-bottom: 0; padding-bottom: 0; }
+:where(body.urp-admin #tab-feedback) .announcement-card .announcement-content {
+    margin: 12px 0;
+    padding: 12px 14px;
+    border-radius: var(--ui-radius-sm);
+    font-size: 15px;
+    line-height: 1.65;
 }
 :where(body.urp-admin :is(#tab-feedback, #tab-announcements)) .announcement-footer { margin-top: 12px; gap: 8px; }
 :where(body.urp-admin :is(#tab-feedback, #tab-announcements)) :is(.edit-btn, .delete-btn) {

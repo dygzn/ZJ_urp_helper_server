@@ -27,6 +27,7 @@ function gradeTrendPlot(rows, selected) {
         const line = top != null && next != null
             ? `<svg class="${(index + 1) % narrow ? 'join-narrow' : ''} ${(index + 1) % wide ? 'join-wide' : ''}"
                 viewBox="0 0 100 112" preserveAspectRatio="none" aria-hidden="true">
+                <polygon points="0,${top} 100,${next} 100,112 0,112"/>
                 <line x1="0" y1="${top}" x2="100" y2="${next}" vector-effect="non-scaling-stroke"/></svg>` : '';
         return `<div class="grade-trend-column">${line}
             <button type="button" class="grade-trend-term" data-gpa-term="${escapeHtml(term.id)}" aria-pressed="${term === selected}"
