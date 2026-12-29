@@ -85,6 +85,25 @@ test('switching to an empty week hides the header message and retains the grid',
     }
 });
 
+test('a reference grid distinguishes an unknown semester from missing weeks', async () => {
+    const message = {style:{}};
+    const document = {addEventListener(){}, getElementById: id => id === 'schedule-message' ? message : null};
+    const context = vm.createContext({document, window:{}, console, localStorage:{setItem(){}}});
+    installApi(context);
+    vm.runInContext(readAppSource(['schedule']), context);
+    vm.runInContext(`
+        state.cachedSchedule = {};
+        currentSemesterStartValue = () => '2026-09-07';
+        displaySchedule = () => {};
+    `, context);
+    for (const [reason, description] of [['unknown_semester','学期未确认'],
+        ['different_semester','来源为其他学期'], ['', '上课周次未提供']]) {
+        context.scheduleReference = {reason};
+        await context.loadSchedule(1);
+        assert.ok(message.textContent.includes(description), message.textContent);
+    }
+});
+
 function loadMiniProgramPage(name, handleRequest, now = Date.now, getToken = () => 'test-token') {
     const app = {
         globalData: { bindingRevision: 1 },

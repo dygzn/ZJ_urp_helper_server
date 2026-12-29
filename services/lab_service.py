@@ -25,6 +25,8 @@ MAX_PDF = 20 * 1024 * 1024
 MAX_ATTACHMENT = 20 * 1024 * 1024
 UPLOAD_TIMEOUT = (15, 120)
 UNVERIFIED_UPLOAD = '未能确认文件上传结果，请先刷新任务或到实验站核对，勿重复提交'
+WEB_REPORT_STATUS = re.compile(r'(?:(?:实验|预习)?报告)?(?:提交|上传)?状\s*态\s*[:：]?\s*(.+)')
+WEB_SUBMITTED_STATUS = re.compile(r'(?:预习报告|实验报告|报告)?(?:待评阅|待批阅|已提交|已上传|已评阅|已批阅)[。！!]?')
 UPLOAD_SIZE_ERRORS = {
     404: r'\b404\.13\b|\bCONTENT_LENGTH_TOO_LARGE\b',
     500: r'maximum request length exceeded|超过了?最大请求长度',
@@ -652,9 +654,12 @@ def _attachment_status(soup):
     return row, {'supports_attachment': control is not None, 'attachment_name': name, 'attachment_hint': hint}
 
 
-def parse_report_status(page):
+def parse_report_status(page, *, web=False):
     _check_session(page)
-    soup = BeautifulSoup(page.text, 'html.parser')
+    return _parse_report_form(BeautifulSoup(page.text, 'html.parser'), web=web)
+
+
+def _parse_report_form(soup, *, web):
     file_input = soup.select_one('input[type=file][name=UpFile]')
     form = file_input.find_parent('form') if file_input else None
     attachment_row, attachment_info = _attachment_status(form or soup)
@@ -671,7 +676,21 @@ def parse_report_status(page):
         if attachment_row is not None and attachment_row in value.parents:
             continue
         text = value.strip()
-        match = re.fullmatch(r'状态\s*[:：]\s*(.{1,80})', text)
+        if web:
+            if '状' not in text:
+                continue
+            # “提交状态”可能拆成多个标签或单元格。优先读整行，避免遗漏同一行的失败提示。
+            match = None
+            for container in (value.find_parent('tr'), value.find_parent(['td', 'th', 'p', 'div']), value.parent):
+                if container is None or container is attachment_row:
+                    continue
+                match = WEB_REPORT_STATUS.fullmatch(container.get_text(strip=True)[:80])
+                if match:
+                    break
+            if not match:
+                match = WEB_REPORT_STATUS.fullmatch(text[:80])
+        else:
+            match = re.fullmatch(r'状态\s*[:：]\s*(.{1,80})', text)
         if match:
             site_status = match.group(1).strip()
             break
@@ -682,7 +701,12 @@ def parse_report_status(page):
         status = 'not_submitted'
     elif re.search(r'退回|驳回|重交', site_status):
         status = 'returned'
-    elif file_name or re.search(r'待评阅|待批阅|已提交|已上传|已评阅|已批阅', site_status):
+    elif WEB_SUBMITTED_STATUS.fullmatch(site_status):
+        status = 'submitted'
+    elif not web and re.search(r'待评阅|待批阅|已提交|已上传|已评阅|已批阅', site_status):
+        status = 'submitted'
+    elif file_name and (not web or not site_status):
+        # 旧客户端沿用文件名兜底。Web 不能用旧文件覆盖无法识别的原站状态。
         status = 'submitted'
     label = site_status or ('已上传文件' if file_name else '未见已上传文件')
     return {'status': status, 'label': label, 'site_status': site_status, 'file_name': file_name, **attachment_info}
@@ -706,7 +730,7 @@ def submission_statuses(key, semester, task_key=None, mode=None, course=None, *,
                                      'file_name': '', 'site_status': ''}
                     continue
                 try:
-                    reports[kind] = parse_report_status(_postback(state, target))
+                    reports[kind] = parse_report_status(_postback(state, target), web=include_attachment)
                 except LabSessionExpired:
                     raise
                 except LabError:
@@ -736,11 +760,37 @@ def _upload_rejection_message(soup):
         content = script.get_text()
         for match in re.finditer(r"alert\s*\(\s*(['\"])((?:\\.|(?!\1).){1,300})\1\s*\)", content):
             text = re.sub(r'\\(.)', r'\1', match.group(2)).strip()
-            if not text or re.search(r'(?:上传|提交|保存)\s*成功', text):
-                continue
-            if re.search(r'失败|错误|不允许|不支持|格式|扩展名|后缀|类型|超过|过大|不能大于|大小|不能为空|请选择|无效|禁止|非法|无法上传|不能上传', text):
+            if re.search(r'失败|错误|不允许|不支持|超过|过大|不能大于|不能为空|请选择|无效|禁止|非法|无法上传|不能上传', text):
+                return text[:150]
+            # 成功回执中也有文件大小、类型等信息。明确的错误提示仍优先。
+            if not re.search(r'(?:上传|提交|保存)\s*成功', text) and re.search(r'格式|扩展名|后缀|类型|大小', text):
                 return text[:150]
     return ''
+
+
+def report_is_submitted(report):
+    """同时检查持久化快照的原站文字，兼容旧解析器把含有「已上传」的文字一律记成成功。"""
+    if not report or report.get('status') != 'submitted' or report.get('status_read') is False:
+        return False
+    label = report.get('site_status')
+    return not label or bool(WEB_SUBMITTED_STATUS.fullmatch(str(label)))
+
+
+def _upload_confirmed(before, after, result_soup):
+    """核对本次提交。学校可能改名，附件和页面上的成功提示说明都不能证明主报告已交。"""
+    if not after.get('status_read') or not report_is_submitted(after):
+        return False
+    if after.get('file_name') and after['file_name'] != before['file_name']:
+        return True
+    if before['status'] == 'not_submitted' and not before['file_name']:
+        return True
+    # 同名覆盖没有可见的文件变化，只接受上传响应中的明确成功弹窗。
+    return any(re.match(
+        r"""\s*(?:window\.)?alert\s*\(\s*(['"])(?:上传|提交)成功"""
+        r"""(?:[，,！!。]\s*(?:等待教师评阅|文件大小\s*[:：]?\s*\d+(?:\.\d+)?\s*[KMG]B?))?[！!。]?\1\s*\)""",
+        script.get_text(),
+        re.I,
+    ) for script in result_soup.select('script'))
 
 
 def _clean_upload_name(filename, field):
@@ -811,6 +861,9 @@ def upload(key, item_id, kind, filename, data, semester=None, task_key=None, mod
     submit = form.select_one('input[name=btnSubmit]')
     if not file_input or not submit:
         raise LabError('实验站上传表单发生变化，未提交文件')
+    if web:
+        # 使用即将提交的目标表单作基准，列表缓存可能早于上一次重交。
+        before = _parse_report_form(soup, web=True)
     fields = _fields(form)
     fields['btnSubmit'] = submit.get('value', '')
     files = {'UpFile': (os.path.basename(filename), io.BytesIO(data), 'application/pdf')}
@@ -854,9 +907,10 @@ def upload(key, item_id, kind, filename, data, semester=None, task_key=None, mod
                 current = submission_statuses(key, semester, task_key, mode, course, **options)
                 if web:
                     matched = next((item for item in current.get('items', []) if item.get('task_key') == task_key), None)
-                    refreshed = bool(matched and matched.get('reports', {}).get(kind, {}).get('status_read'))
-                    answer['status_refreshed'] = refreshed
-                    if refreshed:
+                    report = matched.get('reports', {}).get(kind, {}) if matched else {}
+                    answer['status_refreshed'] = bool(report.get('status_read'))
+                    answer['confirmed'] = _upload_confirmed(before, report, result_soup)
+                    if answer['confirmed']:
                         answer['message'] = '文件已发送并已刷新状态，请核对下方文件名与原站状态'
                     else:
                         answer['message'] = '文件已发送，但提交状态未能核实，请刷新任务或到实验站核对，勿重复提交'

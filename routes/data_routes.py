@@ -195,21 +195,25 @@ def _finder_options(payload):
 
 
 def _plan_week(user, config, plan, week, *, payload=None, save=False):
-    from services.study_plan_service import change_study_session, remaining_slots, save_plan, validate_slots
+    from services.study_plan_service import (
+        change_study_session, merge_legacy_week, remaining_slots, save_plan, validate_slots,
+    )
     from services.study_service import resolve_study_week
 
     username = user['username']
     weeks = plan.pop('weeks', {})
     confirmed = str(week) in weeks or bool(plan['slots'])
     previous = weeks.get(str(week), plan['slots'])
-    single = save and 'change' in payload
+    editing = save and ('change' in payload or 'changes' in payload)
     adding = save and 'additions' in payload
     generate = payload is not None and not save and 'slots' not in payload and (
         not confirmed or payload.get('replace') is True)
     slots = preserve = previous
     changed = []
-    if single:
-        preserve, changed = change_study_session(previous, payload['change'])
+    if editing:
+        multiple = 'changes' in payload
+        preserve, changed = change_study_session(
+            previous, payload['changes' if multiple else 'change'], multiple=multiple)
         slots = validate_slots(preserve + changed)
     elif adding:
         changed = validate_slots(payload['additions'])
@@ -248,8 +252,8 @@ def _plan_week(user, config, plan, week, *, payload=None, save=False):
     # 所有候选都被占用时，不把本次请求误当成主动清空计划。
     kept = details.pop('slots', slots)
     lost_replacement = False
-    if single:
-        # 单次调整预览后若时间又变了，保留原安排，交给用户重新确认。
+    if editing:
+        # 任一调整预览后若时间又变了，保留整组原安排，交给用户重新确认。
         lost_replacement = any(s not in kept for s in changed)
     elif save and not adding:
         # 整周预览后被完全占用的替代时段不能导致同日原有记录意外丢失。
@@ -263,7 +267,15 @@ def _plan_week(user, config, plan, week, *, payload=None, save=False):
         confirmed = False
     elif save:
         # 增量变更不把其他自习因课程、考试而临时缩短的展示结果写回。
-        stored = slots if single or adding else kept
+        stored = slots if editing or adding else kept
+        if checked and previous and kept and not (editing or adding or payload.get('replace')):
+            # 旧版只提交可见列表。仅扣除消失的可见区间和实际新增的分钟，
+            # 未修改的原时段保持连续。显式空列表仍按旧约定清空整周。
+            visible = resolve_study_week(ctx, week, previous, preserve=previous)['slots']
+            stored = merge_legacy_week(previous, visible, kept)
+            if stored != kept:
+                details = resolve_study_week(ctx, week, stored, preserve=stored)
+                kept = details.pop('slots')
         plan = save_plan(username, config, plan['first'], plan['revision'], stored, week=week,
                          verified_exams=exams if checked and kept else None, verified_courses=courses)
         confirmed = True
@@ -291,8 +303,11 @@ def api_study_plan(user):
             raise ValueError('自习计划格式错误。')
         if not reading and payload.get('account') != username:
             raise PlanConflict('登录账号已更换，请重新打开自习计划。')
-        partial = {'change', 'additions'}.intersection(payload)
-        if partial and (not saving or 'week' not in payload or 'slots' in payload or len(partial) != 1):
+        if 'replace' in payload and type(payload['replace']) is not bool:
+            raise ValueError('请确认是否替换整周计划。')
+        partial = {'change', 'changes', 'additions'}.intersection(payload)
+        if partial and (not saving or 'week' not in payload or 'slots' in payload
+                        or 'replace' in payload or len(partial) != 1):
             raise ValueError('添加自习、单次变更与整周计划请分开保存。')
         if saving and 'week' not in payload:
             # 兼容旧版重复计划；不能覆盖已单独确认的周。

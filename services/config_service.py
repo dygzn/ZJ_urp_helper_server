@@ -2,6 +2,7 @@
 配置管理服务
 """
 import json
+import logging
 import copy
 import os
 import secrets
@@ -17,6 +18,9 @@ from constants import CONFIG_FILE
 
 _CONFIG_LOCK = threading.RLock()
 _REQUEST_URL_KEY = '_urp_url_snapshot'
+_REQUIRED_JSON = object()
+# 已经读过或保存过配置的进程不能在文件消失后重新切回默认数据库。
+_known_config_paths = set()
 _BACKGROUND_CONFIG = ContextVar('urp_background_config', default=None)
 _CAMPUS_HOST = '192.168.16.207'
 _CAMPUS_PORTS = (9001, 9002, 9003, 9004)
@@ -196,6 +200,8 @@ def load_json_file(filepath, default=None):
         with open(filepath, 'r', encoding='utf-8') as f:
             return json.load(f)
     except Exception:
+        if default is _REQUIRED_JSON:
+            raise
         return default
 
 
@@ -274,15 +280,12 @@ def configure_app_security(app):
     app.secret_key = secrets.token_hex(32) if debug and 'SECRET_KEY' in invalid else secret_key
 
 
-def get_config(*, fresh=False):
-    """获取系统配置"""
-    background = _BACKGROUND_CONFIG.get()
-    if not fresh and background is not None:
-        return copy.deepcopy(background)
-    cache_key = 'urp.config_snapshot'
-    if not fresh and has_request_context() and cache_key in request.environ:
-        return copy.deepcopy(request.environ[cache_key])
-    default_config = {
+class ConfigUnavailable(RuntimeError):
+    """核心配置读取失败。消息不含路径、配置内容和底层异常。"""
+
+
+def _default_config():
+    return {
         'urp_url': 'http://your-urp-url.com',
         'current_url_index': 0,
         'urp_urls': [
@@ -303,9 +306,56 @@ def get_config(*, fresh=False):
             }
         },
     }
-    config = load_json_file(CONFIG_FILE, default_config)
+
+
+def _remember_config(path):
+    # 只记录“已经配置过”。跨进程和重启均可识别，标记中不保存任何配置数据。
+    if path in _known_config_paths or not os.path.isfile(path):
+        return
+    try:
+        with open(path + '.initialized', 'xb'):
+            pass
+    except FileExistsError:
+        pass
+    except OSError as error:
+        # 只读部署仍可读现有文件，当前进程继续防止缺失时回退。
+        logging.getLogger(__name__).warning('无法创建配置初始化标记 (%s)', type(error).__name__)
+    _known_config_paths.add(path)
+
+
+def _read_config():
+    path = os.path.abspath(CONFIG_FILE)
+    try:
+        config = load_json_file(CONFIG_FILE, _REQUIRED_JSON)
+    except FileNotFoundError as error:
+        if (path not in _known_config_paths and not os.path.lexists(path)
+                and not os.path.lexists(path + '.initialized')):
+            return _default_config()
+        raise ConfigUnavailable('系统配置文件缺失') from error
+    except (OSError, ValueError, RecursionError) as error:
+        _remember_config(path)
+        raise ConfigUnavailable('系统配置文件无法读取或解析') from error
+
+    _remember_config(path)
     if not isinstance(config, dict):
-        return default_config
+        raise ConfigUnavailable('系统配置必须是 JSON 对象')
+    database = config.get('database', {})
+    if (not isinstance(database, dict)
+            or str(database.get('type', 'sqlite')).lower() not in ('sqlite', 'mysql')
+            or not isinstance(database.get('mysql', {}), dict)):
+        raise ConfigUnavailable('数据库配置格式无效')
+    return config
+
+
+def get_config(*, fresh=False):
+    """获取系统配置"""
+    background = _BACKGROUND_CONFIG.get()
+    if not fresh and background is not None:
+        return copy.deepcopy(background)
+    cache_key = 'urp.config_snapshot'
+    if not fresh and has_request_context() and cache_key in request.environ:
+        return copy.deepcopy(request.environ[cache_key])
+    config = _read_config()
     if not fresh and has_request_context():
         request.environ[cache_key] = copy.deepcopy(config)
     return config
@@ -314,6 +364,7 @@ def get_config(*, fresh=False):
 def save_config(config):
     """保存系统配置"""
     save_json_file(CONFIG_FILE, config)
+    _remember_config(os.path.abspath(CONFIG_FILE))
     if has_request_context():
         request.environ.pop('urp.config_snapshot', None)
 
@@ -368,9 +419,8 @@ def _config_file_lock():
 
 def update_config(mutator):
     with _CONFIG_LOCK, _config_file_lock():
-        if has_request_context():
-            request.environ.pop('urp.config_snapshot', None)
-        config = get_config()
+        # 后台任务可能带有旧快照。只能在持锁后基于实际文件修改。
+        config = get_config(fresh=True)
         mutator(config)
         save_config(config)
         return config

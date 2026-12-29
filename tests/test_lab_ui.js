@@ -871,7 +871,7 @@ test('refreshed web upload keeps retry button enabled without error styling', as
         '/api/lab/upload': {
             success: true,
             message: '文件已发送并已刷新状态，请核对下方文件名与原站状态',
-            data: { confirmed: false, status_refreshed: true, listing: refreshedListing },
+            data: { confirmed: true, status_refreshed: true, listing: refreshedListing },
         },
     });
     await get('lab-query').listeners.click();
@@ -883,6 +883,30 @@ test('refreshed web upload keeps retry button enabled without error styling', as
     tab(get, 'submitted');
     assert.equal(get('lab-message').classList.contains('lab-error'), false);
     assert.equal(upload(get).disabled, false);
+});
+
+test('readable synchronous upload response is still locked without confirmation', async () => {
+    const item = { id: '0', task_key: 'course-a', cells: ['1', '课程甲'], pre: true, report: true, reports: {
+        report: { status: 'submitted', label: '待评阅', file_name: '旧.pdf', status_read: true },
+    } };
+    const { get } = labPage([item], {
+        '/api/lab/upload': {
+            success: true, message: '请核对原站，勿重复提交',
+            data: { confirmed: false, status_refreshed: true },
+        },
+    });
+    await get('lab-query').click();
+    tab(get, 'submitted');
+    upload(get).click();
+    await get('lab-file').listeners.change({ target: { files: [pdfFile()] } });
+    await get('lab-upload-form').listeners.submit({ preventDefault() {} });
+    assert.equal(get('lab-message').classList.contains('lab-error'), true);
+    tab(get, 'todo');
+    assertNeedsVerification(get);
+    await get('lab-query').click();
+    assertNeedsVerification(get);
+    await get('lab-refresh').click();
+    assertCanResubmit(get);
 });
 
 test('unbinding or switching students clears previous unverified upload locks', async () => {
@@ -1125,7 +1149,7 @@ test('P2-1: transient 5xx during background poll keeps polling until task succee
     assertCanResubmit(get);
 });
 
-test('P2-2: reentry clears unverified background lock on first load when submission status is already read', async () => {
+test('reentry cannot clear an uncertain upload with a readable stale report, manual verification never resends', async () => {
     const item = { id: '0', task_key: 'course-a', cells: ['1', '课程甲'], pre: true, report: true };
     const unverifiedTask = {
         task_id: 'f'.repeat(32), semester: '2026-2027-1-1', mode: '按课程', course: null,
@@ -1133,7 +1157,7 @@ test('P2-2: reentry clears unverified background lock on first load when submiss
         report_filename: 'report.pdf', attachment_filename: '', status: 'unverified',
         active: false, can_leave: false,
         message: '未能确认文件上传结果', error_code: 'LAB_UPLOAD_UNVERIFIED',
-        error_detail: '未能确认文件上传结果', report_status: null,
+        error_detail: '未能确认文件上传结果', report_status: { status_read: true, status: 'submitted', file_name: 'report.pdf' },
     };
     const listingWithReadStatus = {
         semester: '2026-2027-1-1', mode: '按课程',
@@ -1142,17 +1166,71 @@ test('P2-2: reentry clears unverified background lock on first load when submiss
         headers: ['编号', '课程'],
         items: [{ ...item, reports: { report: { status: 'submitted', label: '待评阅', file_name: 'report.pdf', status_read: true } } }],
     };
+    const statusUrl = '/api/lab/submission-status?semester=2026-2027-1-1&mode=' + encodeURIComponent('按课程');
     const { get, load, requests } = labPage([item], {
         '/api/lab/status': { success: true, student_id: '2026001', password_bound: false, logged_in: true, data: { ...listingWithReadStatus, items: [item] } },
-        ['/api/lab/submission-status?semester=2026-2027-1-1&mode=' + encodeURIComponent('按课程')]: { success: true, data: listingWithReadStatus },
+        [statusUrl]: { success: true, data: listingWithReadStatus },
+        [statusUrl + '&task_key=course-a']: { success: true, data: listingWithReadStatus },
         '/api/lab/upload-tasks': { success: true, data: { tasks: [unverifiedTask], has_active: false } },
         [`/api/lab/upload-tasks/${unverifiedTask.task_id}`]: { success: true, message: '已移除任务记录' },
     });
     await load();
+    assertNeedsVerification(get);
+    assert.ok(!requests.some(r => r.options?.method === 'DELETE'));
+    const report = listingWithReadStatus.items[0].reports.report;
+    report.status = 'unknown';
+    await control(get, 'labVerify', 'report').click();
+    assertNeedsVerification(get);
+    assert.ok(!requests.some(r => r.options?.method === 'DELETE'));
+    report.status = 'submitted';
+    await control(get, 'labVerify', 'report').click();
+    assert.ok(!requests.some(r => r.url === '/api/lab/upload'));
     tab(get, 'submitted');
     assert.equal(upload(get).disabled, false);
     assert.ok(requests.some(r => r.url === `/api/lab/upload-tasks/${unverifiedTask.task_id}` && r.options?.method === 'DELETE'));
 });
+
+test('a later read can resolve an unverified upload when the school shows a new PDF', async () => {
+    const item = { id: '0', task_key: 'course-a', cells: ['1', '课程甲'], report: true, reports: {
+        report: { status: 'submitted', label: '待评阅', file_name: '学校重命名.pdf', status_read: true },
+    } };
+    const task = {
+        task_id: 'e'.repeat(32), semester: '2026-2027-1-1', mode: '按课程', kind: 'report',
+        task_key: item.task_key, status: 'unverified', report_filename: 'report.pdf',
+        report_status: { status_read: true, status: 'submitted', file_name: '旧文件.pdf' },
+    };
+    const { get, requests } = labPage([item], {
+        '/api/lab/upload-tasks': { success: true, data: { tasks: [task], has_active: false } },
+    });
+    await get('lab-query').click();
+    assertCanResubmit(get);
+    assert.ok(requests.some(r => r.url === '/api/lab/upload-tasks/' + task.task_id && r.options?.method === 'DELETE'));
+    assert.ok(!requests.some(r => r.url === '/api/lab/upload'));
+});
+
+for (const duplicate of [false, true]) {
+    test('automatic verification keeps the lock on ' + (duplicate ? 'duplicate task keys' : 'an empty previous form'), async () => {
+        const item = { id: '0', task_key: 'course-a', cells: ['1', '课程甲'], report: true, reports: {
+            report: { status: 'submitted', label: '待评阅', file_name: '旧文件.pdf', status_read: true },
+        } };
+        const items = [item];
+        if (duplicate) items.push({ ...item, id: '1', cells: ['2', '课程乙'], reports: {
+            report: { ...item.reports.report, file_name: '其他项目.pdf' },
+        } });
+        const task = {
+            task_id: 'e'.repeat(32), semester: '2026-2027-1-1', mode: '按课程', kind: 'report',
+            task_key: item.task_key, status: 'unverified', report_filename: '新文件.pdf',
+            report_status: duplicate ? item.reports.report : { status_read: true, status: 'unknown', file_name: '' },
+        };
+        const { get, requests } = labPage(items, {
+            '/api/lab/upload-tasks': { success: true, data: { tasks: [task], has_active: false } },
+        });
+        await get('lab-query').click();
+        assert.ok(!requests.some(r => r.options?.method === 'DELETE'));
+        assert.equal(control(get, 'labVerify', 'report').disabled, false);
+        assert.equal(findNode(get('lab-list'), el => el.dataset?.labUpload === 'report'), undefined);
+    });
+}
 
 test('P2-3 frontend: 409 without task payload triggers immediate background task sync and polling', async () => {
     const item = { id: '0', task_key: 'course-a', cells: ['1', '课程甲'], pre: true, report: true };

@@ -24,7 +24,7 @@ from urp.login import (
     _response_text,
 )
 from services.temporary_session_service import user_data_file, current_temporary_session
-from services.config_service import get_urp_routing, normalize_urp_url, save_json_file
+from services.config_service import get_urp_routing, normalize_urp_url
 from services.urp_transport import configure_urp_transport
 from urp.session_store import load_user_cookies
 from services.grade_reads import read_grade_page
@@ -101,21 +101,38 @@ def _require_grade_content(soup, recognized, *, page_type='unrecognized_page'):
         raise GradePageError(page_type=page_type, body_bytes=getattr(soup, '_urp_body_bytes', None))
 
 
-class _GradeTableClosures(HTMLParser):
-    """从原文跟踪表格嵌套，只认可实际闭合的成绩表。"""
+class _TableClosures(HTMLParser):
+    """跟踪原文中的真实表格闭合，忽略注释及脚本中的标签。"""
 
     def __init__(self):
         super().__init__()
         self.stack = []
         self.closed = 0
+        self.selects = 0
 
     def handle_starttag(self, tag, attrs):
         if tag == 'table':
             self.stack.append('displayTag' in (dict(attrs).get('class') or '').split())
+        elif tag == 'select':
+            self.selects += 1
 
     def handle_endtag(self, tag):
+        if tag == 'select' and self.selects:
+            self.selects -= 1
         if tag == 'table' and self.stack and self.stack.pop():
             self.closed += 1
+
+
+_INCOMPLETE_SCHEDULE = '教务系统返回的课表不完整，请稍后重试。'
+
+
+def _check_schedule_markup(html):
+    # BeautifulSoup 会自动补齐截断的表格，需在解析前检查原始响应。
+    tables = _TableClosures()
+    tables.feed(html)
+    tables.close()
+    if tables.stack or tables.selects:
+        raise ValueError(_INCOMPLETE_SCHEDULE)
 
 
 def _check_grade_markup(soup, html, *, failed_records=False):
@@ -126,7 +143,7 @@ def _check_grade_markup(soup, html, *, failed_records=False):
             if tag == 'table' and failed_records:
                 # 学校的不及格记录页缺少外层布局表的结束标签。必须同时拿到
                 # 尚未通过和曾未通过两张完整数据表，随后仍逐表验证表头和课程行。
-                tables = _GradeTableClosures()
+                tables = _TableClosures()
                 tables.feed(html)
                 tables.close()
                 if tables.closed >= 2 and not any(tables.stack):
@@ -739,36 +756,32 @@ class URP_query:
 
     # ==================== 课表查询 ====================
 
-    def _publish_schedule(self, schedule):
-        from services.config_service import _CONFIG_LOCK, _config_file_lock
-
-        # 与自习提交的最后一次核对互斥。锁顺序与 update_config 保持一致。
-        with _CONFIG_LOCK, _config_file_lock():
-            save_json_file(user_data_file(self.account, 'schedule.json'), schedule)
-
     def schedule_cx(self):
         """优先更新按周课表，原入口空白时查询最近一期有课的历年课表。"""
+        from services.schedule_cache_service import begin_schedule_update
+
+        update = begin_schedule_update(self.account, self._session_id, user_data_file(self.account, 'schedule.json'))
         schedule = self._fetch_current_schedule()
         if not schedule:
-            return self._update_schedule_from_history()
+            return self._update_schedule_from_history(update)
 
-        self._publish_schedule(schedule)
+        update.publish(self.account, schedule)
         return schedule
 
-    def _update_schedule_from_history(self):
-        from services.urp_service import get_config, read_raw_schedule
+    def _update_schedule_from_history(self, update):
+        from services.urp_service import read_raw_schedule
 
         history = self.historical_schedule_cx(include_details=True)
         schedule = history.get('weekly_schedule', {})
-        config = get_config()
+        config = update.semester
         cached = read_raw_schedule(self.account, config)
         semester = history['semester']
-        different_semester = self._historical_semester_differs(semester, config.get('semester_start'))
+        reference_reason = self._historical_reference_reason(semester, config.get('semester_start'))
         courses = [course for week in schedule.values() for course in week]
         # 缺少标识字段的明细仅用于兜底，避免覆盖已有的完整课表。
         has_identity = all(course['课程号'] and course['教师'] for course in courses)
-        if schedule and not different_semester and (has_identity or not any(cached.values())):
-            self._publish_schedule(schedule)
+        if schedule and not reference_reason and (has_identity or not any(cached.values())):
+            update.publish(self.account, schedule, only_if_empty=not has_identity)
             return schedule
 
         grid = history['courses']
@@ -778,22 +791,24 @@ class URP_query:
             raise ValueError('未查到可用的课程表，请稍后重试')
         label = next((entry['label'] for entry in history['semesters'] if entry['value'] == semester), semester)
         reference = {'semester': semester, 'label': label, 'courses': grid}
-        if different_semester:
-            reference['reason'] = 'different_semester'
-        save_json_file(user_data_file(self.account, 'schedule_reference.json'), reference)
+        if reference_reason:
+            reference['reason'] = reference_reason
+        update.publish(self.account, reference, reference=True)
         return cached
 
     @staticmethod
-    def _historical_semester_differs(semester, semester_start):
+    def _historical_reference_reason(semester, semester_start):
         match = re.fullmatch(r'(\d{4})-(\d{4})-([12])-1', semester)
-        if not match:
-            return False
+        if not match or int(match[2]) != int(match[1]) + 1:
+            return 'unknown_semester'
         try:
             start = date.fromisoformat(semester_start or '')
         except (ValueError, TypeError):
-            return False
+            return 'unknown_semester'
         year = int(match.group(int(match[3])))
-        return start.year != year or (start.month >= 7) != (match[3] == '1')
+        if start.year != year or (start.month >= 7) != (match[3] == '1'):
+            return 'different_semester'
+        return ''
 
     def _fetch_current_schedule(self):
         headers = {
@@ -811,9 +826,11 @@ class URP_query:
             params={'actionType': '6', 'yzxh': self.account},
             verify=False,
         )
-        return self._parse_weekly_schedule(BeautifulSoup(_response_text(response), 'html.parser'))
+        html = _response_text(response)
+        _check_schedule_markup(html)
+        return self._parse_weekly_schedule(BeautifulSoup(html, 'html.parser'))
 
-    def _parse_weekly_schedule(self, soup):
+    def _parse_weekly_schedule(self, soup, *, historical=False):
         def expand_header_cells(header_row):
             names = []
             for cell in header_row.find_all(['th', 'td'], recursive=False):
@@ -873,11 +890,27 @@ class URP_query:
                 return ''
             return _clean_table_text(cell)
 
+        # 部分历年页面只有网格和不含节数列的精简明细，可继续保留网格参考。
+        if historical and header_index('节数', '上课节数') is None:
+            return {}
+
+        def time_fields(cells):
+            return (cell_text(cells, '星期', '上课星期'),
+                    self._parse_period(cell_text(cells, '节次', '上课节次')),
+                    cell_text(cells, '节数', '上课节数'))
+
+        def valid_time(day, period, length):
+            return (day in {'1', '2', '3', '4', '5', '6', '7'}
+                    and period.isdecimal() and 1 <= int(period) <= 10
+                    and length.isdecimal() and 1 <= int(length) <= 11 - int(period))
+
         num_cols = len(header_names)
+        required_cols = max(i + 1 for i, name in enumerate(header_names) if name not in ('', '备注'))
         week_col_idx = header_index('周次', '上课周次')
         course_name_col_idx = header_index(*_COURSE_NAME_HEADERS)
 
         schedule_by_week = defaultdict(list)
+        unknown_weeks = False
         # col_idx -> [remaining_rows, cell]
         active_spans = {}
         last_course_info = {}
@@ -894,7 +927,9 @@ class URP_query:
                     active_spans.clear()
                 continue
 
-            if len(tds) == 1 and _parse_cell_span(tds[0], 'colspan') > 1:
+            if len(tds) == 1 and (_parse_cell_span(tds[0], 'colspan') > 1
+                                  or re.fullmatch(r'(暂无|没有|未查到|无)(数据|课程|课表|记录)[。！!]?',
+                                                  _clean_table_text(tds[0]))):
                 for col_idx in list(active_spans):
                     active_spans[col_idx][0] -= 1
                     if active_spans[col_idx][0] <= 0:
@@ -909,7 +944,28 @@ class URP_query:
             row_cells = {}
             own_cols = set()
 
-            if had_active_spans or total_row_colspan >= num_cols:
+            # 不带 rowspan 的续行从周次起填，带备注时可能和少一列备注的新课等宽。
+            # 只有周次和时段都能按续行对齐时，才可继承上一门课的身份。
+            continuation = False
+            if (not had_active_spans and last_course_info.get('课程名') and week_col_idx > 0
+                    and required_cols <= week_col_idx + total_row_colspan <= num_cols):
+                col_idx = week_col_idx
+                candidate = {}
+                for cell in tds:
+                    candidate[col_idx] = cell
+                    col_idx += _parse_cell_span(cell, 'colspan')
+                if valid_time(*time_fields(candidate)):
+                    try:
+                        continuation = bool(self._parse_weeks(cell_text(candidate, '周次', '上课周次')))
+                    except ValueError:
+                        pass
+                if continuation:
+                    row_cells = candidate
+                    own_cols.update(candidate)
+
+            if not continuation:
+                if not had_active_spans and not any(_clean_table_text(cell) for cell in tds):
+                    continue
                 col_idx = 0
                 cell_iter = iter(tds)
                 while col_idx < num_cols:
@@ -932,16 +988,8 @@ class URP_query:
                         for c in range(col_idx, min(num_cols, col_idx + colspan)):
                             active_spans[c] = [rowspan - 1, cell]
                     col_idx += colspan
-            else:
-                if len(tds) < 7 or not last_course_info.get('课程名'):
-                    continue
-                if week_col_idx is not None and week_col_idx > 0 and week_col_idx + len(tds) <= num_cols:
-                    offset = week_col_idx
-                else:
-                    offset = num_cols - len(tds)
-                for idx, cell in enumerate(tds):
-                    row_cells[offset + idx] = cell
-                    own_cols.add(offset + idx)
+                if col_idx < required_cols:
+                    raise ValueError(_INCOMPLETE_SCHEDULE)
 
             raw_course_name = cell_text(row_cells, *_COURSE_NAME_HEADERS)
             raw_week = cell_text(row_cells, '周次', '上课周次')
@@ -953,7 +1001,7 @@ class URP_query:
                 active_spans.clear()
                 continue
 
-            if had_active_spans or total_row_colspan >= num_cols:
+            if not continuation:
                 course_no = cell_text(row_cells, *_COURSE_NO_HEADERS)
                 course_seq = cell_text(row_cells, *_COURSE_SEQ_HEADERS)
                 current_course_info = {
@@ -972,22 +1020,26 @@ class URP_query:
             else:
                 current_course_info = last_course_info
 
-            if not current_course_info.get('课程名'):
+            day_str, period_num, duration_str = time_fields(row_cells)
+            # 未排课时整组时间字段为空。已有部分排课信息的记录不能静默丢弃。
+            if not any((raw_week, day_str, period_num, duration_str)):
                 continue
-
-            week_str = raw_week
-            if not week_str:
+            if (not current_course_info.get('课程名') or not raw_week
+                    or not valid_time(day_str, period_num, duration_str)):
+                raise ValueError(_INCOMPLETE_SCHEDULE)
+            try:
+                weeks = self._parse_weeks(raw_week)
+            except ValueError as error:
+                # 不支持的历年周次格式仅展示网格，数字范围错误则拒绝整份结果。
+                if not historical or re.fullmatch(r'[第周0-9,\s-]+', raw_week):
+                    raise ValueError(_INCOMPLETE_SCHEDULE) from error
+                unknown_weeks = True
                 continue
-
-            day_str = cell_text(row_cells, '星期', '上课星期')
-            period_str = cell_text(row_cells, '节次', '上课节次')
-            duration_str = cell_text(row_cells, '节数', '上课节数')
+            if not weeks:
+                raise ValueError(_INCOMPLETE_SCHEDULE)
             campus_str = cell_text(row_cells, '校区')
             building_str = cell_text(row_cells, '教学楼')
             room_str = cell_text(row_cells, '教室')
-
-            weeks = self._parse_weeks(week_str)
-            period_num = self._parse_period(period_str)
             location = f'{campus_str}{building_str}{room_str}'
             for week in weeks:
                 schedule_by_week[week].append({
@@ -1001,6 +1053,11 @@ class URP_query:
                     '位置': location,
                 })
 
+        # 末行的课程标识仍要求有续行时，闭合的表格本身也可能缺课。
+        if course_name_col_idx in active_spans or header_index(*_COURSE_NO_HEADERS) in active_spans:
+            raise ValueError(_INCOMPLETE_SCHEDULE)
+        if unknown_weeks:
+            return {}
         return {str(week): courses for week, courses in schedule_by_week.items()}
 
     def historical_schedule_cx(self, semester=None, *, include_details=False):
@@ -1054,7 +1111,10 @@ class URP_query:
             data={'zxjxjhh': semester},
             verify=False,
         )
-        soup = BeautifulSoup(_response_text(response), 'html.parser')
+        html = _response_text(response)
+        if include_details:
+            _check_schedule_markup(html)
+        soup = BeautifulSoup(html, 'html.parser')
 
         semesters = []
         selected_semester = ''
@@ -1066,6 +1126,12 @@ class URP_query:
                 if option.has_attr('selected'):
                     selected_semester = value
 
+        # 部分旧页面固定选中默认项。仅在请求的学期已从选项消失，且返回页
+        # 明确选中另一学期时，拒绝把返回的历史明细当作请求学期的课表。
+        if (include_details and semester and selected_semester and selected_semester != semester
+                and not any(option['value'] == semester for option in semesters)):
+            raise ValueError('教务系统返回的课表学期已变化，请重新更新课表。')
+
         grid_table = self._find_historical_grid(soup)
         if not grid_table and not (allow_empty or include_details) and (semester or not semesters):
             raise Exception("未找到历年课表网格，学校可能暂未开放课表查询")
@@ -1073,21 +1139,10 @@ class URP_query:
         result = {
             'semester': semester or selected_semester,
             'semesters': semesters,
-            'courses': self._parse_historical_grid(grid_table) if grid_table else [],
+            'courses': self._parse_historical_grid(grid_table, strict=include_details) if grid_table else [],
         }
         if include_details:
-            try:
-                weekly = self._parse_weekly_schedule(soup)
-            except ValueError:
-                # 周次无法解析时保留原始网格作为参考。
-                weekly = {}
-            has_valid_slots = all(
-                course['星期'] in {'1', '2', '3', '4', '5', '6', '7'}
-                and course['节次'].isdecimal() and int(course['节次']) > 0
-                and course['节数'].isdecimal() and int(course['节数']) > 0
-                for courses in weekly.values() for course in courses
-            )
-            result['weekly_schedule'] = weekly if has_valid_slots else {}
+            result['weekly_schedule'] = self._parse_weekly_schedule(soup, historical=True)
         return result
 
     @staticmethod
@@ -1145,11 +1200,14 @@ class URP_query:
         return None
 
     @classmethod
-    def _parse_historical_grid(cls, grid_table):
+    def _parse_historical_grid(cls, grid_table, *, strict=False):
         period_pattern = re.compile(r'第+\s*([一二三四五六七八九十\d]{1,3})\s*节+')
         courses = []
+        day_spans = {}
 
         for row in grid_table.find_all('tr'):
+            if row.find_parent('table') is not grid_table:
+                continue
             cells = row.find_all(['td', 'th'], recursive=False)
             if not cells:
                 continue
@@ -1165,11 +1223,31 @@ class URP_query:
             if period_index is None or period is None:
                 continue
 
-            day_cells = cells[period_index + 1:period_index + 8]
-            if len(day_cells) != 7:
+            # 星期网格的跨节课程沿用前一行的单元格，横向合并按实际列宽展开。
+            day_cells = []
+            for cell in cells[period_index + 1:]:
+                day_cells.extend([cell] * min(7, _parse_cell_span(cell, 'colspan')))
+            if len(day_cells) >= 7:
+                day_spans.clear()
+            expanded = []
+            remaining = iter(day_cells)
+            for day in range(7):
+                if day in day_spans:
+                    periods, cell = day_spans.pop(day)
+                else:
+                    cell = next(remaining, None)
+                    if cell is None:
+                        break
+                    periods = _parse_cell_span(cell, 'rowspan')
+                if periods > 1:
+                    day_spans[day] = (periods - 1, cell)
+                expanded.append(cell)
+            if len(expanded) != 7:
+                if strict:
+                    raise ValueError(_INCOMPLETE_SCHEDULE)
                 continue
 
-            for day, cell in enumerate(day_cells, start=1):
+            for day, cell in enumerate(expanded, start=1):
                 for text in cls._historical_cell_parts(cell):
                     course = cls._parse_historical_course_text(text)
                     if course:
@@ -1179,6 +1257,8 @@ class URP_query:
                         })
                         courses.append(course)
 
+        if strict and day_spans:
+            raise ValueError(_INCOMPLETE_SCHEDULE)
         courses.sort(key=lambda course: (
             int(course['星期']),
             int(course['节次']),
@@ -1270,10 +1350,12 @@ class URP_query:
         for part in week_str.split(','):
             part = part.strip()
             if '-' in part:
-                start, end = part.split('-')
-                weeks.extend(range(int(start), int(end) + 1))
-            elif part:
-                weeks.append(int(part))
+                start, end = map(int, part.split('-'))
+            else:
+                start = end = int(part)
+            if not 1 <= start <= end <= 25:
+                raise ValueError(_INCOMPLETE_SCHEDULE)
+            weeks.extend(range(start, end + 1))
         return sorted(set(weeks))
 
     @staticmethod

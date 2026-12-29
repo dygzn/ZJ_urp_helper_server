@@ -3,7 +3,7 @@ import { state } from './store.js';
 import { switchPage, focusCurrentPage } from './router.js';
 import { mountStudyRange } from './study-range.js';
 import { mountStudyFinder } from './study-finder.js';
-import { requestClassrooms, fetchStudyPlan, saveStudyPlan, previewStudyPlan, legacyStudySlots, remainingSlots, overlap } from './study-plan.js';
+import { requestClassrooms, fetchStudyPlan, saveStudyPlan, previewStudyPlan, legacyStudySlots, remainingSlots, editStudyPreview } from './study-plan.js?v=20261229';
 
 const weekdays = '一二三四五六日';
 const clock = n => [Math.floor(n / 60), n % 60].map(x => String(x).padStart(2, '0')).join(':');
@@ -149,9 +149,7 @@ export function mountClassrooms(page, { findStudy = false } = {}) {
     }
 
     function removeSlot(slot) {
-        const keep = item => item.day !== slot.day || item.start < slot.start || item.end > slot.end;
-        plan = {...plan, slots:plan.slots.filter(s => s !== slot), entries:plan.entries.filter(keep),
-            skipped:(plan.skipped || []).filter(keep)};
+        plan = editStudyPreview(plan, slot);
         dirty = true;
         feedback.textContent = '已从预览移除，确认保存后生效。';
         renderPlans();
@@ -205,25 +203,25 @@ export function mountClassrooms(page, { findStudy = false } = {}) {
     async function preview() {
         if (!plan || $('.study-range-error').textContent) return;
         let options = {...selection(), replace:!!original.confirmed};
-        let additions;
         if (editing) {
             const slot = editing.slot;
             const next = {...slot, ...selection()};
             if (slot.campus !== next.campus || slot.building !== next.building) delete next.room;
             const other = plan.slots.filter(s => s !== slot);
-            additions = remainingSlots([next], other);
+            const additions = remainingSlots([next], other);
             if (!additions.length) {
                 error.textContent = '这个时间已有自习安排，原时段已保留。';
                 return;
             }
-            options = {slots:[...other, ...additions]};
+            options = {slots:additions};
         }
         await perform(async () => {
-            const data = await previewStudyPlan(scope, original, options);
-            if (!data.slots.length || (additions && !data.entries.some(e => additions.some(s => overlap(e,s))))) {
+            const result = await previewStudyPlan(scope, original, options);
+            if (!result.slots.length || (editing && !result.entries.length)) {
                 throw new Error('这段时间没有可安排的空档，原计划已保留。');
             }
-            const note = data.adjusted ? '已留出被占用的时间。' : '';
+            const data = editing ? editStudyPreview(plan, editing.slot, result) : {...result, replace:true};
+            const note = result.adjusted ? '已留出被占用的时间。' : '';
             return {data,dirty:true,message:note + '共 ' + data.slots.length + ' 段自习，可逐条调整或取消。'};
         });
         if (dirty && !editing) $('.study-plan-heading').scrollIntoView({block:'start'});
@@ -448,7 +446,7 @@ export function mountClassrooms(page, { findStudy = false } = {}) {
     scope.listen(submit, 'click', () => {
         if (!dirty || editing) return;
         perform(async () => {
-            const data = await saveStudyPlan(scope, original, plan.slots);
+            const data = await saveStudyPlan(scope, original, plan.slots, plan.replace);
             if (data.not_saved) throw new Error('有时段已无空档，原计划已保留，请重新核对。');
             const message = data.adjusted ? '已避开被占用的时间，保存剩余自习安排。' : '已保存到当前教务账号。';
             return {data, dirty:false, message};

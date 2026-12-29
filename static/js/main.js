@@ -14,7 +14,7 @@ import * as navigation from './modules/navigation.js';
 import * as announcements from './modules/announcements.js';
 import * as miniapp from './modules/miniapp.js?v=2';
 import * as feedback from './modules/feedback.js';
-import * as member from './modules/member.js';
+import * as member from './modules/member.js?v=2';
 import * as evaluation from './modules/evaluation.js?v=20261228';
 import * as service from './modules/service.js';
 import * as ad from './modules/ad.js';
@@ -97,12 +97,12 @@ function showPageLoading(page, scope) {
     };
 }
 
-const lab = lazyPage('lab', () => import('./modules/lab.js?v=12'), 'mountLab',
+const lab = lazyPage('lab', () => import('./modules/lab.js?v=13'), 'mountLab',
     ['initializeLab', 'loadLabPage'], ['unmountLab', 'resetLabState']);
 const courseSelection = lazyPage('course-selection', () => import('./modules/course-selection.js'), 'mountCourseSelection',
     ['switchCourseSelectionView', 'loadCourseSelectionOverview', 'runServerFilter', 'submitSelectedCourses',
         'loadSelectedCourses', 'dropSelectedCourse'], ['unmountCourseSelection']);
-const { mountClassrooms } = lazyPage('classrooms', () => import('./modules/classrooms.js'), 'mountClassrooms');
+const { mountClassrooms } = lazyPage('classrooms', () => import('./modules/classrooms.js?v=20261229'), 'mountClassrooms');
 const { mountPapers } = lazyPage('papers', () => import('./modules/papers.js'), 'mountPapers');
 
 const domains = { auth, router, schedule: { ...scheduleGestures, ...schedule }, grades, home, exams, calendar, ui, navigation,

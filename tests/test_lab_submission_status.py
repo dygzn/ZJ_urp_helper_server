@@ -17,6 +17,26 @@ SUBMITTED = SimpleNamespace(url=lab.BASE + '/student/sybgKc.aspx', text='''
 
 
 class SubmissionStatusTests(unittest.TestCase):
+    def test_web_status_combines_nested_text_and_does_not_confuse_attachments_with_the_report(self):
+        for text, expected in [
+            ('状态：<span>未提交</span>', 'not_submitted'),
+            ('<span>状态：</span><span>已退回</span>', 'returned'),
+            ('提交状态：未提交', 'not_submitted'),
+            ('报告上传状态：<span>已退回</span>', 'returned'),
+            ('<span>状</span>态：未提交', 'not_submitted'),
+            ('<span>状</span><span>态：</span><span>已提交</span>', 'submitted'),
+            ('状态：待评阅</td><td>上传失败', 'unknown'),
+            ('状态</td><td>已提交', 'submitted'),
+            ('状态：</td><td>待评阅', 'submitted'),
+            ('状态：已上传附件', 'unknown'),
+            ('状态：待评阅<span>（上传失败）</span>', 'unknown'),
+        ]:
+            with self.subTest(text=text):
+                page = SimpleNamespace(url=SUBMITTED.url, text=SUBMITTED.text.replace('<span>状态:待评阅</span>', text))
+                report = lab.parse_report_status(page, web=True)
+                self.assertTrue(report['site_status'])
+                self.assertEqual(report['status'], expected)
+
     def test_uploaded_report_and_pending_review_come_from_form_not_list_button(self):
         result = lab.parse_report_status(SUBMITTED)
         self.assertEqual(result['status'], 'submitted')
@@ -92,6 +112,17 @@ class SubmissionStatusTests(unittest.TestCase):
             result = lab.submission_statuses(key, 'spring')
         self.assertEqual(result['items'][0]['reports']['report']['status'], 'unknown')
         self.assertIn('失败', result['items'][0]['reports']['report']['label'])
+
+    def test_unrecognized_site_status_with_pdf_is_uncertain_on_web_and_preserves_legacy_view(self):
+        key = ('student', 'device')
+        page = SimpleNamespace(url=SUBMITTED.url, text=SUBMITTED.text.replace('待评阅', '无法识别'))
+        current = state(listing(('课程甲',)))
+        with patch.dict(lab._states, {key: current}, clear=True), patch.object(lab, '_postback', return_value=page):
+            web = lab.submission_statuses(key, 'spring', include_attachment=True)['items'][0]['reports']['report']
+            legacy = lab.submission_statuses(key, 'spring')['items'][0]['reports']['report']
+        self.assertTrue(web['status_read'])
+        self.assertEqual(web['status'], 'unknown')
+        self.assertEqual(legacy['status'], 'submitted')
 
 
 if __name__ == '__main__':

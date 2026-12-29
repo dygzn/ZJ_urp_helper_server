@@ -8,7 +8,7 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.security import safe_join
 from database import init_db, init_database_connections
 from services.activity_service import init_activity_tracking
-from services.config_service import configure_app_security, get_config, get_current_urp_url
+from services.config_service import ConfigUnavailable, configure_app_security, get_config, get_current_urp_url
 from services.ad_service import EVENT_COLUMNS, record_ad_event
 from services.ad_config_service import get_ad_config
 from services.temporary_session_service import start_temporary_session_cleanup
@@ -172,6 +172,16 @@ app.register_blueprint(lab_bp)
 app.register_blueprint(chat_bp)
 app.register_blueprint(paper_bp)
 app.register_blueprint(grade_alert_bp)
+
+@app.errorhandler(ConfigUnavailable)
+def handle_config_unavailable(error):
+    app.logger.error('暂停处理请求，%s', error)
+    message = '系统配置暂时不可用，请稍后重试或联系管理员。'
+    response = (jsonify(success=False, message=message) if request.path.startswith('/api/')
+                else app.response_class(message, mimetype='text/plain'))
+    response.cache_control.no_store = True
+    return response, 503
+
 
 @app.errorhandler(Exception)
 def handle_api_exception(error):

@@ -82,6 +82,9 @@ Thumbs.db
 !/tests/test_site_stats.py
 !/tests/test_chat_database.py
 !/tests/test_member_service.py
+!/tests/test_payment_settlement.py
+!/tests/test_member_payment_warning.py
+!/tests/test_config_integrity.py
 !/tests/test_member_expiry.py
 !/tests/test_revenue_forecast.py
 !/tests/browser_revenue_forecast.cjs

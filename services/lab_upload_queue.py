@@ -221,6 +221,10 @@ def _serialize_task(row):
                 report_status = parsed
         except ValueError:
             report_status = None
+    # 旧版本可能把“读到表单”写成成功。只修正显示，不改历史记录或重新入队。
+    if record['status'] == 'succeeded' and report_status and not lab.report_is_submitted(report_status):
+        record.update(status='unverified', message=lab.UNVERIFIED_UPLOAD,
+                      error_code='LAB_UPLOAD_UNVERIFIED', error_detail=lab.UNVERIFIED_UPLOAD)
     return {
         'task_id': record['task_id'],
         'semester': record['semester'],
@@ -581,43 +585,55 @@ def cancel_queued_tasks(
 
 def claim_next_task(*, task_id=None, now=None):
     """原子抢占一条可执行任务（跨多 Gunicorn worker 互斥）。"""
-    now_sec = int(time.time() if now is None else now)
-    now_ms = int(now_sec * 1000)
     pid = os.getpid()
-    lease_until = now_sec + TASK_LEASE_SECONDS
-
+    claimed = None
+    cleanup_after_commit = []
     with get_db() as conn:
+        now_ms = _now_ms() if now is None else int(now * 1000)
+        sql = """SELECT task_id FROM lab_upload_tasks
+                 WHERE status = 'queued' AND worker_host = ?
+                   AND (is_temporary = 0 OR worker_pid = ?) AND created_at > ?"""
+        params = [_HOST_ID, pid, now_ms - QUEUED_TTL_SECONDS * 1000]
         if task_id is not None:
-            candidates = conn.execute(
-                '''SELECT * FROM lab_upload_tasks
-                   WHERE task_id = ? AND status = 'queued' AND worker_host = ?
-                     AND (is_temporary = 0 OR worker_pid = ?)''',
-                (task_id, _HOST_ID, pid),
-            ).fetchall()
-        else:
-            candidates = conn.execute(
-                '''SELECT * FROM lab_upload_tasks
-                   WHERE status = 'queued' AND worker_host = ?
-                     AND (is_temporary = 0 OR worker_pid = ?)
-                   ORDER BY created_at ASC LIMIT 5''',
-                (_HOST_ID, pid),
-            ).fetchall()
-
+            sql += ' AND task_id = ?'
+            params.append(task_id)
+        candidates = conn.execute(sql + ' ORDER BY created_at ASC LIMIT 5', tuple(params)).fetchall()
         for row in candidates:
+            # 候选查询与抢占之间也可能跨过排队期限。
+            now_ms = _now_ms() if now is None else int(now * 1000)
+            lease_until = now_ms // 1000 + TASK_LEASE_SECONDS
             updated = conn.execute(
                 '''UPDATE lab_upload_tasks
                    SET status = 'uploading', worker_pid = ?, lease_until = ?,
                        started_at = ?, updated_at = ?, message = ?
-                   WHERE task_id = ? AND status = 'queued' ''',
-                (pid, lease_until, now_ms, now_ms, UPLOADING_MESSAGE, row['task_id']),
+                   WHERE task_id = ? AND status = 'queued' AND created_at > ?''',
+                (pid, lease_until, now_ms, now_ms, UPLOADING_MESSAGE, row['task_id'],
+                 now_ms - QUEUED_TTL_SECONDS * 1000),
             ).rowcount
-            if updated == 1:
-                claimed = conn.execute(
-                    'SELECT * FROM lab_upload_tasks WHERE task_id = ?',
-                    (row['task_id'],),
-                ).fetchone()
-                return dict(claimed) if claimed else None
-    return None
+            if updated != 1:
+                continue
+            candidate = conn.execute(
+                'SELECT * FROM lab_upload_tasks WHERE task_id = ?',
+                (row['task_id'],),
+            ).fetchone()
+            # UPDATE 可能等待写锁。持锁后再核对期限，事务提交前不让过期任务进入执行阶段。
+            claimed_ms = _now_ms() if now is None else int(now * 1000)
+            if candidate['created_at'] + QUEUED_TTL_SECONDS * 1000 > claimed_ms:
+                claimed = dict(candidate)
+                break
+            conn.execute(
+                """UPDATE lab_upload_tasks
+                   SET status = 'failed', active_slot = NULL, staging_relpath = '',
+                       error_code = 'TASK_EXPIRED', message = ?, error_detail = ?,
+                       started_at = NULL, lease_until = NULL, finished_at = ?, updated_at = ?
+                   WHERE task_id = ? AND status = 'uploading'""",
+                ('后台上传等待超时，请重新提交', '任务排队超时，暂存文件已清理',
+                 claimed_ms, claimed_ms, row['task_id']),
+            )
+            cleanup_after_commit.append(candidate['staging_relpath'])
+    for relpath in cleanup_after_commit:
+        _cleanup_staging_dir(relpath)
+    return claimed
 
 
 def _renew_task_lease(task_id, now_sec=None):
@@ -848,7 +864,7 @@ def execute_claimed_task(task):
                 if isinstance(candidate, dict):
                     report_status = candidate
 
-        if result.get('status_refreshed'):
+        if result.get('confirmed') is True and lab.report_is_submitted(report_status):
             return _finish_task(
                 task_id,
                 status='succeeded',
@@ -860,7 +876,7 @@ def execute_claimed_task(task):
             status='unverified',
             message=result.get('message') or lab.UNVERIFIED_UPLOAD,
             error_code='LAB_UPLOAD_UNVERIFIED',
-            error_detail='文件已发送至教务，但状态刷新未完成，请手动刷新或到实验站核对，勿重复提交',
+            error_detail=result.get('message') or lab.UNVERIFIED_UPLOAD,
             report_status=report_status,
         )
     finally:
@@ -877,8 +893,8 @@ def process_next_task(*, task_id=None, now=None):
 
 def cleanup_stale_tasks_and_staging(*, now=None):
     """兜底回收僵尸租约、超时排队任务、孤儿暂存目录与过期历史记录。"""
-    now_sec = int(time.time() if now is None else now)
-    now_ms = int(now_sec * 1000)
+    now_ms = _now_ms() if now is None else int(now * 1000)
+    now_sec = now_ms // 1000
     pid = os.getpid()
     recovered = 0
     removed_dirs = 0
@@ -916,12 +932,12 @@ def cleanup_stale_tasks_and_staging(*, now=None):
             '''SELECT task_id, is_temporary, worker_host, worker_pid, staging_relpath, created_at
                FROM lab_upload_tasks
                WHERE status = 'queued'
-                 AND (created_at < ? OR (is_temporary = 1 AND worker_host = ? AND worker_pid != ? AND created_at < ?))''',
+                 AND (created_at <= ? OR (is_temporary = 1 AND worker_host = ? AND worker_pid != ? AND created_at < ?))''',
             (queued_cutoff_ms, _HOST_ID, pid, temp_cutoff_ms),
         ).fetchall()
         for row in stale_queued:
             is_temp_dead = _is_dead_temp_worker_task(row, now_ms)
-            is_expired = int(row['created_at']) < queued_cutoff_ms
+            is_expired = int(row['created_at']) <= queued_cutoff_ms
             if not is_temp_dead and not is_expired:
                 continue
             code = 'TEMP_SESSION_EXPIRED' if is_temp_dead else 'TASK_EXPIRED'
@@ -992,12 +1008,14 @@ def _worker_loop(stop_event):
     next_cleanup = 0.0
     while not stop_event.is_set():
         try:
-            while not stop_event.is_set() and process_next_task() is not None:
-                pass
             now_mono = time.monotonic()
-            if not stop_event.is_set() and now_mono >= next_cleanup:
-                cleanup_stale_tasks_and_staging()
+            if now_mono >= next_cleanup:
                 next_cleanup = now_mono + CLEANUP_INTERVAL_SECONDS
+                cleanup_stale_tasks_and_staging()
+            if stop_event.is_set():
+                break
+            if process_next_task() is not None:
+                continue
         except Exception:
             _logger.warning('实验报告后台上传工作线程本轮未完成')
         _wake_event.wait(POLL_INTERVAL_SECONDS)

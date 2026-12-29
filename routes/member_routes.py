@@ -3,6 +3,7 @@
 """
 import os
 import hmac
+import sqlite3
 import traceback
 import uuid
 from datetime import datetime
@@ -79,25 +80,104 @@ def member_status(user):
     return jsonify(success=True, data=status)
 
 
+_CHECKOUT_SECONDS = 300
+
+
+def _order_in_progress():
+    return jsonify(success=False, code='ORDER_IN_PROGRESS',
+                   message='同一方案的订单正在确认，请稍后查看支付记录，暂勿重复下单。'), 409
+
+
+def _checkout_age(created, now):
+    start = _parse_datetime(created)
+    return (now - start).total_seconds() if start else _CHECKOUT_SECONDS
+
+
+def _checkout_candidate(conn, username, member_type, pay_type, requested):
+    """续付仅检查原订单。只有用户主动购买时才查找同方案可复用的订单。"""
+    if requested:
+        lock = ' FOR UPDATE' if hasattr(conn, 'conn') else ''
+        return conn.execute(
+            """SELECT order_no, pay_url, create_time, status FROM orders
+               WHERE order_no=? AND username=? AND member_type=?
+                 AND (pay_type=? OR pay_type IS NULL OR pay_type='')""" + lock,
+            (requested, username, member_type, pay_type),
+        ).fetchone()
+
+    # 兼容升级期间由旧进程结算的订单。旧回调只改状态，不释放新占用标记。
+    # 先读后按主键修复，避免空范围 UPDATE 与并发 INSERT 争用 MySQL 间隙锁。
+    rows = conn.execute(
+        """SELECT order_no, pay_url, create_time, status FROM orders
+           WHERE username=? AND member_type=? AND (status='pending' OR checkout_active=1)
+             AND (pay_type=? OR pay_type IS NULL OR pay_type='')
+           ORDER BY checkout_active DESC, create_time DESC LIMIT 2""",
+        (username, member_type, pay_type),
+    ).fetchall()
+    if rows and rows[0]['status'] != 'pending':
+        conn.execute("UPDATE orders SET checkout_active=NULL WHERE order_no=? AND status<>'pending'",
+                     (rows[0]['order_no'],))
+    return next((row for row in rows if row['status'] == 'pending'), None)
+
+
+def _request_payment_link(order_no, amount, notify_url, return_url, pay_type):
+    """只有网关明确拒绝才能立即释放订单。断线或响应不完整时仍可能收到付款通知。"""
+    import requests
+
+    sign = _generate_md5(MERCHANT_NUM + order_no + amount + notify_url + PAY_SECRET_KEY)
+    data = {
+        'merchantNum': MERCHANT_NUM, 'orderNo': order_no, 'amount': amount,
+        'notifyUrl': notify_url, 'returnUrl': return_url, 'payType': pay_type, 'sign': sign,
+    }
+    try:
+        response = requests.post(PAY_API_URL, data=data, timeout=10)
+        result = response.json()
+    except (requests.RequestException, ValueError):
+        return None, None
+    if isinstance(result, dict):
+        if result.get('success') is False:
+            return None, str(result.get('msg') or '支付平台未接受订单，请重试。')
+        payload = result.get('data')
+        if result.get('success') is True and isinstance(payload, dict):
+            url = payload.get('payUrl')
+            if isinstance(url, str) and url.strip():
+                return url, None
+    return None, None
+
+
 @member_bp.route('/api/member/create_order', methods=['POST'])
 @require_binding
 def member_create_order(user):
     data = request.get_json() or {}
+    if not isinstance(data, dict):
+        return jsonify(success=False, message='订单参数无效'), 400
     member_type = data.get('member_type')
     pay_type = data.get('pay_type', 'alipay')
-
-    if member_type not in MEMBER_PRICES:
-        return jsonify({'success': False, 'message': '无效的会员类型'})
+    requested = data.get('order_no')
+    if 'order_no' in data and (not isinstance(requested, str) or not requested.strip() or len(requested) > 64):
+        return jsonify(success=False, message='请选择有效订单。'), 400
+    if not isinstance(member_type, str) or member_type not in MEMBER_PRICES:
+        return jsonify(success=False, message='无效的会员类型')
     if pay_type != 'alipay':
-        return jsonify({'success': False, 'message': '目前仅支持支付宝支付'})
+        return jsonify(success=False, message='目前仅支持支付宝支付')
 
     username = user['username']
-    device_id = user['device_id']
     amount = MEMBER_PRICES[member_type]
-    now = member_now()
+    server_url = _get_server_url()
+    notify_url = f"{server_url}/api/member/pay_notify"
 
-    # 检查 5 分钟内是否有未支付的订单
+    # 预留和过期在同一短事务内完成。唯一索引也覆盖没有持久账号行的临时登录。
     with get_db() as conn:
+        if isinstance(conn, sqlite3.Connection) and not conn.in_transaction:
+            conn.execute('BEGIN IMMEDIATE')
+        recent = _checkout_candidate(conn, username, member_type, pay_type, requested)
+        now = member_now()
+        if requested:
+            if recent and recent['status'] == 'paid':
+                return jsonify(success=True, data=dict(order_no=recent['order_no'], paid=True))
+            if (not recent or recent['status'] != 'pending'
+                    or _checkout_age(recent['create_time'], now) >= _CHECKOUT_SECONDS):
+                return jsonify(success=False, message='原订单已失效，请刷新页面后核对支付记录。'), 409
+
         membership = conn.execute(
             'SELECT expire_time FROM memberships WHERE username = ?', (username,)
         ).fetchone()
@@ -112,61 +192,57 @@ def member_create_order(user):
                 'message': '网站2028年六月之后可能不运营，你确定要继续吗？',
                 'data': {'expire_time': projected_expire.isoformat()},
             })
-        recent = conn.execute(
-            "SELECT order_no, pay_url, create_time FROM orders WHERE username=? AND status='pending' AND member_type=? ORDER BY create_time DESC LIMIT 1",
-            (username, member_type)
-        ).fetchone()
 
-    if recent and recent['pay_url']:
-        create_dt = _parse_datetime(recent['create_time'])
-        if create_dt and 0 <= (now - create_dt).total_seconds() < 300:
-            return jsonify({'success': True, 'data': {'order_no': recent['order_no'], 'pay_url': recent['pay_url'], 'existing': True}})
-        else:
-            # 超时订单标记为失败
-            with get_db() as conn:
-                # 查询后的支付回调可能已经提交；只让仍待支付的订单过期。
-                conn.execute(
-                    "UPDATE orders SET status='failed' WHERE order_no=? AND status='pending'",
-                    (recent['order_no'],),
-                )
+        if recent:
+            age = _checkout_age(recent['create_time'], now)
+            if age < _CHECKOUT_SECONDS:
+                if not recent['pay_url'] or age < 0:
+                    return _order_in_progress()
+                return jsonify(success=True, data=dict(order_no=recent['order_no'],
+                                                       pay_url=recent['pay_url'], existing=True))
+            expired = conn.execute(
+                "UPDATE orders SET status='failed', checkout_active=NULL WHERE order_no=? AND status='pending'",
+                (recent['order_no'],),
+            )
+            if not expired.rowcount:
+                return jsonify(success=False, message='订单状态已变化，请查看支付记录。'), 409
 
-    order_no = uuid.uuid4().hex[:20]
-    server_url = _get_server_url()
-    notify_url = f"{server_url}/api/member/pay_notify"
-    return_url = f"{server_url}/?page=member"
+        order_no = uuid.uuid4().hex[:20]
+        try:
+            conn.execute("""INSERT INTO orders
+                (order_no, device_id, username, member_type, amount, pay_type, status, create_time,
+                 notify_url, checkout_active)
+                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, 1)""",
+                (order_no, user['device_id'], username, member_type, amount, pay_type, now.isoformat(), notify_url))
+        except Exception as error:
+            # 并发的 MySQL 事务可能都没看见对方的预留。只认唯一键冲突，不重放网关请求。
+            if (error.args[:1] == (1062,) or
+                    isinstance(error, sqlite3.IntegrityError) and 'UNIQUE constraint failed' in str(error)):
+                return _order_in_progress()
+            raise
 
-    sign_str = MERCHANT_NUM + order_no + amount + notify_url + PAY_SECRET_KEY
-    sign = _generate_md5(sign_str)
+    pay_url, rejection = _request_payment_link(
+        order_no, amount, notify_url, f"{server_url}/?page=member", pay_type)
 
-    order_data = {
-        'merchantNum': MERCHANT_NUM,
-        'orderNo': order_no,
-        'amount': amount,
-        'notifyUrl': notify_url,
-        'returnUrl': return_url,
-        'payType': pay_type,
-        'sign': sign
-    }
-
-    try:
-        import requests as req_lib
-        res = req_lib.post(PAY_API_URL, data=order_data, timeout=10)
-        if not res.text.startswith('{'):
-            return jsonify({'success': False, 'message': f'支付接口异常: {res.text[:100]}'})
-        pay_result = res.json()
-        if not pay_result.get('success') or not pay_result.get('data', {}).get('payUrl'):
-            return jsonify({'success': False, 'message': pay_result.get('msg', '获取支付链接失败')})
-        pay_url = pay_result['data']['payUrl']
-    except Exception as e:
-        return jsonify({'success': False, 'message': f'支付请求失败: {str(e)}'})
-
+    # 通知可能早于网关响应。只给仍由本次创建的待支付订单写链接，绝不覆盖已结算结果。
     with get_db() as conn:
-        conn.execute('''
-            INSERT INTO orders (order_no, device_id, username, member_type, amount, pay_type, status, create_time, notify_url, pay_url)
-            VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
-        ''', (order_no, device_id, username, member_type, amount, pay_type, now.isoformat(), notify_url, pay_url))
-
-    return jsonify({'success': True, 'data': {'order_no': order_no, 'pay_url': pay_url}})
+        if pay_url and _checkout_age(now, member_now()) < _CHECKOUT_SECONDS:
+            updated = conn.execute(
+                """UPDATE orders SET pay_url=? WHERE order_no=? AND status='pending'
+                   AND checkout_active=1 AND pay_url IS NULL""", (pay_url, order_no))
+            if updated.rowcount:
+                return jsonify(success=True, data=dict(order_no=order_no, pay_url=pay_url))
+        elif rejection:
+            updated = conn.execute(
+                "UPDATE orders SET status='failed', checkout_active=NULL WHERE order_no=? AND status='pending'",
+                (order_no,))
+            if updated.rowcount:
+                return jsonify(success=False, message=rejection)
+        current = conn.execute('SELECT status FROM orders WHERE order_no=?', (order_no,)).fetchone()
+        if current and current['status'] == 'paid':
+            return jsonify(success=True, data=dict(order_no=order_no, paid=True))
+    return jsonify(success=False, code='ORDER_UNCONFIRMED',
+                   message='暂未确认下单结果，请查看支付记录核对。若仍无支付链接，请在 5 分钟后重试。'), 503
 
 
 @member_bp.route('/api/member/pay_notify', methods=['GET', 'POST'])
@@ -216,7 +292,7 @@ def member_pay_notify():
             paid_at = member_now()
             paid_at_iso = paid_at.isoformat()
             conn.execute(
-                "UPDATE orders SET status='paid', pay_time=? WHERE order_no=?",
+                "UPDATE orders SET status='paid', pay_time=?, checkout_active=NULL WHERE order_no=?",
                 (paid_at_iso, order_no)
             )
 
@@ -435,10 +511,12 @@ def member_orders(user):
     result = []
     for r in rows:
         d = dict(r)
-        if d['status'] == 'pending' and d['pay_url']:
-            create_dt = _parse_datetime(d['create_time'])
-            if create_dt and 0 <= (now - create_dt).total_seconds() < 300:
+        if d['status'] == 'pending':
+            age = _checkout_age(d['create_time'], now)
+            if 0 <= age < _CHECKOUT_SECONDS and d['pay_url']:
                 d['active_pay_url'] = d['pay_url']
-                d['expire_seconds'] = 300 - int((now - create_dt).total_seconds())
+                d['expire_seconds'] = _CHECKOUT_SECONDS - int(age)
+            elif not d['pay_url']:
+                d['awaiting_link'] = age < _CHECKOUT_SECONDS
         result.append(d)
     return jsonify({'success': True, 'data': result})

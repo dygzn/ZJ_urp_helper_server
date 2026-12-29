@@ -709,19 +709,36 @@ function initializeLabViews() {
 }
 
 // 只有本次重新读取的原站状态才能解除待核实锁。轮询拿到的任务记录和旧列表都不是核实结果。
-function pendingVerification() {
-    const keys = new Set([...uploadStates].filter(([, value]) => value === 'unverified').map(([key]) => key));
-    for (const [key, task] of backgroundTasks) if (task.status === 'unverified') keys.add(key);
+function pendingVerification({ includeLocal = false } = {}) {
+    const keys = new Map();
+    if (includeLocal) {
+        for (const [key, value] of uploadStates) if (value === 'unverified') keys.set(key, null);
+    }
+    for (const [key, task] of backgroundTasks) if (task.status === 'unverified') keys.set(key, task.task_id);
     return keys;
 }
 
-function resolveVerification(data, readItems, pendingKeys) {
+function hasReportStatus(report) {
+    return report?.status_read && ['submitted', 'not_submitted', 'returned'].includes(report.status);
+}
+
+function resolveVerification(data, readItems, pendingKeys, manualKey = '') {
     for (const item of readItems) {
         for (const kind of reportKinds) {
             const key = uploadKey(data, item, kind);
-            if (!pendingKeys.has(key) || !item.reports?.[kind]?.status_read) continue;
-            if (uploadStates.get(key) === 'unverified') uploadStates.delete(key);
+            const report = item.reports?.[kind];
+            if (!pendingKeys.has(key) || !hasReportStatus(report)) continue;
+            if (data.items.filter(candidate => candidate.task_key === item.task_key).length !== 1) continue;
             const task = backgroundTasks.get(key);
+            if (pendingKeys.get(key) !== (task?.status === 'unverified' ? task.task_id : null)) continue;
+            // 自动查询只有看到新报告才能清除后台提示。行内核实只解锁用户选中的报告。
+            if (manualKey && manualKey !== key) continue;
+            if (!manualKey && task?.status === 'unverified') {
+                const previous = task.report_status;
+                if (!hasReportStatus(previous) || !previous.file_name || report.status !== 'submitted'
+                    || !report.file_name || report.file_name === previous.file_name) continue;
+            }
+            if (uploadStates.get(key) === 'unverified') uploadStates.delete(key);
             if (task?.status !== 'unverified') continue;
             backgroundTasks.delete(key);
             allBackgroundTasks = allBackgroundTasks.filter(entry => entry.task_id !== task.task_id);
@@ -740,7 +757,7 @@ async function verifyReport(row) {
     if (!row.item.task_key) return el('lab-refresh').click();
     const operation = resources.capture();
     const listing = currentListing;
-    const pendingKeys = pendingVerification();
+    const pendingKeys = pendingVerification({ includeLocal: true });
     setBusy(true);
     message('正在核实' + kindLabel(row.kind) + '…');
     try {
@@ -754,11 +771,12 @@ async function verifyReport(row) {
         // 原站按项目同时回读两种报告。其他项目可能只有缓存，不能替换。
         const fresh = matches[0];
         row.item.reports = fresh.reports || {};
-        resolveVerification(listing, [row.item], pendingKeys);
+        resolveVerification(listing, [row.item], pendingKeys, row.key);
         render(listing);
         const report = fresh.reports?.[row.kind];
         const text = [row.title, kindLabel(row.kind), report?.label, report?.file_name].filter(Boolean).join(' ');
-        message(report?.status_read ? text : text + '，暂时无法核实，请到实验站核对。', !report?.status_read);
+        const verified = hasReportStatus(report);
+        message(verified ? text : text + '，暂时无法核实，请到实验站核对。', !verified);
     } catch (error) {
         if (error.name !== 'AbortError') message(error.message, true);
     } finally {
@@ -770,7 +788,7 @@ async function verifyReport(row) {
     }
 }
 
-async function displayTasks(data) {
+async function displayTasks(data, verificationOptions) {
     const operation = resources.capture();
     if (!currentListing || scopeQuery(currentListing) !== scopeQuery(data)) tab = null;
     render(data);
@@ -778,7 +796,7 @@ async function displayTasks(data) {
     await operation.wait(fetchBackgroundTasks());
     if (data.items.some(item => item.task_key)) {
         message('正在读取报告提交状态…');
-        const pendingKeys = pendingVerification();
+        const pendingKeys = pendingVerification(verificationOptions);
         const result = await operation.wait(api('/api/lab/submission-status?' + scopeQuery(data)));
         resolveVerification(result.data, result.data.items, pendingKeys);
         render(result.data);
@@ -1116,10 +1134,9 @@ async function submitLabUpload(event) {
     if (!operation.isActive() || pending !== task) return;
     const accepted = Boolean(response.success && response.accepted && response.data?.task);
     const inProgress = response.code === 'LAB_UPLOAD_IN_PROGRESS';
-    const refreshed = Boolean(response.success && response.data?.status_refreshed);
     const unverified = !accepted && !inProgress && (
         response.code === 'LAB_UPLOAD_UNVERIFIED'
-        || (response.success && response.data?.confirmed === false && !refreshed)
+        || (response.success && response.data?.confirmed === false)
     );
     if (unverified) uploadStates.set(task.key, 'unverified');
     else uploadStates.delete(task.key);
@@ -1288,7 +1305,7 @@ export function initializeLab() {
             message(error.message, true);
         } finally { if (operation.isActive()) setBusy(false); }
     });
-    const refreshTasks = async (semester, mode, course) => {
+    const refreshTasks = async (semester, mode, course, verificationOptions) => {
         if (busy || pending) return;
         const operation = resources.capture();
         setBusy(true);
@@ -1296,7 +1313,7 @@ export function initializeLab() {
         message('正在查询实验任务…');
         try {
             const result = await operation.wait(api(`/api/lab/experiments?${listingQuery(semester, mode, course)}`));
-            await operation.wait(displayTasks(result.data));
+            await operation.wait(displayTasks(result.data, verificationOptions));
             message(resultSummary(result.data));
         } catch (error) {
             if (error.name === 'AbortError') return;
@@ -1311,10 +1328,10 @@ export function initializeLab() {
     };
     resources.listen(el('lab-semester'), 'change', event => refreshTasks(event.target.value, currentListing?.mode));
     resources.listen(el('lab-mode'), 'change', event => refreshTasks(el('lab-semester').value, event.target.value));
-    const refreshCourse = () => refreshTasks(el('lab-semester').value, currentListing?.mode,
-        currentListing?.courses?.length ? el('lab-course').value : null);
-    resources.listen(el('lab-course'), 'change', refreshCourse);
-    resources.listen(el('lab-refresh'), 'click', refreshCourse);
+    const refreshCourse = options => refreshTasks(el('lab-semester').value, currentListing?.mode,
+        currentListing?.courses?.length ? el('lab-course').value : null, options);
+    resources.listen(el('lab-course'), 'change', () => refreshCourse());
+    resources.listen(el('lab-refresh'), 'click', () => refreshCourse({ includeLocal: true }));
     resources.listen(el('lab-unbind'), 'click', async () => {
         if (busy || pending) return;
         const operation = resources.capture();

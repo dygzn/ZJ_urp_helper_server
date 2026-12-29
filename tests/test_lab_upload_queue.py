@@ -8,6 +8,7 @@ import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from flask import Flask
@@ -134,7 +135,7 @@ class LabUploadQueueTests(unittest.TestCase):
             'status_read': True,
         }
         upload_mock_result = {
-            'confirmed': False,
+            'confirmed': True,
             'status_refreshed': True,
             'message': '文件已发送并已刷新状态，请核对下方文件名与原站状态',
             'listing': {
@@ -191,6 +192,81 @@ class LabUploadQueueTests(unittest.TestCase):
                 ).fetchone()
             self.assertEqual(row['staging_relpath'], '')
             self.assertIsNone(row['active_slot'])
+
+    def test_web_submission_requires_evidence_for_this_upload_and_never_resends(self):
+        from test_lab_service import COURSE_HTML
+
+        def form(status, filename=''):
+            link = f'<a href="/file.pdf">{filename}</a>' if filename else ''
+            return SimpleNamespace(url=lab.BASE + '/student/sybgKc.aspx', text=f'''
+                <form><table><tr><td>实验报告</td><td><input type="file" name="UpFile">{link}</td></tr>
+                <tr><td>状态：{status}</td></tr></table><input type="submit" name="btnSubmit"></form>''')
+
+        empty = form('未提交')
+        previous = form('待评阅', '旧报告.pdf')
+        renamed = form('待评阅', 'student-实验报告-1449590.pdf')
+        success = '<script>alert("上传成功，等待教师评阅");</script>'
+        instructions = '<p>系统显示“上传成功，等待教师评阅”才表示报告上传成功</p>'
+        for before, after, response, expected in [
+            (empty, empty, 'ok', 'unverified'),
+            (empty, form('退回', '新文件.pdf'), success, 'unverified'),
+            (empty, form('<span>已退回</span>', '新文件.pdf'), success, 'unverified'),
+            (empty, form('<span>未提交</span>', '新文件.pdf'), 'ok', 'unverified'),
+            (empty, form('待评阅</td><td>上传失败', '新文件.pdf'), 'ok', 'unverified'),
+            (empty, SimpleNamespace(url=previous.url, text=renamed.text.replace('状态：待评阅', '提交状态：未提交')),
+             'ok', 'unverified'),
+            (empty, form('已上传附件', '新文件.pdf'), 'ok', 'unverified'),
+            (empty, form('待评阅（上传失败）', '新文件.pdf'), 'ok', 'unverified'),
+            (empty, form('无法识别'), 'ok', 'unverified'),
+            (empty, form('无法识别', '新文件.pdf'), 'ok', 'unverified'),
+            (form('无法识别'), form('待评阅'), 'ok', 'unverified'),
+            (form('无法识别'), renamed, 'ok', 'succeeded'),
+            (form('待评阅'), form('待评阅'), 'ok', 'unverified'),
+            (previous, previous, instructions, 'unverified'),
+            (previous, previous, '<script>alert("上传成功，附件上传失败")</script>', 'failed'),
+            (previous, previous, '<script>alert("格式错误，上传失败")</script>', 'failed'),
+            (previous, previous, success, 'succeeded'),
+            (previous, previous, '<script>alert("上传成功！文件大小 5M")</script>', 'succeeded'),
+            (previous, renamed, '<script>alert("上传成功！文件大小 5M")</script>', 'succeeded'),
+            (empty, form('待评阅'), 'ok', 'succeeded'),
+            (empty, renamed, 'ok', 'succeeded'),
+            (previous, renamed, 'ok', 'succeeded'),
+        ]:
+            with self.subTest(before=before.text, after=after.text, response=response):
+                key = ('2026001', 'dev-a')
+                self._seed_memory_session(key)
+                state = lab._states[key]
+                listing = SimpleNamespace(url=state['list_url'], text=COURSE_HTML)
+                state['page'] = listing
+                item = lab.parse_list(state)['items'][0]
+                with patch.object(queue, 'start_lab_upload_worker'):
+                    task = self._post_upload(task_key=item['task_key']).get_json()['data']['task']
+                # 预习报告总是已提交，不能用它证明本次实验报告上传成功。
+                with patch.object(lab, '_postback', side_effect=[before, renamed, after]), \
+                     patch.object(lab, '_request', side_effect=[SimpleNamespace(url=before.url, text=response), listing]) as network:
+                    result = queue.process_next_task()
+                    self.assertIsNone(queue.process_next_task())
+                self.assertEqual(sum('files' in call.kwargs for call in network.call_args_list), 1)
+                self.assertFalse((self.staging_root / task['task_id']).exists())
+                self.assertEqual(result['status'], expected)
+                if expected == 'failed':
+                    self.assertIn('上传失败', result['error_detail'])
+                elif expected == 'unverified':
+                    self.assertIn('勿重复提交', result['message'])
+                    self.assertTrue(result['report_status']['status_read'])
+
+    def test_old_success_with_conflicting_snapshot_is_not_displayed_as_success(self):
+        self._seed_memory_session(('2026001', 'dev-a'))
+        with patch.object(queue, 'start_lab_upload_worker'):
+            task = self._post_upload().get_json()['data']['task']
+        for snapshot in ('{"status":"returned","status_read":true}',
+                         '{"status":"submitted","site_status":"待评阅（上传失败）","status_read":true}'):
+            with get_db(self.config) as conn:
+                conn.execute("UPDATE lab_upload_tasks SET status='succeeded', message=?, result_json=? WHERE task_id=?",
+                             ('已提交至教务并刷新状态', snapshot, task['task_id']))
+            result = queue.get_user_task('2026001', task['task_id'])
+            self.assertEqual(result['status'], 'unverified')
+            self.assertNotIn('已提交至教务', result['message'])
 
     def test_duplicate_in_progress_blocked_and_retry_allowed_after_failure(self):
         key = ('2026001', 'dev-a')
@@ -309,6 +385,87 @@ class LabUploadQueueTests(unittest.TestCase):
         self.assertIn('临时登录', result['error_detail'])
         self.assertFalse((self.staging_root / task_id).exists())
 
+    def test_claim_skips_expired_uploads_and_cleanup_releases_slot_at_ttl_boundary(self):
+        self._seed_memory_session(('2026001', 'dev-a'))
+        with patch.object(queue, 'start_lab_upload_worker'):
+            old = self._post_upload().get_json()['data']['task']
+            fresh = self._post_upload(kind='pre').get_json()['data']['task']
+        now = int(time.time()) + 1
+        cutoff = (now - queue.QUEUED_TTL_SECONDS) * 1000
+        with get_db(self.config) as conn:
+            conn.execute('UPDATE lab_upload_tasks SET created_at = ? WHERE task_id = ?', (cutoff, old['task_id']))
+            conn.execute('UPDATE lab_upload_tasks SET created_at = ? WHERE task_id = ?', (cutoff + 1, fresh['task_id']))
+        with patch.object(lab, 'upload', side_effect=lab.LabUploadUnverified('待核实')) as upstream:
+            self.assertIsNone(queue.process_next_task(task_id=old['task_id'], now=now))
+            self.assertEqual(queue.process_next_task(now=now)['task_id'], fresh['task_id'])
+            self.assertIsNone(queue.process_next_task(now=now))
+            upstream.assert_called_once()
+            self.assertEqual(upstream.call_args.args[2], 'pre')
+        queue.cleanup_stale_tasks_and_staging(now=now)
+        self.assertEqual(queue.get_user_task('2026001', old['task_id'])['error_code'], 'TASK_EXPIRED')
+        self.assertFalse((self.staging_root / old['task_id']).exists())
+
+    def test_atomic_claim_rechecks_ttl_after_candidate_selection(self):
+        self._seed_memory_session(('2026001', 'dev-a'))
+        with patch.object(queue, 'start_lab_upload_worker'):
+            task = self._post_upload().get_json()['data']['task']
+        created = task['created_at'] / 1000
+        deadline = created + queue.QUEUED_TTL_SECONDS
+        timestamps = iter([deadline - 1])
+        with patch.object(queue.time, 'time', side_effect=lambda: next(timestamps, deadline + 1)):
+            self.assertIsNone(queue.claim_next_task(task_id=task['task_id']))
+        self.assertEqual(queue.get_user_task('2026001', task['task_id'])['status'], 'queued')
+
+    def test_sqlite_write_lock_crossing_deadline_releases_slot_without_upload(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import contextmanager
+
+        self._seed_memory_session(('2026001', 'dev-a'))
+        with patch.object(queue, 'start_lab_upload_worker'):
+            task = self._post_upload().get_json()['data']['task']
+        deadline = task['created_at'] + queue.QUEUED_TTL_SECONDS * 1000
+        updating = threading.Event()
+
+        @contextmanager
+        def trace_db():
+            with get_db(self.config) as conn:
+                conn.set_trace_callback(lambda sql: updating.set() if sql.startswith('UPDATE lab_upload_tasks') else None)
+                yield conn
+
+        with patch.object(queue, 'get_db', trace_db), patch.object(queue, '_now_ms', return_value=deadline - 1) as now, \
+             patch.object(lab, 'upload', side_effect=lab.LabUploadUnverified('待核实')) as upload, \
+             ThreadPoolExecutor(max_workers=1) as executor:
+            with get_db(self.config) as blocker:
+                blocker.execute('BEGIN IMMEDIATE')
+                future = executor.submit(queue.process_next_task, task_id=task['task_id'])
+                self.assertTrue(updating.wait(timeout=3))
+                now.return_value = deadline
+            self.assertIsNone(future.result(timeout=3))
+            upload.assert_not_called()
+        with get_db(self.config) as conn:
+            row = conn.execute('SELECT * FROM lab_upload_tasks WHERE task_id=?', (task['task_id'],)).fetchone()
+        self.assertEqual((row['status'], row['error_code']), ('failed', 'TASK_EXPIRED'))
+        self.assertIsNone(row['active_slot'])
+        self.assertIsNone(row['lease_until'])
+        self.assertFalse((self.staging_root / task['task_id']).exists())
+
+    def test_busy_worker_cleans_at_startup_and_between_tasks_without_waiting_for_empty_queue(self):
+        stop = threading.Event()
+        events = []
+
+        def process():
+            events.append('task')
+            if events.count('task') == 3:
+                stop.set()
+            return {}
+
+        with patch.object(queue, 'process_next_task', side_effect=process), \
+             patch.object(queue, 'cleanup_stale_tasks_and_staging', side_effect=lambda: events.append('cleanup')), \
+             patch.object(queue.time, 'monotonic', side_effect=[0, 1, queue.CLEANUP_INTERVAL_SECONDS]), \
+             patch.object(queue._wake_event, 'wait'):
+            queue._worker_loop(stop)
+        self.assertEqual(events, ['cleanup', 'task', 'task', 'cleanup', 'task'])
+
     def test_multi_worker_claim_atomicity_and_stale_recovery_and_orphan_cleanup(self):
         key = ('2026001', 'dev-a')
         self._seed_memory_session(key)
@@ -415,7 +572,7 @@ class LabUploadQueueTests(unittest.TestCase):
             time.sleep(0.05)
             done.set()
             return {
-                'confirmed': False,
+                'confirmed': True,
                 'status_refreshed': True,
                 'message': '文件已发送并已刷新状态，请核对下方文件名与原站状态',
                 'listing': {
@@ -649,7 +806,7 @@ class LabUploadQueueTests(unittest.TestCase):
         def slow_upload(*args, **kwargs):
             time.sleep(0.08)
             return {
-                'confirmed': False,
+                'confirmed': True,
                 'status_refreshed': True,
                 'message': 'ok',
                 'listing': {'semester': '2026-2027-1-1', 'items': [

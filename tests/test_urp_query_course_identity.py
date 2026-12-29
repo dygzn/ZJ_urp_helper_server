@@ -40,6 +40,8 @@ def _build_table(headers, rows, *, table_attrs='class="displayTag" id="user"', u
 class UrpQueryCourseIdentityTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.temp_dir / 'config.json').write_text(json.dumps({'semester_start': '2026-09-07'}))
+        self.enterContext(patch('services.config_service.CONFIG_FILE', str(self.temp_dir / 'config.json')))
         self.enterContext(patch('urp.query.load_user_cookies', return_value=({}, None)))
         for module in ('urp.query', 'services.urp_service'):
             self.enterContext(patch(
@@ -386,6 +388,41 @@ class UrpQueryCourseIdentityTests(unittest.TestCase):
             ('大学体育', '005011', '005011', '01', '赵老师', '2', 'A1'),
             ('大学体育', '005011', '005011', '02', '钱老师', '5', 'B2'),
         ])
+
+    def test_compact_schedule_keeps_empty_metadata_and_merged_rows(self):
+        headers = ('课程名', '周次', '星期', '节次', '节数', '教室')
+        table = _build_table(headers, [
+            ('软件工程', '第1周', '2', '第一节', '2', ''),
+            ('第2周', '4', '第三节', '2', '测试教室'),
+        ]).replace('<td>软件工程', '<td rowspan="2">软件工程')
+        html = '<table><tr><td>' + table + '</td></tr></table>'
+        with patch.object(self.query, '_request', return_value=_make_response(html)):
+            weekly = self.query.schedule_cx()
+        self.assertEqual(weekly['1'][0]['教师'], '')
+        self.assertEqual(weekly['1'][0]['教室'], '')
+        self.assertEqual(weekly['2'][0]['课程名'], '软件工程')
+        self.assertEqual(weekly['2'][0]['教室'], '测试教室')
+
+    def test_missing_trailing_note_and_compact_continuation_keep_the_right_course(self):
+        table = _build_table(('课程名', '周次', '星期', '节次', '节数', '备注'), [
+            ('数学', '第1周', '1', '第一节', '2'),
+            ('第2周', '3', '第三节', '1'),
+        ])
+        with patch.object(self.query, '_request', return_value=_make_response(table)):
+            weekly = self.query.schedule_cx()
+        self.assertEqual(weekly['2'][0]['课程名'], '数学')
+        self.assertEqual(weekly['2'][0]['星期'], '3')
+
+    def test_implicit_continuation_with_note_and_new_course_without_note_share_the_same_width(self):
+        table = _build_table(('课程名', '周次', '星期', '节次', '节数', '校区', '教学楼', '教室', '备注'), [
+            ('软件工程', '第1周', '2', '第一节', '2', '测试校区', '1号楼', '101', ''),
+            ('第2周', '4', '第三节', '2', '测试校区', '1号楼', '102', '补课'),
+            ('高等数学', '第2周', '5', '第五节', '2', '测试校区', '1号楼', '103'),
+        ])
+        with patch.object(self.query, '_request', return_value=_make_response(table)):
+            weekly = self.query.schedule_cx()
+        self.assertEqual([(c['课程名'], c['星期'], c['节次'], c['教室']) for c in weekly['2']],
+                         [('软件工程', '4', '3', '102'), ('高等数学', '5', '5', '103')])
 
     def test_schedule_cx_and_history_detail_fallback_keep_missing_seq_empty_and_compatible_with_consumers(self):
         # 1) 无“课序号”列的精简课表：course_seq 为空串，且不改变 personal_schedule_service 的 series_id / event_id

@@ -95,3 +95,29 @@ test('a timetable change targets the visible session and never submits other day
     assert.deepEqual(writes, [{account:'student', first, week:5, revision:3,
         change:{target:{day:2,start:500,end:715}, replacements:[]}}]);
 });
+
+test('weekly edits submit only original targets and final replacements, even after multiple previews', async () => {
+    const {app,scope,writes} = setup(3);
+    const left = {...slot,day:3,start:780,end:810,room:'东 A 201'};
+    const right = {...left,start:840,end:900};
+    const thu = {...left,day:4,end:900};
+    const fri = {...thu,day:5};
+    const original = {first,revision:3,week:5,confirmed:true,slots:[left,right,thu,fri],
+        entries:[left,right,thu], skipped:[{...fri,reason:'有考试'}]};
+    const edit = (plan, before, after) => app.editStudyPreview(plan, before,
+        after && {slots:[after], entries:[after]});
+    let draft = edit(original,thu,{...thu,start:830});
+    draft = edit(draft,draft.slots[2],{...thu,start:850});
+    draft = edit(draft,left);
+    assert.deepEqual(Array.from(draft.slots),[right,{...thu,start:850},fri]);
+    assert.deepEqual(Array.from(draft.entries),[right,{...thu,start:850}]);
+    assert.deepEqual(Array.from(draft.skipped),original.skipped);
+    assert.deepEqual(original.slots,[left,right,thu,fri]);
+    assert.equal(writes.length,0);
+    await app.saveStudyPlan(scope,original,draft.slots,false);
+    assert.deepEqual(writes,[{account:'student',first,week:5,revision:3,
+        changes:{targets:[{day:3,start:780,end:810},{day:4,start:780,end:900}],
+            replacements:[{...thu,start:850}]}}]);
+    await app.saveStudyPlan(scope,{...original,revision:4},[right],true);
+    assert.deepEqual(writes[1],{account:'student',first,week:5,revision:4,replace:true,slots:[right]});
+});

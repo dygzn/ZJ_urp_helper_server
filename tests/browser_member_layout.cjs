@@ -4,9 +4,11 @@ const { withSchedulePage } = require('./browser_schedule_actions.cjs');
 const fixtures = {
     '/api/member/status': { is_member: true, member_type: 'basic', expire_time: '2027-01-30T12:00:00' },
     '/api/member/orders': [
-        { member_type: 'basic', amount: '3.00', status: 'pending', create_time: '2026-10-21 09:56:00',
+        { order_no: 'old-tab', member_type: 'basic', amount: '3.00', status: 'pending', create_time: '2026-10-21 09:56:00',
             active_pay_url: 'http://urp.test/checkout', expire_seconds: 180 },
         { member_type: 'advanced', amount: '5.00', status: 'paid', create_time: '2026-09-15 13:00:00' },
+        { member_type: 'advanced', amount: '5.00', status: 'pending', awaiting_link: true },
+        { member_type: 'basic', amount: '3.00', status: 'pending', awaiting_link: false },
     ],
     '/api/invitation/link': { has_link: true, invite_url: 'http://urp.test/?invite=example-long-invitation-code' },
     '/api/invitation/earnings': {
@@ -66,6 +68,10 @@ withSchedulePage({}, ({ pathname }) => ({ data: fixtures[pathname] }), async pag
     await page.evaluate(() => switchPage('member'));
     await page.locator('#invitation-link-copy').waitFor();
     await page.locator('#member-orders-content .member-order-pay').waitFor();
+    const orders = page.locator('#member-orders-content');
+    assert.equal(await orders.locator('.member-order-pay').count(), 1);
+    assert.match(await orders.innerText(), /确认中/);
+    assert.match(await orders.innerText(), /已失效/);
     assert.ok(await page.locator('.member-benefits li').count() >= 4);
     assert.equal(await page.inputValue('#invitation-link-input'), fixtures['/api/invitation/link'].invite_url);
     assert.match(await page.locator('#invitation-card .earnings-total').innerText(), /可提现\s*¥2\.40/);
@@ -76,5 +82,54 @@ withSchedulePage({}, ({ pathname }) => ({ data: fixtures[pathname] }), async pag
             await checkLayout(page, width, height);
         }
     }
-    console.log('会员页明暗模式、窄屏和桌面支付记录顺序与操作入口检查通过');
+    // 使用真实付款入口，拦截所有下单。尚未建好支付链接时不得误跳转。
+    const posts = [];
+    await page.route('**/api/member/create_order', async route => {
+        posts.push(route.request().postDataJSON());
+        if (posts.length === 1) return route.fulfill({status:409, json:{
+            success:false, code:'ORDER_IN_PROGRESS', message:'订单正在确认，请稍后查看支付记录。',
+        }});
+        if (posts.length <= 4) {
+            return route.fulfill({json:{success:true, data:{order_no:posts.at(-1).order_no || 'already-paid', paid:true}}});
+        }
+        return route.fulfill({json:posts.at(-1).operation_warning_confirmed
+            ? {success:true, data:{order_no:'old-tab', pay_url:'http://urp.test/checkout'}}
+            : {success:false, requires_confirmation:true, message:'网站2028年六月之后可能不运营，你确定要继续吗？'}});
+    });
+    await page.locator('#member-buy').click();
+    await page.locator('#pay-confirm-btn').click();
+    await page.locator('#pay-error').filter({hasText:'订单正在确认'}).waitFor();
+    assert.equal(posts.length, 1);
+    assert.ok(!('order_no' in posts[0]));
+    const refreshed = page.waitForRequest('**/api/member/status');
+    await page.locator('#pay-confirm-btn').click();
+    await page.locator('#pay-modal').waitFor({state:'hidden'});
+    await refreshed;
+    assert.equal(posts.length, 2);
+    for (const selector of ['#active-pay-links', '#member-orders-content']) {
+        const complete = page.waitForResponse('**/api/member/orders');
+        await page.locator(selector + ' .member-order-pay').click();
+        await complete;
+        assert.equal(posts.at(-1).order_no, 'old-tab');
+    }
+    assert.equal(posts.length, 4);
+    assert.equal(new URL(page.url()).pathname, '/');
+
+    // 旧记录续付也须经过运营期限确认。取消后不再请求，确认后仍指向同一笔订单。
+    const payAgain = orders.locator('.member-order-pay');
+    const warning = page.locator('#ui-confirm-modal');
+    await page.route('**/checkout', route => route.fulfill({body:'offline payment destination'}));
+    await payAgain.click();
+    await warning.waitFor();
+    await page.keyboard.press('Escape');
+    await warning.waitFor({state:'hidden'});
+    assert.equal(posts.length, 5);
+    assert.equal(new URL(page.url()).pathname, '/');
+    await payAgain.click();
+    await warning.waitFor();
+    await page.locator('#ui-confirm-confirm').click();
+    await page.waitForURL('http://urp.test/checkout');
+    assert.deepEqual(posts.slice(4).map(body => [body.order_no, body.operation_warning_confirmed]),
+        [['old-tab', false], ['old-tab', false], ['old-tab', true]]);
+    console.log('会员页明暗模式、订单确认中、提前回调、取消和确认原单续付通过');
 }).catch(error => { console.error(error); process.exitCode = 1; });

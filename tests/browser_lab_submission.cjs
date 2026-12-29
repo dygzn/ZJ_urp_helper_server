@@ -153,7 +153,7 @@ async function selectImages(page, large, firstName) {
                         response.end(JSON.stringify({
                             success: true,
                             message: '文件已发送并已刷新状态，请核对下方文件名与原站状态',
-                            data: { listing: withStatus(), confirmed: false, status_refreshed: true },
+                            data: { listing: withStatus(), confirmed: true, status_refreshed: true },
                         }));
                     }
                 } catch (error) {

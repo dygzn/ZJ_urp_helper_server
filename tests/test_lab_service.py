@@ -370,12 +370,15 @@ class LabServiceTests(unittest.TestCase):
         )
         with patch.dict(lab._states, {('student', 'device'): state}, clear=True), \
              patch.object(lab, '_get', return_value=state), \
-             patch.object(lab, '_postback', return_value=form), \
+             patch.object(lab, '_postback', side_effect=[
+                 SimpleNamespace(url=form.url, text=form.text.replace('已交.pdf', '旧.pdf')), form, form
+             ]), \
              patch.object(lab, '_request', side_effect=[SimpleNamespace(url=form.url, text='ok'), list_page]):
             refreshed = upload(('student', 'device'), '0', 'report', 'test.pdf', b'%PDF-1.7\n',
                                semester='2026-2027-1-1', task_key=task_key, web=True,
                                attachment=('data.zip', b'zip'))
         self.assertTrue(refreshed['status_refreshed'])
+        self.assertTrue(refreshed['confirmed'])
         self.assertIn('已刷新状态', refreshed['message'])
         self.assertNotIn('勿重复提交', refreshed['message'])
 
@@ -386,7 +389,32 @@ class LabServiceTests(unittest.TestCase):
             unrefreshed = upload(('student', 'device'), '0', 'report', 'test.pdf', b'%PDF-1.7\n',
                                  semester='2026-2027-1-1', task_key=task_key, web=True)
         self.assertFalse(unrefreshed['status_refreshed'])
+        self.assertFalse(unrefreshed['confirmed'])
         self.assertIn('勿重复提交', unrefreshed['message'])
+
+    def test_web_preview_report_confirmation_ignores_attachment_only_and_other_report_changes(self):
+        key = ('student', 'device')
+        listing = SimpleNamespace(url=lab.BASE + '/student/xkkebiaoForKC.aspx', text=COURSE_HTML)
+        state = {'session': object(), 'page': listing, 'list_url': listing.url}
+        task = parse_list(state)['items'][0]['task_key']
+
+        def form(report, attachment):
+            return SimpleNamespace(url=lab.BASE + '/student/sybgKc.aspx', text=f'''<form><table>
+                <tr><td>预习报告</td><td><input type="file" name="UpFile"><a href="/r">{report}</a></td></tr>
+                <tr><td>其他附件</td><td><input type="file" name="UpFile2"><a href="/a">{attachment}</a></td></tr>
+                <tr><td>状态：待评阅</td></tr></table><input type="submit" name="btnSubmit"></form>''')
+
+        before = form('旧.pdf', '旧.zip')
+        other = form('实验报告.pdf', '实验报告.zip')
+        for filename, confirmed in [('旧.pdf', False), ('学校重命名.pdf', True)]:
+            with self.subTest(filename=filename), patch.dict(lab._states, {key: state}, clear=True), \
+                 patch.object(lab, '_get', return_value=state), \
+                 patch.object(lab, '_postback', side_effect=[before, form(filename, '新.zip'), other]), \
+                 patch.object(lab, '_request', side_effect=[SimpleNamespace(url=before.url, text='ok'), listing]):
+                answer = upload(key, '0', 'pre', '新.pdf', b'%PDF-1.7', semester='2026-2027-1-1',
+                                task_key=task, web=True, attachment=('新.zip', b'zip'))
+                self.assertTrue(answer['status_refreshed'])
+                self.assertEqual(answer['confirmed'], confirmed)
 
     def test_routes_require_basic_membership(self):
         app = Flask(__name__)

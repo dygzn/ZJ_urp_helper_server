@@ -249,7 +249,8 @@ export async function loadSchedule(week = null, autoFetched = false) {
         if (state.scheduleReference) {
             const { label, semester, reason } = state.scheduleReference;
             const term = label || semester;
-            const note = reason === 'different_semester' ? '来源为其他学期' : '上课周次未提供';
+            const note = reason === 'different_semester' ? '来源为其他学期'
+                : reason === 'unknown_semester' ? '学期未确认' : '上课周次未提供';
             showMessage(`${term ? term + ' ' : ''}历年课表参考（${note}）${state.scheduleExamsStale ? '，考试安排待更新。' : ''}`);
         } else if (courses?.length || hasExams) {
             if (!currentSemesterStartValue()) {

@@ -71,7 +71,16 @@ const user = 'study-offline';
                         assert.ok(current, '只变更已明确确认的一次完整自习');
                         changes.push(payload.change);
                         slots = preferences.flatMap(s => s === current ? replacements : [s]);
+                    } else if (payload.changes) {
+                        assert.equal(request.method(),'PUT');
+                        assert.ok(!('slots' in payload) && !('replace' in payload));
+                        const {targets,replacements} = payload.changes;
+                        const retained = preferences.filter(s => !targets.some(t =>
+                            t.day === s.day && t.start === s.start && t.end === s.end));
+                        assert.equal(preferences.length - retained.length, targets.length);
+                        slots = [...retained, ...replacements];
                     } else if (Array.isArray(payload.slots)) {
+                        if (request.method() === 'PUT') assert.equal(payload.replace,true);
                         slots = payload.slots;
                     } else {
                         assert.equal(request.method(),'POST');
@@ -464,6 +473,29 @@ const user = 'study-offline';
         await page.selectOption('.finder [name=campus]','仙林校区');
         await page.click('.finder-details summary');
         await shot('finder-desktop');
+        // 周三被临时考试拆成两段。先放弃整周预览，再取消周四、调整周五。
+        const wed = {day:3,start:780,end:900,campus:'仙林校区',building:'教2',room:name};
+        const thu = {...wed,day:4}, fri = {...wed,day:5};
+        preferences = [{...wed,end:810},{...wed,start:840},thu,fri];
+        revision = 1;
+        await page.click('.finder-manage');
+        await page.locator('.study-saved [data-remove]').nth(3).waitFor();
+        await page.click('.study-generate');
+        await page.click('.study-discard');
+        await page.locator('.study-saved [data-remove]').nth(2).click();
+        await page.locator('.study-saved [data-edit]').last().click();
+        await fields.first().fill('1410');
+        await fields.first().press('Enter');
+        await page.click('.study-apply');
+        await page.locator('.study-saved strong').filter({hasText:'14:10'}).waitFor();
+        assert.equal(revision,1);
+        const patch = await save(page);
+        assert.deepEqual(patch.changes, {targets:[{day:4,start:780,end:900},{day:5,start:780,end:900}],
+            replacements:[{...fri,start:850}]});
+        assert.deepEqual(preferences,[{...wed,end:810},{...wed,start:840},{...fri,start:850}]);
+        await page.click('.study-plan-back');
+        preferences = [];
+        revision = 0;
         await page.click('.finder-manage');
         await page.setViewportSize({width:320,height:844});
         await page.click('.study-periods summary');
@@ -486,6 +518,7 @@ const user = 'study-offline';
                 tab.click('.study-submit'),
             ]);
             assert.equal(response.status(),expectedStatus);
+            return response.request().postDataJSON();
         }
         assert.equal(await page.locator('[data-days]:visible').count(),0);
         await page.click('.study-generate');

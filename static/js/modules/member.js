@@ -330,7 +330,7 @@ export async function loadMemberOrders() {
                 linksHtml += `
                     <div class="member-pay-link-row">
                         <span>${memberPlanNames[order.member_type]} ¥${order.amount} · <span class="member-order-error">剩余${expireMin}分钟</span></span>
-                        <button type="button" data-member-type="${escapeHtml(order.member_type)}" data-pay-type="${escapeHtml(order.pay_type || 'alipay')}" onclick="resumeMemberPay(this)" class="btn-primary member-order-pay">立即支付</button>
+                        <button type="button" data-order-no="${escapeHtml(order.order_no || '')}" data-member-type="${escapeHtml(order.member_type)}" data-pay-type="${escapeHtml(order.pay_type || 'alipay')}" onclick="resumeMemberPay(this)" class="btn-primary member-order-pay">立即支付</button>
                     </div>`;
             }
             payLinksDiv.innerHTML = linksHtml;
@@ -340,13 +340,16 @@ export async function loadMemberOrders() {
         const statusMap = { pending: '待支付', paid: '已支付', failed: '失败' };
         let html = '<div class="orders-list">';
         for (const order of data.data) {
-            let payLinkHtml = order.active_pay_url ? ` <button type="button" class="btn-primary member-order-pay member-order-pay-compact" data-member-type="${escapeHtml(order.member_type)}" data-pay-type="${escapeHtml(order.pay_type || 'alipay')}" onclick="resumeMemberPay(this)">去支付</button>` : '';
+            const statusText = order.status === 'pending' && typeof order.awaiting_link === 'boolean'
+                ? (order.awaiting_link ? '确认中' : '已失效')
+                : statusMap[order.status] || order.status;
+            let payLinkHtml = order.active_pay_url ? ` <button type="button" class="btn-primary member-order-pay member-order-pay-compact" data-order-no="${escapeHtml(order.order_no || '')}" data-member-type="${escapeHtml(order.member_type)}" data-pay-type="${escapeHtml(order.pay_type || 'alipay')}" onclick="resumeMemberPay(this)">去支付</button>` : '';
             html += `
                 <div class="order-item">
                     <div class="order-info">
                         <span class="order-type">${memberPlanNames[order.member_type] || order.member_type}</span>
                         <span class="order-amount">¥${order.amount}</span>
-                        <span class="order-status order-status-${order.status}">${statusMap[order.status] || order.status}${payLinkHtml}</span>
+                        <span class="order-status order-status-${order.status}">${statusText}${payLinkHtml}</span>
                     </div>
                     <div class="order-time">${order.create_time ? order.create_time.slice(0, 16) : ''}</div>
                 </div>`;
@@ -391,13 +394,13 @@ export function closePayDialog() {
     state._currentPayMemberType = null;
 }
 
-async function createMemberPayment(memberType, payType) {
+async function createMemberPayment(memberType, payType, orderNo) {
     const operation = resources.capture();
     const requestOrder = async (confirmed = false) => {
         const resp = await operation.wait(resources.fetch('/api/member/create_order', {
             method: 'POST',
             headers: { 'X-Device-ID': getDeviceId(), 'Content-Type': 'application/json' },
-            body: JSON.stringify({ member_type: memberType, pay_type: payType,
+            body: JSON.stringify({ member_type: memberType, pay_type: payType, order_no: orderNo,
                 operation_warning_confirmed: confirmed }),
         }));
         return operation.wait(resp.json());
@@ -419,7 +422,16 @@ async function createMemberPayment(memberType, payType) {
         if (!confirmed) return null;
         data = await requestOrder(true);
     }
-    if (!data.success) throw new Error(data.message || '创建订单失败');
+    if (!data.success) {
+        if (['ORDER_IN_PROGRESS', 'ORDER_UNCONFIRMED'].includes(data.code)) loadMemberOrders();
+        throw new Error(data.message || '创建订单失败');
+    }
+    if (data.data?.paid === true) {
+        if (state.uiModalState.activeModal?.id === 'pay-modal') closePayDialog();
+        showUiToast('已确认付款，无需再次支付。', 'success');
+        await operation.wait(Promise.all([loadMemberStatus(), loadMemberOrders()]));
+        return null;
+    }
     if (!data.data?.pay_url) throw new Error('获取支付链接失败，请重试');
     return data.data.pay_url;
 }
@@ -429,7 +441,9 @@ export async function resumeMemberPay(button) {
     const operation = resources.capture();
     button.disabled = true;
     try {
-        const payUrl = await createMemberPayment(button.dataset.memberType, button.dataset.payType || 'alipay');
+        const { memberType, payType, orderNo } = button.dataset;
+        if (!orderNo) throw new Error('支付记录已变化，请刷新页面后核对。');
+        const payUrl = await createMemberPayment(memberType, payType || 'alipay', orderNo);
         if (payUrl) window.location.href = payUrl;
     } catch (error) {
         if (error?.name === 'AbortError') return;

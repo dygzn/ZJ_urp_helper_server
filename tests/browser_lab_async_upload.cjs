@@ -125,7 +125,7 @@ def fake_upstream_upload(key, item_id, kind, filename, data, semester=None, task
     state['submitted_file'] = filename
     listing = current_listing()
     return {
-        'confirmed': False,
+        'confirmed': True,
         'status_refreshed': True,
         'message': '文件已发送并已刷新状态，请核对下方文件名与原站状态',
         'listing': listing,

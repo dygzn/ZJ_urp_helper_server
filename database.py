@@ -713,7 +713,8 @@ def _create_schema_sqlite(conn):
             create_time TEXT NOT NULL,
             pay_time TEXT,
             notify_url TEXT,
-            pay_url TEXT
+            pay_url TEXT,
+            checkout_active TINYINT DEFAULT NULL
         )
     ''')
     conn.execute('''
@@ -914,7 +915,8 @@ def _create_schema_mysql(conn):
             create_time VARCHAR(32) NOT NULL,
             pay_time VARCHAR(32),
             notify_url TEXT,
-            pay_url TEXT
+            pay_url TEXT,
+            checkout_active TINYINT DEFAULT NULL
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     ''')
     conn.execute('''
@@ -944,6 +946,8 @@ def _create_indexes(conn):
         'CREATE INDEX idx_inviter ON invitations(inviter_username)',
         'CREATE INDEX idx_invitee ON invitations(invitee_username)',
         'CREATE UNIQUE INDEX idx_invitation_links_token ON invitation_links(token)',
+        # 仅新建的有效待支付订单占用 1，历史和终态行均为 NULL，允许多次续费。
+        'CREATE UNIQUE INDEX idx_orders_checkout ON orders(username, member_type, pay_type, checkout_active)',
         'CREATE INDEX idx_orders_username_status ON orders(username, status)',
         'CREATE INDEX idx_orders_status_pay_time ON orders(status, pay_time)',
         'CREATE INDEX idx_earnings_username ON invitation_earnings(username)',
@@ -989,6 +993,7 @@ def _run_migrations(conn, db_type):
             "ALTER TABLE feedback_replies ADD COLUMN username VARCHAR(64) NOT NULL DEFAULT '管理员'",
             'ALTER TABLE orders ADD COLUMN notify_url TEXT',
             'ALTER TABLE orders ADD COLUMN pay_url TEXT',
+            'ALTER TABLE orders ADD COLUMN checkout_active TINYINT DEFAULT NULL',
             'ALTER TABLE ad_click_stats ADD COLUMN impression_count INT NOT NULL DEFAULT 0',
             'ALTER TABLE ad_click_stats ADD COLUMN copy_count INT NOT NULL DEFAULT 0',
             'ALTER TABLE ad_click_stats ADD COLUMN dismiss_count INT NOT NULL DEFAULT 0',
@@ -1001,6 +1006,7 @@ def _run_migrations(conn, db_type):
             "ALTER TABLE feedback_replies ADD COLUMN username TEXT NOT NULL DEFAULT '管理员'",
             'ALTER TABLE orders ADD COLUMN notify_url TEXT',
             'ALTER TABLE orders ADD COLUMN pay_url TEXT',
+            'ALTER TABLE orders ADD COLUMN checkout_active TINYINT DEFAULT NULL',
             'ALTER TABLE ad_click_stats ADD COLUMN impression_count INTEGER NOT NULL DEFAULT 0',
             'ALTER TABLE ad_click_stats ADD COLUMN copy_count INTEGER NOT NULL DEFAULT 0',
             'ALTER TABLE ad_click_stats ADD COLUMN dismiss_count INTEGER NOT NULL DEFAULT 0',

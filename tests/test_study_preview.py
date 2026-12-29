@@ -303,6 +303,110 @@ class StudyPreviewTests(unittest.TestCase):
         self.assertEqual(self.read()['revision'], 2)
         self.refresh.assert_not_called()
 
+    def test_week_edit_and_legacy_replay_preserve_temporary_gaps_until_explicit_replan(self):
+        wed = dict(day=3, start=780, end=900, campus='东', building='A', room='东 A 201')
+        thu = dict(wed, day=4)
+        exam = json.dumps({'1': [dict(考试星期='3', 考试时间='13:30-14:00')]})
+        for mode in ('legacy', 'changes', 'replace'):
+            with self.subTest(mode=mode):
+                revision = self.read()['revision']
+                self.assertEqual(self.submit(True, revision=revision, slots=[wed, thu]).status_code, 200)
+                self.exam_file.write_text(exam)
+                visible = self.read()['slots']
+                self.assertEqual(visible, [dict(wed, end=810), dict(wed, start=840), thu])
+                # 旧页面取消周四只传剩余列表，新页面只提交用户明确选择的目标。
+                payload = dict(slots=visible[:-1])
+                if mode == 'changes':
+                    payload = dict(changes=dict(targets=[thu], replacements=[]))
+                elif mode == 'replace':
+                    payload['replace'] = True
+                result = self.submit(True, revision=revision+1, **payload)
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.json['data']['slots'], visible[:-1])
+                self.exam_file.write_text('{}')
+                self.assertEqual(self.read()['slots'], visible[:-1] if mode == 'replace' else [wed])
+        self.refresh.assert_not_called()
+
+    def test_legacy_partial_week_cannot_write_a_disappeared_exam_gap(self):
+        from services.study_plan_service import read_plan
+        wed = dict(day=3, start=780, end=900, campus='东', building='A', room='东 A 201')
+        thu = dict(wed, day=4)
+        self.assertEqual(self.submit(True, slots=[wed, thu]).status_code, 200)
+        for time in ('13:30-14:00', '13:00-13:30', '14:30-15:00'):
+            with self.subTest(time=time):
+                self.exam_file.write_text(json.dumps({'1': [dict(考试星期='3', 考试时间=time)]}))
+                visible = self.read()['slots']
+                self.exam_file.write_text('{}')
+                # 用户仅删除周四，周三的临时冲突已消失，旧列表无法说明哪段是用户主动删的。
+                response = self.submit(True, revision=1, slots=visible[:-1])
+                self.assertEqual(response.status_code, 409)
+                self.assertIn('刷新', response.json['message'])
+                self.assertEqual(read_plan('alice', self.config)['weeks']['1'], [wed, thu])
+        # 新界面明确传操作目标，即使考试撤销也能直接完成。
+        reply = self.submit(True, revision=1, changes=dict(targets=[thu], replacements=[]))
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(reply.json['data']['slots'], [wed])
+
+    def test_multiple_edits_only_replace_target_minutes_and_revalidate_together(self):
+        from services.study_plan_service import read_plan
+        wed = dict(day=3, start=780, end=900, campus='东', building='A', room='东 A 201')
+        thu = dict(wed, day=4)
+        fri = dict(wed, day=5, start=500)
+        self.submit(True, slots=[wed, thu, fri])
+        schedule = self.exam_file.with_name('schedule.json')
+        original = schedule.read_bytes()
+        schedule.write_text(json.dumps({'1': [self.course, dict(self.course, 星期=5)]}))
+        self.exam_file.write_text(json.dumps({'1': [dict(考试星期='3', 考试时间='13:30-14:00')]}))
+        visible = self.read()['slots']
+        self.assertEqual(visible, [dict(wed, end=810), dict(wed, start=840), thu,
+                                   dict(fri, end=615), dict(fri, start=715)])
+        moved = dict(thu, start=940, end=1000)
+        changes = dict(targets=[visible[0], thu], replacements=[moved])
+        # 预览后新考试占用，整组修改都不能落盘。
+        self.exam_file.write_text(json.dumps({'1': [dict(考试星期='4', 考试时间='16:00-16:30')]}))
+        result = self.submit(True, revision=1, changes=changes)
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.json['data']['not_saved'])
+        self.assertEqual(read_plan('alice', self.config)['weeks']['1'], [wed, thu, fri])
+        self.exam_file.write_text('{}')
+        self.assertEqual(self.submit(True, revision=1, changes=changes).status_code, 200)
+        self.assertEqual(self.submit(True, revision=1, changes=changes).status_code, 409)
+        schedule.write_bytes(original)
+        self.assertEqual(self.read()['slots'], [dict(wed, start=810), moved, fri])
+        self.assertEqual(self.read()['revision'], 2)
+
+    def test_cancel_all_visible_fragments_differs_from_clearing_the_week(self):
+        wed = dict(day=3, start=780, end=900, campus='东', building='A', room='东 A 201')
+        self.submit(True, slots=[wed])
+        self.exam_file.write_text(json.dumps({'1': [dict(考试星期='3', 考试时间='13:30-14:00')]}))
+        cancel = dict(targets=self.read()['slots'], replacements=[])
+        result = self.submit(True, revision=1, changes=cancel).json['data']
+        self.assertTrue(result['confirmed'])
+        self.assertEqual(result['entries'], [])
+        self.exam_file.write_text('{}')
+        self.assertEqual(self.read()['slots'], [dict(wed, start=810, end=840)])
+        # 旧版直接清空整周时仍保留已确认的空列表。
+        self.assertEqual(self.submit(True, revision=2, slots=[]).status_code, 200)
+        self.assertTrue(self.read()['confirmed'])
+        self.assertEqual(self.read()['slots'], [])
+
+    def test_week_change_validation_never_overwrites_the_current_plan(self):
+        slot = dict(day=3, start=780, end=900, campus='', building='')
+        other = dict(slot, start=900, end=1000)
+        self.submit(True, slots=[slot, other])
+        change = dict(targets=[slot], replacements=[])
+        for invalid in (dict(changes=None), dict(changes={}), dict(changes=dict(change, targets=[])),
+                        dict(changes=dict(change, targets=[slot,slot])),
+                        dict(changes=dict(change, replacements=[dict(slot, day=4)])),
+                        dict(changes=change, slots=[]), dict(changes=change, replace=True),
+                        dict(changes=change, additions=[other]), dict(slots=[], replace=1)):
+            self.assertEqual(self.submit(True, revision=1, **invalid).status_code, 400)
+        self.assertEqual(self.submit(revision=1, changes=change).status_code, 400)
+        for invalid in (dict(change, targets=[dict(slot, end=950)]), dict(change, replacements=[other])):
+            self.assertEqual(self.submit(True, revision=1, changes=invalid).status_code, 409)
+        self.assertEqual(self.read()['revision'], 1)
+        self.assertEqual(self.read()['slots'], [slot, other])
+
     def test_finder_adds_only_available_minutes_without_shortening_other_sessions(self):
         from services.study_plan_service import read_plan
         old = dict(day=3, start=780, end=900, campus='东', building='A', room='东 A 201')

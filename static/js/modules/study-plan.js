@@ -69,8 +69,25 @@ function writeStudyPlan(scope, plan, changes) {
     return sendStudy(scope, '/api/study-plan', 'PUT', {account:state.currentUsername, first, revision, week, ...changes});
 }
 
-export function saveStudyPlan(scope, plan, slots) {
-    return writeStudyPlan(scope, plan, {slots});
+// 只合并本次预览。未操作的行沿用原对象，避免课表变化让其他自习也成为待保存的修改。
+export function editStudyPreview(plan, target, preview) {
+    const keep = item => !overlap(target, item);
+    const order = (a, b) => a.day - b.day || a.start - b.start;
+    const entries = preview?.entries || [];
+    const slots = (preview?.slots || []).filter(slot => entries.some(item => overlap(slot, item)));
+    return {...plan,
+        slots:[...plan.slots.filter(keep), ...slots].sort(order),
+        entries:[...plan.entries.filter(keep), ...entries].sort(order),
+        skipped:(plan.skipped || []).filter(keep)};
+}
+
+export function saveStudyPlan(scope, plan, slots, replace = false) {
+    if (!plan.week) return writeStudyPlan(scope, plan, {slots});
+    if (replace || !plan.confirmed) return writeStudyPlan(scope, plan, {slots, replace:true});
+    const targets = plan.slots.filter(slot => !slots.includes(slot))
+        .map(({day, start, end}) => ({day, start, end}));
+    const replacements = slots.filter(slot => !plan.slots.includes(slot));
+    return writeStudyPlan(scope, plan, {changes:{targets, replacements}});
 }
 
 export function addStudySessions(scope, plan, additions) {
