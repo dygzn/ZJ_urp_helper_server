@@ -56,6 +56,11 @@ Thumbs.db
 !/tests/test_grade_reads.py
 !/tests/test_read_pool.py
 !/tests/bench_read_paths.py
+!/tests/test_feedback_pagination.py
+!/tests/browser_feedback.cjs
+!/tests/browser_feedback_workspace.cjs
+!/tests/test_feedback_notifications.py
+!/tests/browser_feedback_notifications.cjs
 !/tests/browser_lazy_pages.cjs
 !/tests/test_app_error_handling.py
 !/tests/test_course_selection_ui.js

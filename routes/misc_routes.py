@@ -2,11 +2,13 @@
 公告、反馈、主题路由
 """
 import re
+from urllib.parse import unquote
 from datetime import datetime
 from flask import Blueprint, request, jsonify, current_app
 from database import get_db
 from auth import require_admin, require_binding
-from services.user_service import get_device_id
+from services import feedback_service
+from services.user_service import get_device_id, get_user_by_device
 
 misc_bp = Blueprint('misc', __name__)
 
@@ -196,12 +198,41 @@ def announcement_summary():
     return summary
 
 
+def _feedback_binding_current(conn, user, *, write=False):
+    # 请求到达前设备可能已换号。客户端账号只用于拒绝旧页面，不能作为授权依据。
+    expected = request.headers.get('X-Feedback-Account')
+    if expected is not None and unquote(expected) != user['username']:
+        return False
+    return feedback_service.binding_current(conn, user, write=write)
+
+
+def feedback_indicator_summary():
+    """仅供显式请求的站内摘要使用。身份来自设备绑定，与公告的访客可见性分开。"""
+    try:
+        user = get_user_by_device(get_device_id())
+        if not user:
+            return {'success': False, 'code': 'AUTH_EXPIRED'}
+        with get_db() as conn:
+            if not _feedback_binding_current(conn, user):
+                return {'success': False, 'code': 'AUTH_EXPIRED'}
+            return feedback_service.unread_summary(conn, user['username'])
+    except Exception as error:
+        current_app.logger.warning('反馈提醒读取失败 (%s)', type(error).__name__)
+        return {'success': False}
+
+
 @misc_bp.route('/api/announcements', methods=['GET'])
 def get_announcements():
-    if request.headers.get('X-Announcement-Summary') == '1':
-        summary = announcement_summary()
-        return (jsonify(success=summary['success'], announcement_summary=summary),
-                200 if summary['success'] else 503, {'Cache-Control': 'private, no-store'})
+    announcements = request.headers.get('X-Announcement-Summary') == '1'
+    feedback = request.headers.get('X-Feedback-Summary') == '1'
+    if announcements or feedback:
+        payload = {'success': True}
+        if announcements:
+            payload['announcement_summary'] = announcement_summary()
+            payload['success'] = payload['announcement_summary']['success']
+        if feedback:
+            payload['feedback_summary'] = feedback_indicator_summary()
+        return (jsonify(payload), 200 if payload['success'] else 503, {'Cache-Control': 'private, no-store'})
 
     device_id = get_device_id()
 
@@ -253,6 +284,24 @@ def mark_announcement_read(announcement_id):
     return jsonify({'success': True, 'message': '已标记为已读'})
 
 
+def _feedback_auth_expired():
+    return (jsonify(success=False, code='AUTH_EXPIRED', message='账号已切换或登录已失效。'),
+            401, {'Cache-Control': 'private, no-store'})
+
+
+def _feedback_page(reader, *args, verify_user=None, **kwargs):
+    try:
+        with get_db() as conn:
+            if verify_user and not _feedback_binding_current(conn, verify_user):
+                return _feedback_auth_expired()
+            result = reader(conn, request.args, *args, **kwargs)
+    except feedback_service.InvalidPage:
+        return jsonify(success=False, message='反馈分页参数无效'), 400
+    if result is None:
+        return jsonify(success=False, message='反馈不存在'), 404
+    return jsonify(success=True, **result), 200, {'Cache-Control': 'no-store'}
+
+
 # ==================== 反馈 ====================
 
 @misc_bp.route('/api/feedback', methods=['GET', 'POST'])
@@ -268,33 +317,52 @@ def handle_feedback(user):
         if visibility not in ('self', 'public'):
             visibility = 'self'
 
+        created = datetime.now().isoformat()
         with get_db() as conn:
-            conn.execute('''
+            if not _feedback_binding_current(conn, user, write=True):
+                return _feedback_auth_expired()
+            cursor = conn.execute('''
                 INSERT INTO feedbacks (device_id, username, content, visibility, create_time)
                 VALUES (?, ?, ?, ?, ?)
-            ''', (user['device_id'], user['username'], content, visibility, datetime.now().isoformat()))
+            ''', (user['device_id'], user['username'], content, visibility, created))
+            if request.args.get('preview') == '1':
+                return jsonify(success=True, message='反馈提交成功', feedback={
+                    'id': cursor.lastrowid, 'username': user['username'], 'content': content,
+                    'visibility': visibility, 'create_time': created, 'is_own': True, 'replies': [],
+                })
 
         return jsonify({'success': True, 'message': '反馈提交成功'})
+
+    if request.args.keys() & {'scope', 'cursor', 'page_size'}:
+        summary = request.headers.get('X-Feedback-Summary') == '1'
+        return _feedback_page(feedback_service.student_page, user['username'],
+                              verify_user=user, include_summary=summary)
 
     # 反馈归属跟随认证账号，设备换绑不能继承原账号的私密内容。
     username = user['username']
 
     with get_db() as conn:
-        my_rows = conn.execute('''
-            SELECT id, device_id, username, content, visibility, create_time
-            FROM feedbacks WHERE username = ? ORDER BY create_time DESC
-        ''', (username,)).fetchall()
-
-        public_rows = conn.execute('''
-            SELECT id, device_id, username, content, visibility, create_time
-            FROM feedbacks WHERE username != ? AND visibility = 'public' ORDER BY create_time DESC
-        ''', (username,)).fetchall()
+        if not _feedback_binding_current(conn, user):
+            return _feedback_auth_expired()
+        # 旧页面仍可读取完整列表。按与分页、详情一致的精确账号和可见性规则过滤。
+        own, params = feedback_service.owner_match(conn, username)
+        public = feedback_service.public_match(conn)
+        my_rows = conn.execute(f"""
+            SELECT {feedback_service.POST_FIELDS} FROM feedbacks
+            WHERE {own} ORDER BY create_time DESC, id DESC
+        """, params).fetchall()
+        public_rows = conn.execute(f"""
+            SELECT {feedback_service.POST_FIELDS} FROM feedbacks
+            WHERE {public} AND NOT {own} ORDER BY create_time DESC, id DESC
+        """, params).fetchall()
 
         reply_map = {}
-        for reply in conn.execute('''
+        own, params = feedback_service.owner_match(conn, username, qualified=True)
+        public = feedback_service.public_match(conn, qualified=True)
+        for reply in conn.execute(f"""
             SELECT r.* FROM feedback_replies r JOIN feedbacks f ON f.id = r.feedback_id
-            WHERE f.username = ? OR f.visibility = 'public' ORDER BY r.create_time ASC
-        ''', (username,)).fetchall():
+            WHERE {own} OR {public} ORDER BY r.create_time, r.id
+        """, params):
             reply_map.setdefault(reply['feedback_id'], []).append(reply)
 
         def build_feedback(row, is_own):
@@ -323,6 +391,38 @@ def handle_feedback(user):
     return jsonify({'success': True, 'my_feedbacks': my_feedbacks, 'public_feedbacks': public_feedbacks})
 
 
+@misc_bp.get('/api/feedback/unread')
+@require_binding(auth_error=True)
+def get_unread_feedback_reply(user):
+    with get_db() as conn:
+        if not _feedback_binding_current(conn, user):
+            return _feedback_auth_expired()
+        data = feedback_service.unread_reply(conn, user['username'])
+    return jsonify(success=True, **data), 200, {'Cache-Control': 'private, no-store'}
+
+
+@misc_bp.post('/api/feedback/<int:feedback_id>/read')
+@require_binding(auth_error=True)
+def mark_feedback_reply_read(feedback_id, user):
+    body = request.get_json(silent=True)
+    reply_id = body.get('reply_id') if isinstance(body, dict) else None
+    if type(reply_id) is not int or not 1 <= reply_id < 2**63:
+        return jsonify(success=False, message='回复编号无效'), 400
+    with get_db() as conn:
+        if not _feedback_binding_current(conn, user, write=True):
+            return _feedback_auth_expired()
+        summary = feedback_service.mark_reply_read(conn, user['username'], feedback_id, reply_id)
+    if summary is None:
+        return jsonify(success=False, message='反馈不存在'), 404
+    return jsonify(success=True, feedback_summary=summary), 200, {'Cache-Control': 'private, no-store'}
+
+
+@misc_bp.get('/api/feedback/<int:feedback_id>/replies')
+@require_binding
+def feedback_replies(feedback_id, user):
+    return _feedback_page(feedback_service.reply_page, feedback_id, verify_user=user, user=user)
+
+
 @misc_bp.route('/api/feedback/<int:feedback_id>/reply', methods=['POST'])
 @require_binding
 def user_reply_feedback(feedback_id, user):
@@ -332,22 +432,17 @@ def user_reply_feedback(feedback_id, user):
     if not content:
         return jsonify({'success': False, 'message': '回复内容不能为空'})
 
-    device_id = user['device_id']
-
     with get_db() as conn:
-        feedback = conn.execute('''
-            SELECT id, username, visibility FROM feedbacks WHERE id = ?
-        ''', (feedback_id,)).fetchone()
+        if not _feedback_binding_current(conn, user, write=True):
+            return _feedback_auth_expired()
+        error = feedback_service.save_reply(conn, feedback_id, content, user=user)
+        if error:
+            return jsonify(success=False, message=error)
 
-        if not feedback:
-            return jsonify({'success': False, 'message': '反馈不存在'})
-        if feedback['username'] != user['username'] and feedback['visibility'] != 'public':
-            return jsonify({'success': False, 'message': '无权回复此反馈'})
-
-        conn.execute('''
-            INSERT INTO feedback_replies (feedback_id, device_id, username, content, create_time)
-            VALUES (?, ?, ?, ?, ?)
-        ''', (feedback_id, device_id, user['username'], content, datetime.now().isoformat()))
+        if request.args.get('preview') == '1':
+            details = feedback_service.reply_page(conn, {'page_size': str(feedback_service.PREVIEW)},
+                                                   feedback_id, user=user)
+            return jsonify(success=True, message='回复成功', **details)
 
     return jsonify({'success': True, 'message': '回复成功'})
 
@@ -400,14 +495,9 @@ def admin_reply_feedback(feedback_id):
         return jsonify({'success': False, 'message': '回复内容不能为空'})
 
     with get_db() as conn:
-        feedback = conn.execute('SELECT id FROM feedbacks WHERE id = ?', (feedback_id,)).fetchone()
-        if not feedback:
-            return jsonify({'success': False, 'message': '反馈不存在'})
-
-        conn.execute('''
-            INSERT INTO feedback_replies (feedback_id, device_id, username, content, create_time)
-            VALUES (?, ?, ?, ?, ?)
-        ''', (feedback_id, 'admin', '管理员', content, datetime.now().isoformat()))
+        error = feedback_service.save_reply(conn, feedback_id, content, user=None)
+        if error:
+            return jsonify(success=False, message=error)
 
     return jsonify({'success': True, 'message': '回复成功'})
 
@@ -419,6 +509,7 @@ def admin_delete_feedback(feedback_id):
         cursor = conn.execute('DELETE FROM feedbacks WHERE id = ?', (feedback_id,))
         if cursor.rowcount == 0:
             return jsonify({'success': False, 'message': '反馈不存在'})
+        conn.execute('DELETE FROM feedback_unread_replies WHERE feedback_id = ?', (feedback_id,))
         conn.execute('DELETE FROM feedback_replies WHERE feedback_id = ?', (feedback_id,))
 
     return jsonify({'success': True, 'message': '反馈删除成功'})

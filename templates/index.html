@@ -93,6 +93,7 @@
     <link rel="stylesheet" href="{{ static_versioned('css/grade-workspace.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/grade-trend.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/papers.css') }}">
+    <link rel="stylesheet" href="{{ static_versioned('css/feedback.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/more-hub.css') }}">
 </head>
 <body class="urp-app" data-auth-view="checking">
@@ -133,7 +134,7 @@
             {% if chat_enabled | default(false) %}
             <a href="#page-chat" class="nav-item" data-page="chat" data-desktop-slot="more">{{ chat_icon() }}<span>公共聊天室</span></a>
             {% endif %}
-            <a href="#" class="nav-item" data-page="feedback" data-desktop-slot="more"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" /></svg><span>反馈建议</span></a>
+            <a href="#" class="nav-item" data-page="feedback" data-desktop-slot="more"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" /></svg><span>反馈建议</span><span id="nav-feedback-count" class="feedback-nav-count" hidden></span></a>
             <a href="/admin" class="nav-item" data-desktop-slot="more" data-admin-entry hidden>{{ admin_icon() }}<span>管理后台</span></a>
             <a href="#" class="nav-item" data-page="member" data-desktop-slot="member"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z" />
   <path d="M5 21h14" /></svg><span>会员权益</span></a>
@@ -150,7 +151,7 @@
         <header class="header">
             <a class="desktop-only desktop-brand" href="#" onclick="event.preventDefault();openHomeShortcut('home')">{{ brand_logo() }}<span>URP 教务助手</span></a>
             <div id="desktop-navigation" class="desktop-only"></div>
-            <details id="desktop-nav-more" class="desktop-only desktop-menu"><summary>更多</summary><div class="desktop-menu-items"><button id="desktop-miniapp-trigger" class="miniapp-menu-trigger btn-secondary" type="button" onclick="openMiniAppDialog()" aria-haspopup="dialog" aria-controls="miniapp-dialog" disabled>微信小程序</button></div></details>
+            <details id="desktop-nav-more" class="desktop-only desktop-menu"><summary id="desktop-more-trigger">更多</summary><div class="desktop-menu-items"><button id="desktop-miniapp-trigger" class="miniapp-menu-trigger btn-secondary" type="button" onclick="openMiniAppDialog()" aria-haspopup="dialog" aria-controls="miniapp-dialog" disabled>微信小程序</button></div></details>
             <div id="desktop-member-slot" class="desktop-only desktop-member-slot"></div>
             <button class="desktop-only desktop-account btn-secondary" type="button" onclick="showRebindDialog()">账号</button>
             <button id="menu-trigger" class="menu-btn" type="button" onclick="openSidebar()" aria-label="打开导航菜单" aria-controls="sidebar" aria-expanded="false"><span></span><span></span><span></span></button>
@@ -230,7 +231,7 @@
                         {% endif %}
                         <a href="#" class="nav-item mh-row mh-go" data-page="feedback">
                             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" /></svg>
-                            <span class="mh-grow"><b>反馈建议</b></span><span class="mh-secondary">我的反馈</span>
+                            <span class="mh-grow"><b>反馈建议</b></span><span id="mobile-feedback-count" class="mh-secondary">我的反馈</span>
                         </a>
                     </nav>
                 </section>
@@ -310,6 +311,12 @@
   <polyline points="12 6 12 12 16 14" /></symbol>
                 </defs></svg>
                 {{ wechat_tip() }}
+                <button type="button" id="home-feedback-alert" class="home-feedback-alert" hidden
+                        onclick="openHomeShortcut('feedback', {showReplies: true})">
+                    <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="{{ static_versioned('icons/lucide.svg') }}#reply"/></svg>
+                    <strong aria-live="polite"></strong>
+                    <span>查看回复 <span aria-hidden="true">›</span></span>
+                </button>
                 <div class="home-columns">
                     <div class="home-overview-stage">
                         <section class="urgent-card" aria-labelledby="home-page-heading">
@@ -826,33 +833,78 @@
             </div>
             <div id="page-feedback" class="page">
                 <div class="page-access-gate" data-page-access-gate hidden></div>
-                <div class="feedback-container">
-                    <div class="feedback-hero">
-                        <div>
-                            <h2>反馈建议</h2>
-                            <p class="page-section-desc">遇到问题、想到点子，或者希望管理员跟进的事情，都可以写在这里。</p>
+                <section class="feedback-workspace" aria-labelledby="feedback-title">
+                    <header class="feedback-heading">
+                        <h2 id="feedback-title">反馈建议</h2>
+                        <button class="btn-secondary feedback-compose-toggle" type="button" aria-controls="feedback-form" aria-expanded="true">
+                            <span>收起表单</span>
+                            <svg class="ui-icon" aria-hidden="true"><use href="{{ static_versioned('icons/lucide.svg') }}#chevron-down"/></svg>
+                        </button>
+                    </header>
+                    <aside class="feedback-inbox" id="feedback-inbox" aria-label="反馈新回复" hidden>
+                        <div class="feedback-inbox-head">
+                            <svg class="ui-icon" aria-hidden="true"><use href="{{ static_versioned('icons/lucide.svg') }}#reply"/></svg>
+                            <strong id="feedback-inbox-title" aria-live="polite"></strong>
+                            <button type="button" class="btn-secondary" id="feedback-inbox-toggle" aria-controls="feedback-inbox-body" aria-expanded="false">查看回复</button>
                         </div>
-                        <div class="feedback-hero-note">通常会在查看后回复</div>
-                    </div>
-                    <div class="feedback-new-box">
-                        <div class="feedback-new-head">
-                            <div>
-                                <h3>告诉我们你的想法</h3>
-                                <p>描述越具体，处理起来越快。</p>
+                        <div id="feedback-inbox-body" hidden>
+                            <p id="feedback-inbox-status" role="status"></p>
+                            <article id="feedback-inbox-message" tabindex="-1" hidden>
+                                <div class="feedback-floor-header">
+                                    <strong id="feedback-inbox-author" class="feedback-username"></strong>
+                                    <span id="feedback-inbox-time"></span>
+                                    <span class="feedback-visibility" id="feedback-inbox-visibility"></span>
+                                </div>
+                                <p id="feedback-inbox-text"></p>
+                                <p class="feedback-inbox-quote">我的反馈　<span id="feedback-inbox-original"></span></p>
+                            </article>
+                            <div class="feedback-inbox-actions">
+                                <button class="btn-secondary" type="button" id="feedback-inbox-conversation" hidden>查看对话</button>
+                                <button class="btn-primary" type="button" id="feedback-inbox-next" hidden>下一条未读</button>
+                                <button class="btn-secondary" type="button" id="feedback-inbox-retry" hidden>重试</button>
                             </div>
-                            <span class="feedback-soft-badge">可公开讨论</span>
                         </div>
-                        <label class="field-label" for="new-feedback-content">反馈内容</label>
-                        <textarea id="new-feedback-content" rows="5" placeholder="例如：课表刷新失败、成绩显示异常，或你希望新增的功能..."></textarea>
-                        <div class="feedback-visibility-row" role="radiogroup" aria-label="反馈可见范围">
-                            <label class="feedback-choice"><input type="radio" name="feedback-visibility" value="public" checked><span><strong>公开</strong><small>其他同学可查看并参与回复</small></span></label>
-                            <label class="feedback-choice"><input type="radio" name="feedback-visibility" value="self"><span><strong>仅自己可见</strong><small>适合账号、隐私或个人问题</small></span></label>
-                            <button class="btn-primary feedback-submit-btn" type="button" onclick="submitNewFeedback()" aria-describedby="feedback-form-status">提交反馈</button>
+                    </aside>
+                    <form class="feedback-new-box" id="feedback-form" novalidate>
+                        <div class="feedback-compose-head">
+                            <label for="new-feedback-content">
+                                <svg class="ui-icon" aria-hidden="true"><use href="{{ static_versioned('icons/lucide.svg') }}#square-pen"/></svg>
+                                写反馈
+                            </label>
+                            <span id="feedback-privacy-note">请勿填写密码</span>
                         </div>
-                        <div id="feedback-form-status" class="feedback-form-status" role="status" aria-live="polite"></div>
+                        <textarea id="new-feedback-content" rows="4" required
+                            placeholder="说说你遇到的问题或改进建议"
+                            aria-describedby="feedback-privacy-note feedback-form-status"></textarea>
+                        <p id="feedback-form-status" class="feedback-form-status" role="status"></p>
+                        <fieldset class="feedback-audience" aria-describedby="feedback-audience-hint">
+                            <legend>可见范围</legend>
+                            <div class="feedback-options">
+                                <label class="feedback-option">
+                                    <input type="radio" name="feedback-visibility" value="public" checked>
+                                    <svg class="ui-icon" aria-hidden="true"><use href="{{ static_versioned('icons/lucide.svg') }}#globe"/></svg>
+                                    公开
+                                </label>
+                                <label class="feedback-option">
+                                    <input type="radio" name="feedback-visibility" value="self">
+                                    <svg class="ui-icon" aria-hidden="true"><use href="{{ static_versioned('icons/lucide.svg') }}#lock-keyhole"/></svg>
+                                    私密
+                                </label>
+                            </div>
+                            <p id="feedback-audience-hint" class="feedback-guidance" aria-live="polite">
+                                <span>同学能看到你的学号和留言，也能回复。</span>
+                                <span>只有你和管理员能查看和回复。</span>
+                            </p>
+                        </fieldset>
+                        <button class="btn-primary feedback-submit-btn" type="submit">
+                            <svg class="ui-icon" aria-hidden="true"><use href="{{ static_versioned('icons/lucide.svg') }}#send"/></svg>
+                            <span>提交反馈</span>
+                        </button>
+                    </form>
+                    <div id="feedback-list-content" class="feedback-list-content" data-icons="{{ static_versioned('icons/lucide.svg') }}">
+                        <div class="loading" role="status">加载中…</div>
                     </div>
-                    <div id="feedback-list-content" class="feedback-list-content"><div class="loading">加载中...</div></div>
-                </div>
+                </section>
             </div>
 
             <div id="page-lab" class="page">
@@ -1204,7 +1256,7 @@
         <p>为了统计近 7 日活跃人数，服务器保存账号的哈希摘要和最近活跃日期，定期清理超过统计期的记录。登录页只展示汇总数字。</p>
     {% endcall %}
     {% call login_info('login-contact-modal', '联系开发者') %}
-        <p>登录后，打开「更多」中的「反馈建议」即可留言并查看回复。涉及个人信息时请选择「仅自己可见」。请勿发送教务密码。</p>
+        <p>登录后，打开「更多」中的「反馈建议」即可留言并查看回复。涉及个人信息时请选择「私密」，只有你和管理员能查看和回复。请勿发送教务密码。</p>
     {% endcall %}
 
     <div id="more-account-modal" class="modal mh-account-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="more-account-title">

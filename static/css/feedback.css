@@ -1,0 +1,290 @@
+@layer components.workspace {
+    .feedback-workspace {
+        --feedback-inset: 22px;
+        display: grid;
+        grid-template-columns: minmax(320px, 36%) minmax(0, 1fr);
+        align-items: start;
+        gap: 20px 24px;
+        color: var(--ui-ink);
+        overflow-wrap: anywhere;
+        font-variant-numeric: tabular-nums;
+    }
+    .feedback-heading {
+        display: flex;
+        grid-column: 1 / -1;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+    }
+    .feedback-heading h2 {
+        margin: 0;
+        font-size: var(--ui-text-title);
+        line-height: 1.35;
+        font-weight: 680;
+    }
+    .feedback-compose-toggle { display: none; }
+    .feedback-workspace .ui-icon {
+        width: 17px;
+        height: 17px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+    }
+    .feedback-workspace > :is(.feedback-new-box, .feedback-list-content) {
+        min-width: 0;
+        border: 1px solid var(--ui-line);
+        background: var(--ui-surface);
+        border-radius: var(--ui-radius);
+        box-shadow: var(--natural-panel-shadow, none);
+    }
+    .feedback-workspace :is(.feedback-compose-head, .feedback-reply-bar, .feedback-floor-header) {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .feedback-compose-head, .feedback-reply-bar { justify-content: space-between; }
+    .feedback-compose-head label, .feedback-option, .feedback-submit-btn, .feedback-reply-btn,
+    .feedback-username, .feedback-visibility, .feedback-filters button {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+    }
+    .feedback-workspace :is(button, textarea, .feedback-reply-box, .feedback-option) {
+        scroll-margin-block: 100px calc(96px + env(safe-area-inset-bottom));
+    }
+    .feedback-workspace :is(button, input):not(:disabled), .feedback-option { cursor: pointer; }
+    .feedback-workspace button:disabled { cursor: progress; opacity: .7; }
+
+    .feedback-inbox {
+        grid-column: 1 / -1;
+        min-width: 0;
+        border-radius: var(--ui-radius);
+        border: 1px solid var(--ui-line);
+        border-color: color-mix(in srgb, var(--ui-accent) 20%, var(--ui-line));
+        background: var(--ui-surface);
+    }
+    .feedback-inbox-head, .feedback-inbox-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .feedback-inbox-head {
+        padding: 8px var(--feedback-inset);
+        color: var(--ui-accent);
+        border-radius: inherit;
+        background: var(--ui-accent-soft);
+    }
+    .feedback-inbox:has([aria-expanded="true"]) .feedback-inbox-head { border-end-start-radius: 0; border-end-end-radius: 0; }
+    .feedback-inbox-head button { margin-inline-start: auto; }
+    .feedback-inbox article { margin: 16px var(--feedback-inset); scroll-margin-block: 100px; }
+    .feedback-inbox p { margin: 0; line-height: 1.65; }
+    .feedback-inbox [role="status"]:not(:empty) { padding: 14px var(--feedback-inset); color: var(--ui-muted); }
+    .feedback-inbox article > p:first-of-type { margin-block: 6px 12px; white-space: pre-wrap; font-size: 15px; }
+    .feedback-inbox-quote {
+        font-size: 13px;
+        color: var(--ui-muted);
+        padding-inline-start: 10px;
+        border-inline-start: 3px solid var(--ui-control-line);
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+    }
+    .feedback-inbox-actions {
+        justify-content: flex-end;
+        flex-wrap: wrap;
+        margin: 0 var(--feedback-inset) 16px;
+    }
+    .feedback-inbox-actions:not(:has(button:not([hidden]))) { display: none; }
+
+    /* 发布与浏览共用页面滚动。矮屏不固定编辑区，给软键盘和缩放留出空间。 */
+    .feedback-workspace .feedback-new-box {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
+        padding: var(--feedback-inset);
+    }
+    @media (min-width: 901px) and (min-height: 660px) {
+        .feedback-new-box { position: sticky; top: 100px; }
+    }
+    .feedback-compose-head { font-size: 13px; color: var(--ui-muted); }
+    .feedback-compose-head label { font-size: 17px; font-weight: 650; color: var(--ui-ink); }
+    .feedback-compose-head .ui-icon { width: 19px; height: 19px; color: var(--ui-accent); }
+    .feedback-workspace textarea {
+        box-sizing: border-box;
+        min-width: 0;
+        width: 100%;
+        margin: 0;
+        padding: 12px 14px;
+        font: 400 15px/1.6 var(--ui-font);
+        resize: vertical;
+    }
+    .feedback-workspace textarea::placeholder { color: var(--ui-muted); }
+    .feedback-new-box textarea { min-height: 150px; }
+    .feedback-audience { min-width: 0; padding: 0; margin: 0; border: 0; }
+    .feedback-audience legend, .feedback-reply-box label { font-size: 14px; font-weight: 600; padding: 0; }
+    .feedback-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-block: 8px; }
+    .feedback-option {
+        min-height: var(--ui-control-height);
+        padding: 0 14px;
+        color: var(--ui-muted);
+        border: 1px solid var(--ui-control-line);
+        border-radius: var(--ui-radius-sm);
+        user-select: none;
+    }
+    .feedback-option input { order: 1; width: 16px; height: 16px; margin: 0 0 0 auto; accent-color: var(--ui-accent); }
+    .feedback-option:hover { background: var(--ui-surface-soft); }
+    .feedback-option:has(input:checked) {
+        background: var(--ui-accent-soft);
+        border-color: var(--ui-accent);
+        color: var(--ui-accent);
+        font-weight: 650;
+    }
+    .feedback-option:has(input:focus-visible) { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
+    .feedback-option input:focus-visible { outline: none; }
+    .feedback-guidance, .feedback-form-status { margin: 0; color: var(--ui-muted); font-size: 13px; line-height: 1.6; }
+    .feedback-audience:has([value="public"]:checked) .feedback-guidance span:last-child,
+    .feedback-audience:has([value="self"]:checked) .feedback-guidance span:first-child { display: none; }
+    .feedback-workspace .feedback-submit-btn { width: 100%; justify-content: center; font-size: 15px; font-weight: 600; }
+    .feedback-new-box .feedback-form-status { margin-top: -6px; }
+    .feedback-form-status[data-tone="success"] { color: var(--ui-success); }
+    .feedback-form-status:is([data-tone="invalid"], [data-tone="error"]) { color: var(--ui-danger); }
+
+    /* 筛选项与成绩页使用相同的下划线选中样式。 */
+    .feedback-filters {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 26px;
+        padding-inline: var(--feedback-inset);
+        border-bottom: 1px solid var(--ui-line);
+    }
+    .feedback-filters button {
+        position: relative;
+        min-width: 44px;
+        min-height: 58px;
+        padding: 0;
+        border: 0;
+        background: none;
+        font: 550 15px/1.4 var(--ui-font);
+        color: var(--ui-muted);
+    }
+    .feedback-filters button:hover { color: var(--ui-ink); }
+    .feedback-filters button[aria-pressed="true"] { color: var(--ui-accent); font-weight: 680; }
+    .feedback-filters button[aria-pressed="true"]::after {
+        position: absolute;
+        content: "";
+        inset: auto 0 -1px;
+        height: 3px;
+        border-radius: 3px 3px 0 0;
+        background: currentColor;
+    }
+    .feedback-count {
+        min-width: 22px;
+        padding: 1px 6px;
+        background: var(--ui-surface-quiet);
+        border-radius: var(--ui-radius-sm);
+        font-size: 12px;
+        line-height: 18px;
+        font-variant-numeric: tabular-nums;
+    }
+    :where(.feedback-filters [aria-pressed="true"]) .feedback-count { background: var(--ui-accent-soft); }
+    .feedback-list-content > :is(.loading, .ui-retry-state, .feedback-empty) {
+        display: grid;
+        place-content: center;
+        justify-items: center;
+        min-height: 270px;
+        padding: var(--feedback-inset);
+        gap: 8px;
+        text-align: center;
+    }
+    .feedback-empty .ui-icon { width: 30px; height: 30px; color: var(--ui-accent); margin-bottom: 6px; }
+    .feedback-empty strong { font-size: 16px; font-weight: 600; }
+    .feedback-empty p { margin: 0; color: var(--ui-muted); }
+    .feedback-list-content > .loading { display: flex; }
+    .feedback-list-content > .ui-retry-state { border: 0; color: var(--ui-danger); }
+    [data-feedback-section] > .feedback-more { margin-block: 0 20px; }
+    .feedback-card { margin-inline: var(--feedback-inset); padding-block: 20px 16px; background: transparent; }
+    .feedback-card + .feedback-card,
+    [data-feedback-section]:not([hidden]) + [data-feedback-section] > .feedback-card:first-child {
+        border-top: 1px solid var(--ui-line);
+    }
+    .feedback-floor-header, .feedback-reply-count {
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--ui-muted);
+    }
+    .feedback-username { font-size: 15px; color: var(--ui-ink); font-weight: 650; min-width: 0; gap: 5px; }
+    .feedback-floor-num { font-size: 12px; }
+    .feedback-floor-time, .feedback-visibility { white-space: nowrap; }
+    .feedback-visibility { margin-inline-start: auto; gap: 4px; }
+    .feedback-visibility .ui-icon { width: 14px; height: 14px; }
+    .feedback-floor-content { margin-top: 7px; font-size: 15px; line-height: 1.75; }
+    .feedback-replies:not(:empty) {
+        margin-top: 14px;
+        padding-inline: 16px;
+        background: var(--ui-surface-soft);
+        border-radius: var(--ui-radius-sm);
+        display: flow-root;
+    }
+    .feedback-replies .feedback-floor { padding-block: 13px; }
+    .feedback-replies .feedback-floor + .feedback-floor { border-top: 1px solid var(--ui-line); }
+    .feedback-replies .feedback-floor-content { margin-top: 4px; font-size: 14px; }
+    .feedback-replies .feedback-username { font-size: 14px; }
+    .feedback-floor-admin .feedback-username { color: var(--ui-accent); }
+    .feedback-reply-bar { margin-top: 10px; }
+    .feedback-workspace .feedback-reply-btn { justify-content: center; padding-inline: 14px; }
+    .feedback-reply-box {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        margin-top: 12px;
+        gap: 8px 12px;
+    }
+    .feedback-reply-box :is(textarea, label, .feedback-form-status) { grid-column: 1 / -1; }
+
+    @media (min-width: 769px) and (max-width: 1099px) {
+        /* 平板的固定页头已有当前页标题。 */
+        .feedback-heading { display: none; }
+    }
+    @media (max-width: 900px) {
+        .feedback-workspace { grid-template-columns: minmax(0, 1fr); max-width: 700px; margin-inline: auto; gap: 16px; }
+        .feedback-new-box textarea { min-height: 100px; height: 110px; }
+    }
+    @media (max-width: 768px) {
+        .feedback-workspace { --feedback-inset: 16px; gap: 14px; }
+        :where(body.urp-app:has(#page-feedback.active)) .ui-toast-region {
+            bottom: calc(var(--mobile-nav-height) + 12px);
+            width: fit-content;
+            max-width: calc(100vw - 32px);
+        }
+        .feedback-heading h2 { font-size: 23px; }
+        .feedback-heading .feedback-compose-toggle { display: inline-flex; align-items: center; gap: 5px; padding-inline: 12px; }
+        .feedback-compose-toggle[aria-expanded="true"] .ui-icon { transform: rotate(180deg); }
+        .feedback-heading:has(.feedback-compose-toggle[aria-expanded="false"]) ~ .feedback-new-box { display: none; }
+        .feedback-workspace .feedback-new-box { gap: 12px; }
+        .feedback-compose-head label { font-size: 16px; }
+        .feedback-workspace textarea { font-size: 16px; padding: 9px 11px; }
+        .feedback-new-box textarea { height: 100px; }
+        .feedback-options { margin-block: 6px; }
+        .feedback-filters { gap: 0 20px; }
+        .feedback-filters button { min-height: 50px; gap: 5px; font-size: 14px; }
+        .feedback-card { padding-block: 16px 12px; }
+        .feedback-replies:not(:empty) { margin-top: 10px; padding-inline: 12px; }
+        .feedback-replies .feedback-floor { padding-block: 10px; }
+        .feedback-list-content > :is(.loading, .ui-retry-state, .feedback-empty) { min-height: 180px; }
+        .feedback-workspace :is(.feedback-floor-header, .feedback-reply-count) { font-size: 12px; }
+    }
+    @media (max-width: 360px) {
+        .feedback-workspace { --feedback-inset: 12px; }
+        .feedback-filters { justify-content: space-between; gap: 0 8px; }
+        .feedback-filters button { font-size: 13px; gap: 4px; }
+        .feedback-count { padding-inline: 4px; min-width: 18px; }
+    }
+}
+
+@layer utilities {
+    :where(.page.is-access-locked) > .feedback-workspace { display: none; }
+    :where(.feedback-workspace) [hidden], .feedback-form-status:empty { display: none; }
+}

@@ -10,6 +10,8 @@ function readAppSource(only = null) {
         'schedule-time', 'schedule-gestures', 'schedule-views', 'schedule', 'home-agenda', 'home', 'exams', 'calendar', 'grade-alerts', 'grade-trend', 'grades', 'evaluation',
         'announcements', 'feedback', 'member', 'service'];
     const files = ['store', 'lifecycle'];
+    if (modules.includes('announcements') || modules.includes('feedback')) files.push('feedback-indicators');
+    if (modules.includes('feedback')) files.push('feedback-inbox');
     if (modules.includes('schedule') || modules.includes('exams')) files.push('calendar-snapshot');
     files.push(...modules);
     let source = `

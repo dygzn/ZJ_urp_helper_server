@@ -941,6 +941,8 @@ def _create_indexes(conn):
         'CREATE INDEX idx_feedback_device ON feedbacks(device_id)',
         'CREATE INDEX idx_feedback_username_time ON feedbacks(username, create_time)',
         'CREATE INDEX idx_feedback_visibility ON feedbacks(visibility)',
+        'CREATE INDEX idx_feedback_visibility_time ON feedbacks(visibility, create_time, id, username)',
+        'CREATE INDEX idx_feedback_reply_time ON feedback_replies(feedback_id, create_time, id)',
         'CREATE INDEX idx_feedback_reply_fid ON feedback_replies(feedback_id)',
         'CREATE INDEX idx_ad_click_stats_date ON ad_click_stats(click_date)',
         'CREATE INDEX idx_inviter ON invitations(inviter_username)',
@@ -1121,6 +1123,11 @@ def init_db(config_override=None, *, admin_username=None):
         _create_paper_schema(conn, db_config['type'])
         _create_lab_upload_tasks(conn, db_config['type'])
         suffix = ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' if db_config['type'] == 'mysql' else ''
+        # 只保存上线后新产生的未读关系，不复制反馈正文或设备信息。
+        conn.execute('''CREATE TABLE IF NOT EXISTS feedback_unread_replies (
+            feedback_id INTEGER NOT NULL, reply_id INTEGER NOT NULL,
+            PRIMARY KEY (feedback_id, reply_id)
+        )''' + suffix)
         conn.execute('''CREATE TABLE IF NOT EXISTS admin_grants (
             request_id VARCHAR(64) PRIMARY KEY, username VARCHAR(64) NOT NULL,
             requested_type VARCHAR(16) NOT NULL, days INTEGER NOT NULL,
@@ -1348,6 +1355,7 @@ MIGRATION_TABLES = {
     'user_read_announcements': ['device_id', 'announcement_id', 'read_time', 'never_show'],
     'feedbacks': ['id', 'device_id', 'username', 'content', 'visibility', 'create_time'],
     'feedback_replies': ['id', 'feedback_id', 'device_id', 'username', 'content', 'create_time'],
+    'feedback_unread_replies': ['feedback_id', 'reply_id'],
     'ad_click_stats': ['ad_key', 'click_date', 'impression_count', 'click_count', 'copy_count', 'dismiss_count', 'updated_at'],
     'ad_copy_users': ['ad_key', 'username'],
     'memberships': ['username', 'member_type', 'expire_time', 'create_time'],

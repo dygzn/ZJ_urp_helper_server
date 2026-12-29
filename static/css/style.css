@@ -516,29 +516,6 @@ margin: -8px 0 18px;
     line-height: 1.6;
 }
 
-.feedback-new-box {
-margin-bottom: 16px;
-    padding: 16px;
-    border-radius: 12px;
-    background: var(--card-bg);
-    border: 1px solid var(--border);
-    box-shadow: var(--card-shadow);
-}
-
-.feedback-new-box textarea {
-width: 100%;
-    resize: vertical;
-    margin-bottom: 10px;
-}
-
-.feedback-visibility-row {
-display: flex;
-    gap: 16px;
-    margin-bottom: 12px;
-    color: var(--text-secondary);
-    font-size: 13px;
-}
-
 .card {
 background: var(--card-bg);
     border-radius: var(--card-radius);
@@ -2180,108 +2157,6 @@ cursor: pointer;
     accent-color: var(--accent);
 }
 
-.feedback-container {
-display: flex;
-    flex-direction: column;
-    gap: 18px;
-}
-
-.feedback-hero {
-display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 16px;
-}
-
-.feedback-hero h2 {
-margin-bottom: 8px;
-}
-
-.feedback-hero .page-section-desc {
-max-width: 620px;
-    margin-bottom: 0;
-}
-
-.feedback-hero-note,
-.feedback-soft-badge,
-.feedback-visibility-badge {
-display: inline-flex;
-    align-items: center;
-    min-height: 28px;
-    padding: 0 10px;
-    border-radius: 999px;
-    background: rgba(0, 122, 255, 0.08);
-    color: var(--accent);
-    font-size: 12px;
-    font-weight: 700;
-    white-space: nowrap;
-}
-
-.feedback-new-box {
-display: flex;
-    flex-direction: column;
-    gap: 14px;
-    padding: 18px;
-    border-radius: 14px;
-    background: linear-gradient(180deg, rgba(255,255,255,0.96), rgba(245,247,251,0.96));
-    border: 1px solid rgba(0, 0, 0, 0.08);
-    box-shadow: 0 12px 30px rgba(15, 23, 42, 0.06);
-}
-
-.feedback-new-head {
-display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 12px;
-}
-
-.feedback-new-head h3 {
-margin: 0 0 4px;
-    color: var(--text-primary);
-    font-size: 17px;
-    line-height: 1.25;
-}
-
-.feedback-new-head p {
-margin: 0;
-    color: var(--text-tertiary);
-    font-size: 13px;
-}
-
-.feedback-new-box textarea,
-.feedback-textarea {
-width: 100%;
-    min-height: 132px;
-    padding: 14px 15px;
-    border: 1px solid var(--divider);
-    border-radius: 12px;
-    background: var(--card-bg);
-    color: var(--text-primary);
-    font-size: 14px;
-    line-height: 1.7;
-    resize: vertical;
-    font-family: inherit;
-    box-sizing: border-box;
-    transition: border-color 0.2s var(--ease), box-shadow 0.2s var(--ease), background 0.2s var(--ease);
-}
-
-.feedback-new-box textarea:focus,
-.feedback-textarea:focus {
-outline: none;
-    border-color: var(--accent);
-    background: #fff;
-    box-shadow: 0 0 0 4px rgba(0,122,255,0.10);
-}
-
-.feedback-visibility-row,
-.feedback-form-footer {
-display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
-    align-items: stretch;
-    gap: 10px;
-}
-
-.feedback-choice,
 .visibility-option {
 display: flex;
     align-items: center;
@@ -2297,228 +2172,17 @@ display: flex;
     transition: border-color 0.2s var(--ease), box-shadow 0.2s var(--ease), background 0.2s var(--ease);
 }
 
-.feedback-choice:hover,
 .visibility-option:hover,
-.feedback-choice:has(input:checked),
 .visibility-option:has(input:checked) {
 border-color: rgba(0, 122, 255, 0.45);
     background: rgba(0, 122, 255, 0.06);
     box-shadow: 0 8px 18px rgba(0, 122, 255, 0.08);
 }
 
-.feedback-choice input[type="radio"],
 .visibility-option input[type="radio"] {
 flex: 0 0 auto;
     cursor: pointer;
     accent-color: var(--accent);
-}
-
-.feedback-choice span {
-display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-}
-
-.feedback-choice strong {
-color: var(--text-primary);
-    font-size: 14px;
-    line-height: 1.25;
-}
-
-.feedback-choice small {
-color: var(--text-tertiary);
-    font-size: 12px;
-    line-height: 1.35;
-}
-
-.feedback-submit-btn {
-height: 54px;
-    align-self: stretch;
-    padding: 0 22px;
-    border-radius: 12px;
-    white-space: nowrap;
-}
-
-.feedback-list-content {
-display: flex;
-    flex-direction: column;
-    gap: 14px;
-}
-
-.feedback-section-title {
-display: flex;
-    align-items: center;
-    gap: 8px;
-    padding-top: 8px;
-    color: var(--text-primary);
-    font-size: 15px;
-    font-weight: 700;
-}
-
-.feedback-section-title::before {
-content: "";
-    width: 4px;
-    height: 16px;
-    border-radius: 999px;
-    background: var(--accent);
-}
-
-.feedback-card {
-background: rgba(255,255,255,0.94);
-    border: 1px solid rgba(0, 0, 0, 0.08);
-    border-radius: 14px;
-    overflow: hidden;
-    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
-}
-
-.feedback-floor {
-position: relative;
-    padding: 16px 18px;
-    border-bottom: 1px solid var(--divider);
-}
-
-.feedback-floor:last-of-type {
-border-bottom: none;
-}
-
-.feedback-floor-admin {
-background: rgba(52,199,89,0.06);
-}
-
-.feedback-floor-header {
-display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 10px;
-}
-
-.feedback-floor-num {
-min-width: 34px;
-    color: var(--accent);
-    font-size: 12px;
-    font-weight: 800;
-}
-
-.feedback-username {
-color: var(--text-primary);
-    font-size: 14px;
-    font-weight: 700;
-}
-
-.feedback-username.admin-tag {
-color: var(--success);
-}
-
-.feedback-floor-content {
-color: var(--text-primary);
-    font-size: 14px;
-    line-height: 1.75;
-    word-break: break-word;
-    white-space: normal;
-}
-
-.feedback-floor-time {
-margin-top: 10px;
-    color: var(--text-tertiary);
-    font-size: 12px;
-    text-align: right;
-}
-
-.feedback-visibility-badge {
-margin-left: auto;
-    background: rgba(110, 110, 115, 0.10);
-    color: var(--text-secondary);
-}
-
-.feedback-visibility-badge.is-public {
-background: rgba(0, 122, 255, 0.08);
-    color: var(--accent);
-}
-
-.feedback-reply-bar {
-display: flex;
-    justify-content: flex-end;
-    padding: 10px 18px;
-    background: rgba(245, 245, 247, 0.66);
-    border-top: 1px solid var(--divider);
-}
-
-.feedback-reply-btn {
-display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 32px;
-    padding: 0 12px;
-    border: 1px solid rgba(0, 122, 255, 0.22);
-    border-radius: 10px;
-    background: rgba(0, 122, 255, 0.07);
-    color: var(--accent);
-    font-size: 13px;
-    font-weight: 700;
-    cursor: pointer;
-    transition: background 0.2s var(--ease), transform 0.2s var(--ease);
-}
-
-.feedback-reply-btn:hover {
-background: rgba(0, 122, 255, 0.12);
-    transform: translateY(-1px);
-}
-
-.feedback-reply-box {
-padding: 14px 18px 18px;
-    display: flex;
-    gap: 10px;
-    align-items: flex-end;
-    background: rgba(245, 245, 247, 0.66);
-}
-
-.feedback-reply-textarea {
-flex: 1;
-    min-height: 48px;
-    padding: 10px 12px;
-    border: 1px solid var(--divider);
-    border-radius: 10px;
-    background: var(--card-bg);
-    color: var(--text-primary);
-    font-size: 13px;
-    line-height: 1.5;
-    resize: vertical;
-    font-family: inherit;
-    box-sizing: border-box;
-}
-
-.feedback-reply-textarea:focus {
-outline: none;
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px rgba(0,122,255,0.10);
-}
-
-.feedback-empty-hint {
-margin-top: 6px;
-    color: var(--text-tertiary);
-    font-size: 13px;
-}
-
-@media (max-width: 760px) {
-.feedback-hero,
-    .feedback-new-head {
-flex-direction: column;
-}
-
-.feedback-visibility-row,
-    .feedback-form-footer {
-grid-template-columns: 1fr;
-}
-
-.feedback-submit-btn {
-width: 100%;
-}
-
-.feedback-reply-box {
-flex-direction: column;
-    align-items: stretch;
-}
 }
 
 .empty-state {
@@ -3614,7 +3278,6 @@ margin-bottom: 20px;
 .exams-container,
 .evaluation-container,
 .announcements-container,
-.feedback-container,
 .member-container {
 border-radius: 14px;
     border: 1px solid rgba(0, 0, 0, 0.08);
@@ -5055,8 +4718,7 @@ padding-block: 12px;
 .eval-btn,
 .service-contact-trigger,
 .service-contact-option,
-.semester-option-btn,
-.feedback-reply-btn {
+.semester-option-btn {
 min-height: var(--touch-target-strong);
 }
 
@@ -5177,14 +4839,6 @@ display: flex;
 .ui-retry-state p {
 margin: 0;
     line-height: 1.6;
-}
-
-.feedback-form-status {
-min-height: 24px;
-    margin-top: 10px;
-    color: var(--text-secondary);
-    font-size: 13px;
-    line-height: 1.5;
 }
 
 .schedule-week-controls {
@@ -5460,14 +5114,6 @@ width: 100%;
 
 #page-exams .action-bar button:last-child {
 grid-column: 1 / -1;
-}
-
-.feedback-choice {
-min-height: 56px;
-}
-
-.feedback-submit-btn {
-min-height: var(--touch-target-strong);
 }
 
 .service-contact-option {

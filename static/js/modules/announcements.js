@@ -2,6 +2,7 @@ import { pageResources } from './lifecycle.js';
 import { state } from './store.js';
 import { getDeviceId } from './auth.js';
 import { closeUiModal, openUiModal } from './ui.js';
+import { initializeFeedbackIndicators, getFeedbackBadge, captureFeedbackCheck, applyFeedbackSummary } from './feedback-indicators.js';
 const resources = pageResources('announcements');
 let initialized = false;
 let indicatorRequest = null;
@@ -26,6 +27,7 @@ function cancelIndicatorRequest() {
 export function initializeAnnouncements() {
     if (!initialized) {
         initialized = true;
+        initializeFeedbackIndicators(updateMoreIndicator);
         resources.listen(document, 'visibilitychange', loadAnnouncementIndicator);
         resources.listen(window, 'pagehide', cancelIndicatorRequest);
         resources.listen(window, 'pageshow', loadAnnouncementIndicator);
@@ -83,7 +85,9 @@ function updateMoreIndicator() {
     const parts = ['更多功能与账号'];
     if (announcementUnreadCount) parts.push(`${announcementUnreadCount} 条未读公告`);
     if (chatHasUnread) parts.push('聊天室有新消息');
-    more.classList.toggle('has-unread', announcementUnreadCount > 0 || chatHasUnread);
+    const feedbackCount = getFeedbackBadge().count;
+    if (feedbackCount) parts.push(`反馈有 ${feedbackCount} 条新回复`);
+    more.classList.toggle('has-unread', parts.length > 1);
     more.setAttribute('aria-label', parts.join('，'));
 }
 
@@ -107,11 +111,15 @@ function announcementDeviceId() {
     return device;
 }
 
-async function pollIndicators({ controller, chat, announcements, loadId }) {
+async function pollIndicators({ controller, chat, announcements, feedback, loadId }) {
     const { signal } = controller;
     const device = announcementDeviceId();
     const headers = { 'X-Device-ID': device };
     if (announcements) headers['X-Announcement-Summary'] = '1';
+    if (feedback) {
+        headers['X-Feedback-Summary'] = '1';
+        headers['X-Feedback-Account'] = encodeURIComponent(feedback.account);
+    }
     const options = { headers, cache: 'no-store', signal };
     const stillCurrent = () => !signal.aborted && !indicatorsHidden() && device === getDeviceId();
     let readCount = locallyReadAnnouncementIds.size;
@@ -125,6 +133,7 @@ async function pollIndicators({ controller, chat, announcements, loadId }) {
         try {
             const response = await resources.fetch('/api/chat/unread', { ...options, signal: chatController.signal });
             payload = await response.json();
+            if (stillCurrent()) applyFeedbackSummary(feedback, payload.feedback_summary);
             if (stillCurrent() && chatIndicator.shouldPoll()) chatIndicator.apply(payload, response.status);
         } catch {
             // 聊天请求超时或代理返回非 JSON 时，仍尝试独立读取公告。
@@ -134,12 +143,14 @@ async function pollIndicators({ controller, chat, announcements, loadId }) {
         }
     }
     const canUpdate = () => announcements && stillCurrent() && loadId === dialogLoadId && !readingAnnouncements();
-    if (!canUpdate()) return;
+    // 正在阅读公告时不刷新公告内容，反馈仍复用同一次前台检查。
+    if (!canUpdate() && !(feedback && !payload && stillCurrent())) return;
     // 兼容旧服务端。未识别合并请求时仍通过原公告接口刷新。
     if (!payload?.announcement_summary || readCount !== locallyReadAnnouncementIds.size) {
         readCount = locallyReadAnnouncementIds.size;
         const response = await resources.api.request('/api/announcements', options);
         payload = await response.json();
+        if (stillCurrent()) applyFeedbackSummary(feedback, payload.feedback_summary);
         if (!canUpdate()) return;
     }
     const summary = payload.announcement_summary;
@@ -163,15 +174,19 @@ export function loadAnnouncementIndicator() {
     if (indicatorsHidden()) return cancelIndicatorRequest();
     const chat = Boolean(chatIndicator?.shouldPoll());
     const announcements = !readingAnnouncements();
-    if (!chat && !announcements) return;
+    const feedback = captureFeedbackCheck();
+    if (!chat && !announcements && !feedback) return;
     if (indicatorRequest) {
         if (indicatorRequest.chat === chat && indicatorRequest.announcements === announcements
+            && indicatorRequest.feedback?.revision === feedback?.revision
+            && indicatorRequest.feedback?.device === feedback?.device
+            && indicatorRequest.feedback?.account === feedback?.account
             && indicatorRequest.loadId === dialogLoadId) {
             return indicatorRequest.promise;
         }
         cancelIndicatorRequest();
     }
-    const request = { controller: new AbortController(), chat, announcements, loadId: dialogLoadId };
+    const request = { controller: new AbortController(), chat, announcements, feedback, loadId: dialogLoadId };
     indicatorRequest = request;
     request.promise = pollIndicators(request).catch(error => {
         if (error?.name !== 'AbortError') console.error('更新未读提示失败:', error);
