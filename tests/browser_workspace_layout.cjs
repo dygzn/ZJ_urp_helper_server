@@ -93,6 +93,31 @@ async function checkDenseWeek(page) {
     }
 }
 
+async function checkContrast(page, scheme) {
+    const failures = await page.evaluate(() => {
+        const css = getComputedStyle(document.documentElement);
+        const luminance = name => {
+            const hex = css.getPropertyValue('--ui-' + name).trim();
+            if (!/^#[0-9a-f]{6}$/i.test(hex)) throw new Error('无法读取颜色 ' + name);
+            const [r, g, b] = hex.slice(1).match(/../g).map(value => {
+                const n = parseInt(value, 16) / 255;
+                return n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4;
+            });
+            return r * .2126 + g * .7152 + b * .0722;
+        };
+        const pairs = [
+            ['signal', 'accent-soft', 3], ['signal', 'line', 3],
+            ['muted', 'canvas', 4.5], ['subtle', 'admin-canvas', 4.5],
+            ['on-accent', 'accent', 4.5], ['exam-ink', 'exam-surface', 4.5],
+        ];
+        return pairs.filter(([text, surface, minimum]) => {
+            const a = luminance(text), b = luminance(surface);
+            return (Math.max(a, b) + .05) / (Math.min(a, b) + .05) < minimum;
+        });
+    });
+    assert.deepEqual(failures, [], '清晰工作台对比度 ' + scheme);
+}
+
 async function checkAppearance(page) {
     await page.setViewportSize({width: 1180, height: 800});
     await setTheme(page, 'workspace');
@@ -117,6 +142,7 @@ async function checkAppearance(page) {
                 getComputedStyle(document.documentElement).getPropertyValue('--ui-canvas').trim(),
             ]);
             assert.equal(meta, canvas, '浏览器主题色应跟随画布 ' + scheme + '/' + theme);
+            if (theme === 'workspace') await checkContrast(page, scheme);
         }
     }
     await page.keyboard.press('Escape');

@@ -1228,7 +1228,6 @@
     inset-inline: 0;
     height: 2px;
     background: var(--ui-signal);
-    opacity: .75;
     z-index: 4;
     pointer-events: none;
 }

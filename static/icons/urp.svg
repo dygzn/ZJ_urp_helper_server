@@ -2,6 +2,6 @@
   <style>@media (prefers-color-scheme: dark) { svg { fill: #f1f1ef; } }</style>
   <g id="mark">
     <path d="M1 13Q1 10 4 10Q14 11 30 24V56Q15 45 3 45Q1 45 1 43Zm62 0q0-3-3-3Q50 11 34 24V56Q49 45 61 45q2 0 2-2Z"/>
-    <circle cx="32" cy="10" r="7.75" fill="var(--ui-signal, #f45a34)"/>
+    <circle cx="32" cy="10" r="7.75" fill="var(--ui-signal, #e84a24)"/>
   </g>
 </svg>

@@ -64,7 +64,7 @@
 
 /* 强调点仅用于标志、日程和未读状态，正文与操作用墨色。 */
 :where(html[data-ui-template="workspace"]) {
-    --ui-signal: #f45a34;
+    --ui-signal: #e84a24;
     --ui-shadow-panel: 0 1px 2px rgb(24 24 22 / 3%), 0 4px 12px -7px rgb(24 24 22 / 5%);
 }
 @media (prefers-contrast: more) {
