@@ -2668,11 +2668,8 @@ border: 1px solid var(--admin-line) !important;
     min-height: 68px; padding-top: env(safe-area-inset-top,0px);
 }
 :where(.urp-admin) .mast-brand {
-    display: flex; align-items: center; gap: 10px; white-space: nowrap;
+    display: flex; align-items: center; gap: 7px; white-space: nowrap;
     font-size: 17px; font-weight: 680; letter-spacing: -.02em;
-}
-:where(.urp-admin) .admin-mark {
-    display: block; flex: none; width: 29px; height: 29px; color: var(--ui-accent);
 }
 :where(.urp-admin) .mast-brand h1 {
     font: 540 14px/18px var(--ui-font); color: var(--ui-muted); margin: 0 0 0 4px;
@@ -3068,7 +3065,6 @@ border: 1px solid var(--admin-line) !important;
 @media (max-width: 760px) {
     :where(body.urp-admin) { --desk-edge: 14px; --desk-gap: 13px; --desk-inset: 17px; }
     :where(.urp-admin) .admin-content { padding-top: 12px; }
-    :where(.urp-admin) .admin-mark { width: 27px; height: 27px; }
     :where(.urp-admin) .mast-brand { gap: 8px; }
     :where(.urp-admin) .nav-full { display: none; }
     :where(.urp-admin) .nav-short { display: inline; }

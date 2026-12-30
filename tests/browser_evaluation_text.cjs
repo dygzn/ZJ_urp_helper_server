@@ -83,7 +83,10 @@ const courses = [{ '未评课程': `面向复杂工程问题的跨学科课程�
                     await assertSafe();
                 };
                 await intro.waitFor();
-                await intro.locator('img').evaluate(image => image.decode());
+                const icon = intro.locator('svg.evaluation-list-icon');
+                await icon.waitFor();
+                assert.equal(await icon.getAttribute('aria-hidden'), 'true');
+                await page.waitForFunction(() => document.querySelector('.evaluation-list-icon use')?.getBBox().width > 0);
                 assert.ok(await query.isVisible());
                 assert.ok(await oneClick.isVisible());
                 assert.match(await evaluation.innerText(), /默认好评[\s\S]*不可撤销/);

@@ -146,6 +146,11 @@
     :where(html[data-ui-template="workspace"]) .home-feature-card::before { content: none; }
     @media (max-width: 768px) {
         :where(html[data-ui-template="workspace"]) .home-pro-group .home-feature-grid { margin-inline: -6px; }
+        :where(html[data-ui-template="workspace"]) .home-feature-card .home-shortcut-icon { background: transparent; }
+        :where(html[data-ui-template="workspace"]) .home-feature-card :is(.home-icon, .nav-icon) { width: 24px; height: 24px; }
+        :where(html[data-ui-template="workspace"]) .home-feature-card .home-feature-badge {
+            inset-inline-start: calc(50% + 16px);
+        }
     }
     :where(html[data-ui-template="glass"]) .home-pro-group .home-feature-grid {
         background: var(--glass-light), var(--glass-fill);

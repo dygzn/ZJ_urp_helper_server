@@ -21,8 +21,26 @@ async function setTheme(page, theme) {
     }, theme);
 }
 
+// 外链 SVG 的容器即使丢失图形也有尺寸。检查实际渲染的元素，防止切换视图后出现空图标。
+async function checkIcons(page, selector) {
+    await page.waitForFunction(selector => {
+        const icons = document.querySelectorAll(selector);
+        return icons.length > 0 && [...icons].every(icon => {
+            const { width, height } = icon.getBBox();
+            return width > 0 && height > 0;
+        });
+    }, selector);
+}
+
 async function checkLogin(page) {
     await page.locator('.login-stats dd').first().waitFor();
+    await checkIcons(page, '.login-brand use, .login-features use');
+    assert.equal(await page.locator('.login-brand').getByRole('img', {name:'URP'}).count(), 1);
+    const { width, height } = await page.locator('.login-brand use').evaluate(node => {
+        const { width, height } = node.getBBox();
+        return { width, height };
+    });
+    assert.ok(width > 2.5 * height, '字标应包含完整的 URP');
     for (const [width, height] of [[320,568], [390,844], [768,1024], [861,640], [1360,768]]) {
         await page.setViewportSize({width, height});
         for (const theme of themes) {
@@ -48,6 +66,9 @@ async function checkLogin(page) {
 
 async function checkHeader(page) {
     await page.locator('.desktop-account').filter({hasText: '临时'}).waitFor();
+    await checkIcons(page, '.desktop-brand use, #page-home .home-shortcut-icon use');
+    assert.equal(await page.locator('#page-home .home-shortcut-icon use').count(), 6);
+    assert.ok(await page.getByRole('link', {name:/URP.*教务助手/}).isVisible());
     for (const width of [1440, 1200, 1160, 1100, 1099, 769]) {
         await page.setViewportSize({width, height: 800});
         await page.locator(width >= 1100 ? '#desktop-navigation .nav-item' : '#menu-trigger').first().waitFor();
@@ -186,7 +207,7 @@ async function checkAppearance(page) {
         await checkAppearance(page);
         await checkDenseWeek(page);
         assert.deepEqual(errors, []);
-        console.log(engine, '登录首屏、长学号、顶栏、五套外观、浏览器主题色与十节周表通过');
+        console.log(engine, '字标与功能图标、登录首屏、长学号、顶栏、五套外观、浏览器主题色与十节周表通过');
     } finally {
         await browser.close();
     }

@@ -1,7 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="#20201f">
   <style>@media (prefers-color-scheme: dark) { svg { fill: #f1f1ef; } }</style>
   <g id="mark">
-    <path d="M1 13Q1 10 4 10Q14 11 30 24V56Q15 45 3 45Q1 45 1 43Zm62 0q0-3-3-3Q50 11 34 24V56Q49 45 61 45q2 0 2-2Z"/>
-    <circle cx="32" cy="10" r="7.75" fill="var(--ui-signal, #e84a24)"/>
+    <path d="M5 6H19V35Q19 47 31.5 47Q44 47 44 35V23H58V36C58 51 48 59 31.5 59S5 51 5 36Z"/>
+    <circle cx="51" cy="12" r="7" fill="var(--ui-signal, #e84a24)"/>
   </g>
+  <defs>
+    <g id="wordmark">
+      <use href="#mark"/>
+      <path fill-rule="evenodd" d="M64 6H89C101 6 110 12 110 24C110 32 106 38 99 40L112 58H95L84 42H78V58H64ZM78 17V31H88C93 31 96 29 96 24S93 17 88 17ZM117 6H141C154 6 162 13 162 25S154 44 141 44H131V58H117ZM131 17V33H140Q148 33 148 25Q148 17 140 17Z"/>
+    </g>
+  </defs>
 </svg>

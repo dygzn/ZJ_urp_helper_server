@@ -6,7 +6,10 @@
 </aside>
 {%- endmacro %}
 {% macro brand_logo() -%}
-<svg class="urp-logo" viewBox="0 0 64 64" fill="currentColor" aria-hidden="true"><use href="{{ static_versioned('icons/urp.svg') }}#mark"/></svg>
+<svg class="urp-logo" viewBox="0 0 168 64" fill="currentColor" role="img" aria-label="URP" focusable="false"><use href="{{ static_versioned('icons/urp.svg') }}#wordmark"/></svg>
+{%- endmacro %}
+{% macro tool_icon(name, classes='nav-icon') -%}
+<svg class="{{ classes }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#{{ name }}"/></svg>
 {%- endmacro %}
 {% macro account_icon() -%}
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="5" />
@@ -22,10 +25,10 @@
   <path d="M8 16H3v5" /></svg>
 {%- endmacro %}
 {% macro classroom_icon() -%}
-<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16M15 12h.01"/></svg>
+{{ tool_icon('door-open') }}
 {%- endmacro %}
 {% macro papers_icon() -%}
-<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>
+{{ tool_icon('files') }}
 {%- endmacro %}
 {% macro resource_shortcuts(more=false) -%}
 {% set card = 'more-feature nav-item' if more else 'home-feature-card' %}
@@ -56,7 +59,7 @@
   <path d="M12 21v-1" /></svg>
 {%- endmacro %}
 {% macro chat_icon() -%}
-<svg class="nav-icon chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#message-square"/></svg>
+{{ tool_icon('messages-square', 'nav-icon chat-icon') }}
 {%- endmacro %}
 {% set member_benefits = [
     ('教务查询', '查看课表、考试安排和历年课表'),
@@ -153,21 +156,17 @@
   <path d="M12 17h.01" />
   <path d="M16 17h.01" /></svg><span>日程表</span></a>
             <span class="sidebar-nav-group" aria-hidden="true">实用教务</span>
-            <a href="#" class="nav-item" data-page="grades" data-preload-page="grades" data-desktop-slot="primary"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M5 21v-6" />
-  <path d="M12 21V3" />
-  <path d="M19 21V9" /></svg><span>成绩查询</span></a>
-            <a href="#" class="nav-item" data-page="course-selection" data-desktop-slot="primary"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#book-open-check"/></svg><span>网上选课</span></a>
-            <a href="#" class="nav-item" data-page="lab" data-desktop-slot="primary"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2" />
-  <path d="M6.453 15h11.094" />
-  <path d="M8.5 2h7" /></svg><span>实验提交</span></a>
-            <a href="#" class="nav-item" data-page="evaluation" data-desktop-slot="primary"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /></svg><span>教学评估</span></a>
+            <a href="#" class="nav-item" data-page="grades" data-preload-page="grades" data-desktop-slot="primary">{{ tool_icon('chart-column-increasing') }}<span>成绩查询</span></a>
+            <a href="#" class="nav-item" data-page="course-selection" data-desktop-slot="primary">{{ tool_icon('book-open-check') }}<span>网上选课</span></a>
+            <a href="#" class="nav-item" data-page="lab" data-desktop-slot="primary">{{ tool_icon('flask-conical') }}<span>实验提交</span></a>
+            <a href="#" class="nav-item" data-page="evaluation" data-desktop-slot="primary">{{ tool_icon('clipboard-check') }}<span>教学评估</span></a>
             <a href="#" class="nav-item" data-page="classrooms" data-desktop-slot="more">{{ classroom_icon() }}<span>空教室查询</span></a>
             <a href="#page-papers" class="nav-item" data-page="papers" data-desktop-slot="more">{{ papers_icon() }}<span>试卷共享</span></a>
             <span class="sidebar-nav-group" aria-hidden="true">交流与会员</span>
             {% if chat_enabled | default(false) %}
             <a href="#page-chat" class="nav-item" data-page="chat" data-desktop-slot="more">{{ chat_icon() }}<span>公共聊天室</span></a>
             {% endif %}
-            <a href="#" class="nav-item" data-page="feedback" data-desktop-slot="more"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" /></svg><span>反馈建议</span><span id="nav-feedback-count" class="feedback-nav-count" hidden></span></a>
+            <a href="#" class="nav-item" data-page="feedback" data-desktop-slot="more">{{ tool_icon('square-pen') }}<span>反馈建议</span><span id="nav-feedback-count" class="feedback-nav-count" hidden></span></a>
             <a href="/admin" class="nav-item" data-desktop-slot="more" data-admin-entry hidden>{{ admin_icon() }}<span>管理后台</span></a>
             <a href="#" class="nav-item" data-page="member" data-desktop-slot="member"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z" />
   <path d="M5 21h14" /></svg><span>会员权益</span></a>
@@ -182,7 +181,7 @@
     <div id="main-content" class="main-content">
         <div class="schedule-status-bar-background" aria-hidden="true"></div>
         <header class="header">
-            <a class="desktop-only desktop-brand" href="#" onclick="event.preventDefault();openHomeShortcut('home')">{{ brand_logo() }}<span>URP 教务助手</span></a>
+            <a class="desktop-only desktop-brand" href="#" onclick="event.preventDefault();openHomeShortcut('home')">{{ brand_logo() }}<span>教务助手</span></a>
             <div id="desktop-navigation" class="desktop-only"></div>
             <details id="desktop-nav-more" class="desktop-only desktop-menu"><summary id="desktop-more-trigger">更多</summary><div class="desktop-menu-items"><button id="desktop-miniapp-trigger" class="miniapp-menu-trigger btn-secondary" type="button" onclick="openMiniAppDialog()" aria-haspopup="dialog" aria-controls="miniapp-dialog" disabled>{{ qr_icon() }}微信小程序</button></div></details>
             <div id="desktop-member-slot" class="desktop-only desktop-member-slot"></div>
@@ -245,8 +244,7 @@
                         <button type="button" class="mh-account-link mh-go" id="more-account-manage" aria-haspopup="dialog" aria-controls="more-account-modal">账号管理</button>
                     </div>
                     <a href="#" id="more-member-strip" class="nav-item mh-row mh-member mh-go" data-page="member">
-                        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z" />
-  <path d="M5 21h14" /></svg>
+                        {{ tool_icon('crown') }}
                         <span class="mh-grow"><b class="mh-level" id="more-account-member">会员权益</b><small class="mh-expire" id="more-member-expiry">3 元 / 180 天</small></span>
                         <span class="mh-secondary mh-perks" id="more-member-strip-title">查看权益</span>
                     </a>
@@ -262,7 +260,7 @@
                         </a>
                         {% endif %}
                         <a href="#" class="nav-item mh-row mh-go" data-page="feedback">
-                            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" /></svg>
+                            {{ tool_icon('square-pen') }}
                             <span class="mh-grow"><b>反馈建议</b></span><span id="mobile-feedback-count" class="mh-secondary">我的反馈</span>
                         </a>
                     </nav>
@@ -271,14 +269,10 @@
                     <h3 id="more-study-heading">教务工具</h3>
                     <nav class="more-feature-grid mh-group mh-tools" aria-label="教务工具">
                         <div class="mh-grid">
-                            <a href="#" class="nav-item more-feature" data-page="exams"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M10.5 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v6" />
-  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
-  <path d="m14 20 2 2 4-4" /></svg></span><span><strong>考试安排</strong><small>查看考试时间、考场与座位</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
-                            <a href="#" class="nav-item more-feature" data-page="course-selection"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#book-open-check"/></svg><span class="home-feature-badge">会员</span></span><span><strong>网上选课</strong><small>在线选课与退课，按余量筛选</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
-                            <a href="#" class="nav-item more-feature" data-page="lab"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2" />
-  <path d="M6.453 15h11.094" />
-  <path d="M8.5 2h7" /></svg><span class="home-feature-badge">会员</span></span><span><strong>实验提交</strong><small>Word、图片或 PDF</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
-                            <a href="#" class="nav-item more-feature" data-page="evaluation"><span class="more-feature-top"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /></svg><span class="home-feature-badge">会员</span></span><span><strong>一键评教</strong><small>快速查询并完成课程评估</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
+                            <a href="#" class="nav-item more-feature" data-page="exams"><span class="more-feature-top">{{ tool_icon('file-check-2') }}</span><span><strong>考试安排</strong><small>查看考试时间、考场与座位</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
+                            <a href="#" class="nav-item more-feature" data-page="course-selection"><span class="more-feature-top">{{ tool_icon('book-open-check') }}<span class="home-feature-badge">会员</span></span><span><strong>网上选课</strong><small>在线选课与退课，按余量筛选</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
+                            <a href="#" class="nav-item more-feature" data-page="lab"><span class="more-feature-top">{{ tool_icon('flask-conical') }}<span class="home-feature-badge">会员</span></span><span><strong>实验提交</strong><small>Word、图片或 PDF</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
+                            <a href="#" class="nav-item more-feature" data-page="evaluation"><span class="more-feature-top">{{ tool_icon('clipboard-check') }}<span class="home-feature-badge">会员</span></span><span><strong>一键评教</strong><small>快速查询并完成课程评估</small></span><span class="more-arrow" aria-hidden="true">›</span></a>
                         </div>
                         <div class="mh-pair">{{ resource_shortcuts(more=true) }}</div>
                     </nav>
@@ -310,22 +304,9 @@
   <path d="M8 17h.01" />
   <path d="M12 17h.01" />
   <path d="M16 17h.01" /></symbol>
-                    <symbol id="home-icon-grades" viewBox="0 0 24 24"><path d="M5 21v-6" />
-  <path d="M12 21V3" />
-  <path d="M19 21V9" /></symbol>
-                    <symbol id="home-icon-evaluation" viewBox="0 0 24 24"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /></symbol>
-                    <symbol id="home-icon-lab" viewBox="0 0 24 24"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2" />
-  <path d="M6.453 15h11.094" />
-  <path d="M8.5 2h7" /></symbol>
-                    <symbol id="home-icon-exam" viewBox="0 0 24 24"><path d="M10.5 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v6" />
-  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
-  <path d="m14 20 2 2 4-4" /></symbol>
                     <symbol id="home-icon-warning" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
   <path d="M12 9v4" />
   <path d="M12 17h.01" /></symbol>
-                    <symbol id="home-icon-course-selection" viewBox="0 0 24 24"><path d="M12 21V7" />
-  <path d="m16 12 2 2 4-4" />
-  <path d="M22 6V4a1 1 0 0 0-1-1h-5a4 4 0 0 0-4 4 4 4 0 0 0-4-4H3a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h6a3 3 0 0 1 3 3 3 3 0 0 1 3-3h6a1 1 0 0 0 1-1v-1.3" /></symbol>
                     <symbol id="home-icon-pin" viewBox="0 0 24 24"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0" />
   <circle cx="12" cy="10" r="3" /></symbol>
                     <symbol id="home-icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" />
@@ -363,22 +344,22 @@
                             </div>
                             <div class="home-feature-grid">
                                 <button type="button" class="home-feature-card" data-preload-page="grades" onclick="openHomeShortcut('grades')">
-                                    <span class="home-feature-top"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-grades"/></svg></span>{% if grades_require_member | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span>
+                                    <span class="home-feature-top"><span class="home-shortcut-icon">{{ tool_icon('chart-column-increasing', 'home-icon') }}</span>{% if grades_require_member | default(true) %}<span class="home-feature-badge">会员</span>{% endif %}</span>
                                     <strong>成绩与绩点</strong>
                                     <small>查看成绩、补考与绩点</small>
                                 </button>
                                 <button type="button" class="home-feature-card" onclick="openHomeShortcut('course-selection')">
-                                    <span class="home-feature-top"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-course-selection"/></svg></span><span class="home-feature-badge">会员</span></span>
+                                    <span class="home-feature-top"><span class="home-shortcut-icon">{{ tool_icon('book-open-check', 'home-icon') }}</span><span class="home-feature-badge">会员</span></span>
                                     <strong>网上选课</strong>
                                     <small>选课、退课与余量查询</small>
                                 </button>
                                 <button type="button" class="home-feature-card" onclick="openHomeShortcut('lab')">
-                                    <span class="home-feature-top"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-lab"/></svg></span><span class="home-feature-badge">会员</span></span>
+                                    <span class="home-feature-top"><span class="home-shortcut-icon">{{ tool_icon('flask-conical', 'home-icon') }}</span><span class="home-feature-badge">会员</span></span>
                                     <strong>实验提交</strong>
                                     <small>Word、图片或 PDF</small>
                                 </button>
                                 <button type="button" class="home-feature-card" onclick="openHomeShortcut('evaluation')">
-                                    <span class="home-feature-top"><span class="home-shortcut-icon"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#home-icon-evaluation"/></svg></span><span class="home-feature-badge">会员</span></span>
+                                    <span class="home-feature-top"><span class="home-shortcut-icon">{{ tool_icon('clipboard-check', 'home-icon') }}</span><span class="home-feature-badge">会员</span></span>
                                     <strong>一键评教</strong>
                                     <small>查询并完成待评课程</small>
                                 </button>
@@ -602,8 +583,8 @@
                             <div id="grades-content" class="grades-content gw-content" aria-live="polite"></div>
                         </div>
                         <div class="gw-links" id="grades-links">
-                            <button id="grades-makeup-button" type="button" class="gw-line" data-grade-query="makeup" aria-haspopup="dialog" aria-controls="grade-record-modal"><span><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-exam"/></svg>补考成绩</span><span class="gw-arrow" id="grades-makeup-status">查询中</span></button>
-                            <button type="button" class="gw-line" data-grade-query="current"><span><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#home-icon-grades"/></svg>教务本学期成绩</span><span class="gw-arrow">备用查询</span></button>
+                            <button id="grades-makeup-button" type="button" class="gw-line" data-grade-query="makeup" aria-haspopup="dialog" aria-controls="grade-record-modal"><span>{{ tool_icon('file-check-2', 'ui-icon') }}补考成绩</span><span class="gw-arrow" id="grades-makeup-status">查询中</span></button>
+                            <button type="button" class="gw-line" data-grade-query="current"><span>{{ tool_icon('chart-column-increasing', 'ui-icon') }}教务本学期成绩</span><span class="gw-arrow">备用查询</span></button>
                             <button type="button" class="gw-line" id="grades-alert-link" aria-haspopup="dialog" aria-controls="grade-alerts-modal" hidden><span>出分邮箱提醒</span><span class="gw-arrow" id="grades-alert-link-status">查看设置</span></button>
                         </div>
                     </div>
@@ -622,7 +603,7 @@
                             </header>
                             <div id="evaluation-result" class="evaluation-result" role="region" aria-label="评教结果" aria-live="polite" tabindex="-1"></div>
                             <div class="evaluation-intro">
-                                <img src="{{ static_versioned('images/evaluation.webp') }}" alt="" width="480" height="439" loading="lazy">
+                                {{ tool_icon('clipboard-list', 'evaluation-list-icon') }}
                                 <strong>先核对课程和教师</strong>
                                 <p>查询只显示待评清单，不会提交评价。</p>
                             </div>
@@ -630,7 +611,7 @@
                         <div class="evaluation-side">
                             <section class="evaluation-panel evaluation-quick" aria-labelledby="evaluation-quick-heading">
                                 <h3 id="evaluation-quick-heading">
-                                    <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><use href="#home-icon-evaluation"/></svg>
+                                    {{ tool_icon('clipboard-check', 'ui-icon') }}
                                     批量评教
                                 </h3>
                                 <p id="evaluation-scope">确认后自动查询本学期待评课程，为所有待评教师提交默认好评。</p>
@@ -1161,12 +1142,8 @@
   <path d="M8 17h.01" />
   <path d="M12 17h.01" />
   <path d="M16 17h.01" /></svg><span>日程表</span></a>
-        <a href="#" class="nav-item mobile-nav-item" data-page="grades" data-preload-page="grades" aria-label="成绩查询"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M5 21v-6" />
-  <path d="M12 21V3" />
-  <path d="M19 21V9" /></svg><span>成绩</span></a>
-        <a id="mobile-nav-more" href="#" class="nav-item mobile-nav-item mobile-nav-more" data-page="more" aria-label="更多功能与账号"><svg class="nav-icon mobile-more-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="1" />
-  <circle cx="19" cy="12" r="1" />
-  <circle cx="5" cy="12" r="1" /></svg><span class="mobile-more-unread-dot" aria-hidden="true"></span><span>更多</span></a>
+        <a href="#" class="nav-item mobile-nav-item" data-page="grades" data-preload-page="grades" aria-label="成绩查询">{{ tool_icon('chart-column-increasing') }}<span>成绩</span></a>
+        <a id="mobile-nav-more" href="#" class="nav-item mobile-nav-item mobile-nav-more" data-page="more" aria-label="更多功能与账号">{{ tool_icon('layout-grid', 'nav-icon mobile-more-icon') }}<span class="mobile-more-unread-dot" aria-hidden="true"></span><span>更多</span></a>
     </nav>
 
     <dialog class="install-guide" aria-labelledby="install-title">
@@ -1181,21 +1158,21 @@
         <div class="login-card">
             <div class="login-overview">
                 <header class="login-heading">
-                    <div class="login-brand">{{ brand_logo() }}URP 教务助手</div>
+                    <div class="login-brand">{{ brand_logo() }}教务助手</div>
                     <button class="login-link login-about" type="button" data-login-info="login-about-modal">关于本站<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
                 </header>
                 {{ wechat_tip() }}
                 <ul class="login-features" aria-label="功能介绍">
                     <li>
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7.5 2.5V7m9-4.5V7M3 10h18M8 15h2m4 0h2"/></svg>
+                        {{ tool_icon('calendar-days', 'login-feature-icon') }}
                         <strong>日程表</strong><span>免费查看课表和考试安排</span>
                     </li>
                     <li>
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20v-6m8 6V4m8 16V9" stroke-width="2.5"/></svg>
+                        {{ tool_icon('chart-column-increasing', 'login-feature-icon') }}
                         <strong>成绩查询</strong><span>{% if grades_require_member | default(true) %}会员可查成绩、绩点和补考记录{% else %}限时免费查成绩、绩点和补考记录{% endif %}</span>
                     </li>
                     <li>
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 6 5 4 5-7 5 7 5-4-2.5 14h-15z"/></svg>
+                        {{ tool_icon('crown', 'login-feature-icon') }}
                         <strong>会员功能</strong><span>网上选课、实验提交、一键评教</span>
                     </li>
                 </ul>
