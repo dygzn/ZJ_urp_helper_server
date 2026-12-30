@@ -1,14 +1,10 @@
 import { createScope } from './lifecycle.js';
 import { createSnowballs } from './snowballs.js';
+import { createBank } from './snowpack.js';
 
-const START = 30, FULL = 300, SNOWMAN = 180; // 当前页面的前台秒数
-const clamp = value => Math.max(0, Math.min(1, value));
-function depth(seconds, mobile) {
-    const progress = clamp((seconds - START) / (FULL - START));
-    // 手机上先形成能看清轮廓的薄雪，随后放慢，仍在第 5 分钟达到上限。
-    return mobile ? Math.log1p(progress * 90) / Math.log(91) : progress ** .72;
-}
-const figure = seconds => clamp((seconds - SNOWMAN) / 75);
+const clamp = n => Math.max(0, Math.min(1, n));
+const figure = seconds => clamp((seconds - 180) / 75);
+const MAX_POWDER = 128;
 const { sin, cos, PI, random } = Math;
 const light = { sky: '#719cc5', shade: '#84aace', ice: '#d2e6f8', base: '#bad6ed', snow: '#fff' };
 const dark = { sky: '#eef8ff', shade: '#516f94', ice: '#9fc7e9', base: '#6e98bd', snow: '#f1f9ff' };
@@ -67,51 +63,21 @@ function drawSnowman(ctx, x, floor, amount, colors, scale = 1) {
     ctx.restore();
 }
 
-// 每两像素一个采样点。每点独立记录扫开的时刻，约五秒后重新落满。
-function placeBank(bank, left, floor, width, { mobile, ledge = false, clearance = 28 }) {
-    if (bank?.width === width && bank.mobile === mobile && bank.clearance === clearance) {
-        bank.left = left;
-        bank.floor = floor;
-        return bank;
-    }
-    const count = Math.ceil(width / 2) + 1;
-    const profile = new Float32Array(count);
-    const swept = bank?.width === width ? bank.swept : new Float32Array(count).fill(-5);
-    const peak = ledge ? 10 : 26;
-    const limit = Math.max(0, Math.min(peak, clearance - 1));
-    // 受限的底栏空隙中按比例保留雪堆起伏，避免所有波峰都被裁成直线。
-    const base = Math.min(ledge ? 3.5 : 7, limit * .6);
-    for (let i = 0; i < count; i++) {
-        const t = i / (count - 1), x = t * width;
-        const wave = .08 * sin(x * .065) + .04 * sin(x * .137) + .02 * cos(x * .35);
-        const shape = ledge
-            ? .53 + .17 * cos(10 * t) + .12 * sin(19 * t) + wave
-            : Math.max(.23, .47 + .17 * cos(2 * PI * t) + .1 * cos(23 * t) + .1 * cos(8 * t) + wave);
-        const height = mobile ? base + (limit - base) * clamp(shape) : peak * shape;
-        const edge = left ? Math.min(1, x / 24, (width - x) / 24) : 1;
-        profile[i] = height * edge * (2 - edge);
-    }
-    return { left, floor, width, profile, swept, mobile, clearance };
-}
-
-function snowHeight(bank, i, amount, seconds) {
-    const height = Math.max(0, Math.min(bank.profile[i], bank.clearance - 1));
-    return height * amount * clamp((seconds - bank.swept[i]) / 5);
-}
-
-function drawBank(ctx, bank, amount, seconds, colors) {
-    if (amount <= 0 || bank.clearance < 1) return;
-    const { left, floor, width, profile } = bank;
+function drawBank(ctx, bank, left, floor, colors, opacity = 1) {
+    const { heights, width, cap } = bank;
     const ridge = new Path2D();
-    for (let i = 0; i < profile.length; i++) {
-        const height = snowHeight(bank, i, amount, seconds);
-        ridge.lineTo(left + i * width / (profile.length - 1), floor - height);
+    let peak = 0;
+    for (let i = 0; i < heights.length; i++) {
+        const height = heights[i];
+        peak = Math.max(peak, height);
+        ridge.lineTo(left + i * width / (heights.length - 1), floor - height);
     }
-    const fill = ctx.createLinearGradient(0, floor - amount * 17, 0, floor);
+    if (!peak) return;
+    const fill = ctx.createLinearGradient(0, floor - Math.min(peak, cap * .7), 0, floor);
     fill.addColorStop(0, colors.snow);
     fill.addColorStop(.72, colors.ice);
     fill.addColorStop(1, colors.base);
-    ctx.globalAlpha = clamp(amount * 4);
+    ctx.globalAlpha = clamp(peak / 2) * opacity;
     ctx.strokeStyle = colors.shade;
     ctx.lineWidth = 1.3;
     ctx.stroke(ridge);
@@ -125,7 +91,7 @@ function drawBank(ctx, bank, amount, seconds, colors) {
 function flake(width, height) {
     const size = random();
     return {
-        x: random() * width, y: height ? random() * height : -6,
+        drift: 0, x: random() * width, y: height ? random() * height : -6,
         radius: .65 + size * 1.7, speed: 16 + size * 33, phase: random() * PI * 2,
         star: size > .73 && random() < .24,
     };
@@ -156,42 +122,12 @@ function drawFlake(ctx, p, time, colors) {
     ctx.restore();
 }
 
-// 只在内容或位置变化时测量。避开可见文字、表单和图表，不读取输入值。
-function measureContent(page, floor, width) {
-    const mask = new Path2D();
-    const obstacles = [];
-    const range = document.createRange();
-    const corners = [width - 55, 55, width * .7, width * .3, width / 2];
-    function protect(rect) {
-        if (rect.bottom < 0 || rect.top >= floor || !rect.width) return;
-        mask.rect(rect.left - 2, rect.top - 1, rect.width + 4, rect.height + 2);
-        if (rect.bottom < floor - 62) return;
-        for (let i = corners.length - 1; i >= 0; i--) {
-            if (rect.right > corners[i] - 31 && rect.left < corners[i] + 31) corners.splice(i, 1);
-        }
-    }
-    function visit(node) {
-        if (node.nodeType === Node.TEXT_NODE) {
-            if (!node.data.trim()) return;
-            range.selectNodeContents(node);
-            for (const rect of range.getClientRects()) protect(rect);
-            return;
-        }
-        if (node.nodeType !== Node.ELEMENT_NODE || node.hidden || node.classList.contains('chat-sr-only')) return;
-        const rect = node.getBoundingClientRect();
-        if (rect.bottom < 0 || rect.top >= floor || rect.right < 0 || rect.left >= width) return;
-        if (!rect.width && !rect.height && getComputedStyle(node).display === 'none') return;
-        if (node.matches('button, a, summary, input, textarea, select, [contenteditable], .schedule-swipe-viewport, .agenda-pages')) {
-            obstacles.push(rect);
-        }
-        if (node.matches('input, textarea, select, svg, img, canvas, progress, [contenteditable]')) {
-            protect(rect);
-            return;
-        }
-        for (const child of node.childNodes) visit(child);
-    }
-    visit(page);
-    return { mask, snowmanX: corners[0], obstacles };
+function resizeCanvas(ctx, width, height, ratio) {
+    const w = Math.round(width * ratio), h = Math.round(height * ratio);
+    if (ctx.canvas.width === w && ctx.canvas.height === h) return;
+    ctx.canvas.width = w;
+    ctx.canvas.height = h;
+    ctx.setTransform(w / width, 0, 0, h / height, 0, 0);
 }
 
 export function mountSnowfall() {
@@ -200,91 +136,202 @@ export function mountSnowfall() {
     canvas.setAttribute('aria-hidden', 'true');
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const scope = createScope();
-    const snowballs = createSnowballs();
-    const { world } = snowballs;
-    const root = document.documentElement;
-    const nav = document.getElementById('mobile-bottom-nav');
-    const { body } = document;
-    let page, frame, lastFrame, dirty = true, colors, mask, snowmanX, obstacles, bounds;
-    let width, height, mobile, ground, ledge, brush, flakes = [], dust = [], nextScan = 0;
-    let seconds = 0, melting = 0, previousDepth = 0, previousFigure = 0;
-    body.append(canvas);
 
+    const strip = document.createElement('canvas');
+    strip.className = 'snowfall-ledge';
+    strip.setAttribute('aria-hidden', 'true');
+    strip.hidden = true;
+    const stripCtx = strip.getContext('2d');
+    const home = document.getElementById('urgent-content');
+    const host = home.closest('.urgent-card');
+    const nav = document.getElementById('mobile-bottom-nav');
+    const root = document.documentElement;
+    const { body } = document;
+    host.append(strip);
+    body.append(canvas);
+    const scope = createScope();
+    const snowballs = createSnowballs({
+        onBreak: shatter,
+        onDrag: distance => consume(1 - Math.exp(-distance / 5000)),
+    });
+    const { world } = snowballs;
+    let page, frame, lastFrame, colors, dirty = true;
+    let width = 0, height = 0, ground, ledge, brush, finger, bounds;
+    let floor, inset, cardLeft, cardY, seconds = 0, melting;
+    let movement = 0, travel = 0, gesture = 0, wind = 0, powderDistance = 0;
+    const flakes = [], dust = [];
+    const scrollPositions = new WeakMap();
+
+    // 卡沿独立于固定画布。仅在布局变化时测一次，滚动由浏览器同步合成。
     function measure() {
         dirty = false;
-        nextScan = performance.now() + 100;
         colors = root.dataset.colorScheme === 'dark' ? dark : light;
+        const oldWidth = width;
         width = Math.max(1, canvas.clientWidth);
         height = Math.max(1, canvas.clientHeight);
-        mobile = width <= 768;
+        const mobile = width <= 768;
         const ratio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(2400000 / (width * height)));
-        const w = Math.round(width * ratio), h = Math.round(height * ratio);
-        if (canvas.width !== w || canvas.height !== h) {
-            canvas.width = w;
-            canvas.height = h;
-            ctx.setTransform(w / width, 0, 0, h / height, 0, 0);
-            const count = Math.min(180, Math.ceil(width * height / 3800));
-            flakes = Array.from({ length: count }, () => flake(width, height));
-        }
+        resizeCanvas(ctx, width, height, ratio);
+
         const bar = nav.getBoundingClientRect();
-        const floor = bar.height ? bar.top : height;
-        // 玻璃导航与画布两侧有留白，雪沿胶囊上沿收口。
-        const inset = bar.left > 0 ? Math.min(bar.left + 19, width / 4) : 0;
-        // 聊天表单外框与底栏相接，输入控件下方的内边距仍能积雪。
-        let clearance = 28;
-        for (const target of page.querySelectorAll('.schedule-swipe-viewport, .agenda-pages, .chat-composer')) {
-            const bounds = target.getBoundingClientRect();
-            if (!bounds.height) continue;
-            const padding = bar.height && target.matches('.chat-composer')
-                ? parseFloat(getComputedStyle(target).paddingBottom) : 0;
-            clearance = Math.min(clearance, floor - bounds.bottom + padding);
+        floor = bar.height ? bar.top : height;
+        inset = bar.left > 0 ? Math.min(bar.left + 19, width / 4) : 0;
+        const span = width - inset * 2;
+        if (ground?.width !== span || ground.mobile !== mobile || ground.inset !== !!inset) {
+            endSweep();
+            ground = createBank(span, mobile, false, ground, !!inset);
         }
-        ground = placeBank(ground, inset, floor, width - inset * 2, { mobile, clearance });
-        const card = page.querySelector('.home-day-plan, .home-state-empty')?.getBoundingClientRect();
-        ledge = card?.width > 32
-            ? placeBank(ledge, card.left + 9, card.top + 1, card.width - 18, { mobile, ledge: true, clearance: 16 }) : null;
-        ({ mask, snowmanX, obstacles } = measureContent(page, floor, width));
-        if (ground.clearance < 28) snowmanX = null;
-        // 手机底部的通栏入口可能不给雪球留下任何横向空位。让球落在入口上沿，保留入口的触控区域。
-        const shelf = mobile && obstacles.find(rect => rect.top > floor - 128 && rect.bottom > floor - 44
-            && rect.left <= inset + 22 && rect.right >= width - inset - 22);
         bounds = {
-            left: inset, right: width - inset, top: Math.max(0, document.querySelector('.header').getBoundingClientRect().bottom),
-            floorAt(x) {
-                if (shelf) return shelf.top - 1;
-                const index = Math.round(clamp((x - inset) / ground.width) * (ground.profile.length - 1));
-                return floor - snowHeight(ground, index, depth(seconds, mobile), seconds);
-            },
+            left: inset, right: width - inset, top: 0,
+            floorAt: x => floor - ground.heightAt(x - inset),
         };
+
+        // 收展地址栏时保留原有雪花和速度，避免整个画面闪烁。
+        const count = Math.min(180, Math.ceil(width * height / 3800));
+        if (oldWidth && oldWidth !== width) for (const p of flakes) p.x *= width / oldWidth;
+        while (flakes.length < count) flakes.push(flake(width, floor));
+        flakes.length = count;
+
+        const card = page.id === 'page-home' && home.querySelector('.home-day-plan, .home-state-empty');
+        const rect = card && card.getBoundingClientRect();
+        strip.hidden = !stripCtx || !rect || rect.width <= 32;
+        if (strip.hidden) return;
+        const origin = host.getBoundingClientRect();
+        cardLeft = rect.left + 9;
+        cardY = rect.top + window.scrollY + 1;
+        const cardWidth = rect.width - 18;
+        if (ledge?.width !== cardWidth || ledge.mobile !== mobile) {
+            endSweep();
+            ledge = createBank(cardWidth, mobile, true, ledge);
+        }
+        const stripHeight = ledge.cap + 2;
+        strip.style.left = (cardLeft - origin.left - host.clientLeft) + 'px';
+        strip.style.top = (rect.top + 1 - origin.top - host.clientTop - stripHeight) + 'px';
+        strip.style.width = cardWidth + 'px';
+        resizeCanvas(stripCtx, cardWidth, stripHeight, ratio);
+    }
+
+    function scatter(x, y, count, direction = 0) {
+        for (let i = 0; i < count && dust.length < MAX_POWDER; i++) {
+            dust.push({ x, y: y - random() * 5, radius: .6 + random() * 1.45,
+                vx: (direction || (random() < .5 ? -1 : 1)) * random() * 70,
+                vy: -38 - random() * 78, life: .38 + random() * .37, area: 0 });
+        }
+    }
+
+    function shatter({ x, y, r, vx, vy, collected }) {
+        // 碎块沿撞击切线扇形飞散。最多 35% 的原雪量在落地时堆回，不能凭最小显示半径造雪。
+        const count = Math.ceil(r * 1.8);
+        const area = collected * .35 / count;
+        if (dust.length + count > MAX_POWDER) dust.splice(0, dust.length + count - MAX_POWDER);
+        for (let i = 0; i < count; i++) {
+            const angle = PI * (i + random()) / count;
+            const speed = 90 + random() * 195;
+            dust.push({
+                x: x + cos(angle) * r * .7, y: y + random() * r * .6,
+                vx: cos(angle) * speed + vx * .12, vy: -sin(angle) * speed + Math.min(0, vy) * -.08,
+                radius: 1 + random() * r * .16, life: 2.5, area,
+            });
+        }
+    }
+
+    function drawPowder(dt) {
+        for (let i = dust.length - 1; i >= 0; i--) {
+            const p = dust[i];
+            p.life -= dt;
+            p.x += dt * p.vx;
+            p.y += dt * (p.vy + wind * .05);
+            p.vy += dt * (p.area ? 930 : 250);
+            const landed = p.y + p.radius >= bounds.floorAt(p.x) && p.vy > 0;
+            if (landed && p.area) ground.deposit(p.x - inset, p.area);
+            if (landed || p.life <= 0 || p.x < 0 || p.x > width) {
+                dust[i] = dust[dust.length - 1];
+                dust.pop();
+                continue;
+            }
+            ctx.globalAlpha = clamp(p.life * 4);
+            dot(ctx, p.x, p.y, p.radius, colors.sky);
+            if (p.radius > 1.5) dot(ctx, p.x, p.y - .4, p.radius * .79, colors.snow);
+        }
+        ctx.globalAlpha = 1;
+    }
+
+    function consume(fraction) {
+        if (!ground || seconds <= 30 || document.hidden) return;
+        ground.consume(fraction);
+        ledge?.consume(fraction);
+    }
+
+    function onScroll(event) {
+        const node = event.target === document ? document.scrollingElement : event.target;
+        const top = node.scrollTop;
+        const delta = (scrollPositions.get(node) ?? 0) - top;
+        scrollPositions.set(node, top);
+        if (frame == null || !delta || (node !== document.scrollingElement && !page.contains(node))) return;
+        movement += delta;
+        travel += Math.abs(delta);
+    }
+
+    function applyMotion(dt, cardTop) {
+        // 同一帧优先取真实滚动量，页面到头或不足一屏时才用手指位移。
+        const delta = movement || gesture;
+        const distance = travel || Math.abs(gesture);
+        movement = travel = gesture = 0;
+        const speed = Math.max(-2400, Math.min(2400, delta / Math.max(dt, 1 / 60)));
+        wind += (speed - wind) * (1 - Math.exp(-dt * (speed ? 14 : 5)));
+        if (!distance) return;
+        world.shake(speed);
+        consume(1 - Math.exp(-distance / 1700));
+        powderDistance += distance;
+        if (seconds > 30 && powderDistance > 38) {
+            const count = Math.min(5, Math.floor(powderDistance / 38));
+            powderDistance %= 38;
+            for (let i = 0; i < count; i++) {
+                const onCard = cardTop > 0 && cardTop < floor && random() < .5;
+                const bank = onCard ? ledge : ground;
+                const x = random() * bank.width, depth = bank.heightAt(x);
+                if (depth > 1) scatter(x + (onCard ? cardLeft : inset), (onCard ? cardTop : floor) - depth, 3);
+            }
+        }
     }
 
     function draw(dt) {
-        if (dirty && performance.now() >= nextScan) measure();
-        const amount = Math.max(depth(seconds, mobile), previousDepth * melting);
-        const floor = ground.floor;
+        if (dirty) measure();
+        const cardTop = strip.hidden ? -1 : cardY - window.scrollY;
+        ground.advance(seconds);
+        ledge?.advance(seconds);
+        applyMotion(dt, cardTop);
         world.step(dt, bounds);
-        snowballs.render(obstacles, brush?.ball, bounds);
+        snowballs.render(brush?.ball);
+
+        if (!strip.hidden) {
+            stripCtx.clearRect(0, 0, ledge.width, ledge.cap + 2);
+            drawBank(stripCtx, ledge, 0, ledge.cap + 2, colors);
+        }
         ctx.clearRect(0, 0, width, height);
         ctx.save();
         ctx.beginPath();
         ctx.rect(0, 0, width, floor);
         ctx.clip();
         for (const p of flakes) {
+            // 远处小雪花晚一点跟上，近景大雪花随气流先动。松手后速度逐渐回落。
+            p.drift += (wind * (.06 + .09 * p.radius) - p.drift) * (1 - Math.exp(-(5 + 4 * p.radius) * dt));
             const oldY = p.y;
-            p.y += dt * p.speed;
-            p.x += dt * (sin(seconds * .59) * 5 + cos(seconds * .81 + p.phase) * 11 + 2);
+            p.y += dt * (p.speed + p.drift);
+            p.x += dt * (sin(seconds * .59) * 5 + cos(seconds * .81 + p.phase) * (11 + Math.abs(p.drift) * .09) + 2);
             if (p.x > width + 5) p.x = -4;
             if (p.x < -5) p.x = width + 4;
-            const landed = ledge && oldY < ledge.floor && p.y >= ledge.floor
-                && p.x > ledge.left && p.x < ledge.left + ledge.width && random() < .22;
+            const landed = oldY < cardTop && p.y >= cardTop && cardTop >= 0
+                && p.x > cardLeft && p.x < cardLeft + ledge.width && random() < .22;
+            if (p.y < -8) p.y = floor - 1;
             if (landed || p.y > floor) Object.assign(p, flake(width, 0));
             else drawFlake(ctx, p, seconds, colors);
         }
         ctx.globalAlpha = 1;
-        if (ledge && ledge.floor > 0 && ledge.floor < floor - 25) drawBank(ctx, ledge, amount, seconds, colors);
+        const snowmanX = width - 55;
         if (!world.men.some(man => Math.abs(man.x - snowmanX) < 60)) {
-            drawSnowman(ctx, snowmanX, floor, Math.max(figure(seconds), previousFigure * melting), colors);
+            const amount = figure(seconds) * clamp(ground.heightAt(snowmanX - inset) / 8);
+            drawSnowman(ctx, snowmanX, floor, amount, colors);
         }
         for (const man of world.men) {
             if (man.born === undefined) {
@@ -295,57 +342,69 @@ export function mountSnowfall() {
             const scale = Math.min(1.27, man.r / 14) * (1 - .4 * (1 - age) ** 2 * cos(age * 3 * PI));
             drawSnowman(ctx, man.x, man.y + 6, 1, colors, scale);
         }
-        drawBank(ctx, ground, amount, seconds, colors);
-        dust = dust.filter(p => (p.life -= dt) > 0);
-        for (const p of dust) {
-            p.x += p.vx * dt;
-            p.y += p.vy * dt;
-            p.vy += 215 * dt;
-            ctx.globalAlpha = clamp(p.life * 4);
-            dot(ctx, p.x, p.y, p.radius, colors.sky);
+        if (melting) {
+            const amount = 1 - seconds / .55;
+            if (amount > 0) drawBank(ctx, melting, inset, floor + (1 - amount) * melting.cap, colors, amount);
+            else melting = null;
         }
-        ctx.globalAlpha = 1;
-        ctx.globalCompositeOperation = 'destination-out';
-        ctx.fill(mask);
+        drawBank(ctx, ground, inset, floor, colors);
+        drawPowder(dt);
         ctx.restore();
     }
 
     function tick() {
         const now = performance.now();
-        if (now - lastFrame >= 32) {
-            // 飘落位移要限制步长，积雪则按真实前台时间累加。
+        const moving = travel || gesture || Math.abs(wind) > 10 || dust.length || snowballs.dragging
+            || world.balls.some(b => b.vx || b.vy);
+        if (now - lastFrame >= (moving ? 15 : 32)) {
             const delta = (now - lastFrame) / 1000;
             lastFrame = now;
             seconds += delta;
-            melting = Math.max(0, melting - delta / .55);
             draw(Math.min(delta, .1));
         }
         frame = requestAnimationFrame(tick);
+    }
+
+    function invalidate() { dirty = true; }
+
+    function endSweep() {
+        if (brush?.ball) world.release();
+        brush = null;
+    }
+
+    function cancelGesture() {
+        snowballs.cancel();
+        endSweep();
+        finger = null;
+    }
+
+    function resetMotion() {
+        movement = travel = gesture = wind = powderDistance = 0;
+        scrollPositions.set(document.scrollingElement, window.scrollY);
+        for (const p of flakes) p.drift = 0;
     }
 
     function pause() {
         cancelAnimationFrame(frame);
         frame = null;
         cancelGesture();
+        resetMotion();
     }
 
-    function invalidate() { dirty = true; nextScan = 0; }
-    const content = scope.observe(new MutationObserver(invalidate));
     function sync() {
         const current = body.hasAttribute('data-auth-view')
             ? document.querySelector('.login-page.active') : document.querySelector('.page.active');
         if (current !== page) {
+            cancelGesture();
+            resetMotion();
             page = current;
-            previousDepth = depth(seconds, mobile);
-            previousFigure = figure(seconds);
-            melting = 1;
+            melting = seconds > 30 ? ground : null;
             seconds = 0;
             lastFrame = performance.now();
-            dust = [];
+            dust.length = 0;
             snowballs.clear();
-            brush = ground = ledge = null;
-            content.disconnect();
-            if (page) content.observe(page, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden'] });
+            strip.hidden = true;
+            ground = ledge = null;
         }
         invalidate();
         if (!page || document.hidden || body.classList.contains('ui-locked') || document.querySelector('dialog[open]')) {
@@ -353,32 +412,21 @@ export function mountSnowfall() {
             if (!page) ctx.clearRect(0, 0, width, height);
         } else if (frame == null) {
             lastFrame = performance.now();
+            resetMotion();
             draw(0);
             frame = requestAnimationFrame(tick);
         }
     }
 
-    function scatter(x, y, count, direction = 0) {
-        for (let i = 0; i < count && dust.length < 96; i++) {
-            dust.push({ x, y: y - random() * 8, radius: .6 + random() * 1.45,
-                vx: (direction || (random() < .5 ? -1 : 1)) * random() * 70,
-                vy: -30 - random() * 62, life: .3 + random() * .35 });
-        }
-    }
-    function endSweep() {
-        if (brush?.ball) world.release();
-        brush = null;
-    }
-    function cancelGesture() {
-        snowballs.cancel();
-        endSweep();
-    }
     function sweep(point, pressed = false) {
-        if (!ground || frame == null || seconds <= START || snowballs.dragging) return;
+        if (!ground || frame == null || seconds <= 30 || snowballs.dragging) return;
         const { clientX: x, clientY: y } = point;
-        const bank = [ground, ledge].find(b => b && y < b.floor && y > b.floor - b.clearance
-            && x >= b.left && x <= b.left + b.width);
-        if (!bank) return endSweep();
+        const cardTop = strip.hidden ? -1 : cardY - window.scrollY;
+        const onCard = y < cardTop && y > cardTop - 16;
+        const bank = onCard ? ledge : ground;
+        const left = onCard ? cardLeft : inset;
+        const bottom = onCard ? cardTop : floor;
+        if (x < left || x > left + bank.width || y >= bottom || y < bottom - bank.cap) return endSweep();
         if (brush?.bank !== bank || brush.pressed !== pressed) {
             endSweep();
             brush = { bank, pressed, start: x, area: 0, ball: null };
@@ -386,44 +434,62 @@ export function mountSnowfall() {
         const start = brush.x ?? x;
         if (brush.x !== undefined && Math.abs(x - start) < 3) return;
         brush.x = x;
-        const from = Math.min(start, x) - bank.left, to = Math.max(start, x) - bank.left;
-        const step = bank.width / (bank.swept.length - 1);
-        const amount = depth(seconds, mobile);
-        for (let i = Math.max(0, Math.floor((from - 23) / step)); i < bank.swept.length && i * step < to + 23; i++) {
-            const gap = Math.max(from - i * step, i * step - to, 0);
-            const before = snowHeight(bank, i, amount, seconds);
-            bank.swept[i] = Math.max(bank.swept[i], seconds - 5 * (gap / 23) ** 2);
-            brush.area += Math.max(0, before - snowHeight(bank, i, amount, seconds)) * step;
-        }
-        // 轻触或悬停只扫开雪。按住横扫时，仅用这次真正推开的雪量增大雪球。
-        if (pressed && ground.clearance >= 28 && (brush.ball || (Math.abs(x - brush.start) >= 26 && brush.area > 20))) {
-            brush.ball = world.roll(brush.ball, x, brush.area, bank.floor);
+        const taken = bank.sweep(start - left, x - left);
+        brush.area += taken;
+        if (pressed && (brush.ball || (Math.abs(x - brush.start) >= 26 && brush.area >= 80))) {
+            brush.ball = world.roll(brush.ball, x, brush.area, bottom);
             brush.area = 0;
         }
-        scatter(x, bank.floor, 6, x < start ? -1 : 1);
+        if (taken > 1) scatter(x, bottom, 5, x < start ? -1 : 1);
     }
 
-    // 原生触摸滚动可能中止 Pointer Events。被动监听触摸轨迹，不捕获指针、不取消默认行为。
+    // 点击、键盘、扫动和滚动都从现有积雪扣除。点击只记按下，避免触屏合成的 click 重复扣雪。
     const passive = { passive: true, capture: true };
-    for (const type of ['pointerdown', 'pointermove']) {
-        scope.listen(document, type, e => {
-            if (e.pointerType !== 'touch' && !e.target.closest('.snowball')) sweep(e, Boolean(e.buttons & 1));
-        }, passive);
-    }
+    const hasOwnGesture = target => target.closest?.('.snowball, .schedule-swipe-viewport, .agenda-pages, .chat-composer, input, textarea, select');
+    scope.listen(document, 'pointerdown', e => {
+        if (!e.isPrimary) return;
+        consume(.05);
+        if (e.pointerType !== 'touch' && e.button === 0 && !hasOwnGesture(e.target)) sweep(e, true);
+    }, passive);
+    scope.listen(document, 'pointermove', e => {
+        if (e.pointerType !== 'touch' && !hasOwnGesture(e.target)) sweep(e, Boolean(e.buttons & 1));
+    }, passive);
     scope.listen(document, 'pointerup', endSweep, passive);
     scope.listen(document, 'pointerleave', e => { if (e.pointerType !== 'touch') endSweep(); });
-    for (const type of ['touchstart', 'touchmove']) {
-        scope.listen(document, type, e => {
-            // 移动浏览器会把底栏上方数像素的触摸也分派给导航，按实际坐标判断。
-            if (e.touches.length === 1) sweep(e.touches[0], true);
-            else cancelGesture();
-        }, passive);
+    scope.listen(document, 'keydown', e => { if (!e.repeat) consume(.04); }, passive);
+    scope.listen(document, 'scroll', onScroll, passive);
+    scope.listen(document, 'wheel', e => {
+        if (frame == null || e.ctrlKey) return;
+        // 滚轮没有推动页面时仍会拂动雪花，有真实滚动时只按实际位移计算。
+        const units = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height : 1;
+        gesture -= Math.max(-height, Math.min(height, (e.deltaY || e.deltaX) * units));
+    }, passive);
+    scope.listen(document, 'touchstart', e => {
+        if (e.touches.length !== 1) return cancelGesture();
+        const touch = e.touches[0];
+        if (snowballs.dragging || frame == null || touch.clientY >= floor || hasOwnGesture(e.target)) return;
+        finger = { x: touch.clientX, y: touch.clientY, last: touch.clientY };
+        sweep(touch, true);
+    }, passive);
+    scope.listen(document, 'touchmove', e => {
+        if (!finger || e.touches.length !== 1) return;
+        const touch = e.touches[0];
+        const dx = touch.clientX - finger.x, dy = touch.clientY - finger.y;
+        if (!finger.axis && Math.max(Math.abs(dx), Math.abs(dy)) > 7) {
+            finger.axis = Math.abs(dy) > Math.abs(dx) ? 'y' : 'x';
+        }
+        if (finger.axis === 'y') {
+            gesture += touch.clientY - finger.last;
+            endSweep();
+        } else sweep(touch, true);
+        finger.last = touch.clientY;
+    }, passive);
+    for (const type of ['touchend', 'touchcancel']) {
+        scope.listen(document, type, () => { finger = null; endSweep(); }, passive);
     }
-    for (const type of ['touchend', 'touchcancel']) scope.listen(document, type, endSweep, passive);
-    // 长列表滚动期间最多每 100ms 测量一次，停止后补上最后的位置。
-    scope.listen(document, 'scroll', () => { dirty = true; }, passive);
-    scope.listen(document, 'animationend', event => { if (event.target === page) invalidate(); });
+
     scope.listen(window, 'resize', invalidate);
+    scope.listen(document, 'animationend', e => { if (e.target === page) invalidate(); });
     scope.listen(window.visualViewport, 'resize', invalidate);
     scope.listen(window, 'blur', cancelGesture);
     scope.listen(document, 'visibilitychange', sync);
@@ -436,15 +502,16 @@ export function mountSnowfall() {
     for (const el of document.querySelectorAll('.page, dialog')) {
         views.observe(el, { attributeFilter: ['class', 'open'] });
     }
+    // 只观察日程容器的直接替换。倒计时更新、其他页面滚动都不必遍历整页。
+    scope.observe(new MutationObserver(invalidate)).observe(home, { childList: true });
     const resize = scope.observe(new ResizeObserver(invalidate));
-    resize.observe(canvas);
-    resize.observe(nav);
-    resize.observe(document.getElementById('main-content'));
+    for (const el of [canvas, nav, home, host, document.getElementById('main-content')]) resize.observe(el);
     sync();
     return () => {
         pause();
         snowballs.clear();
         scope.dispose();
+        strip.remove();
         canvas.remove();
     };
 }

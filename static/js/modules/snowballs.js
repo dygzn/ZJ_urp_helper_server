@@ -1,8 +1,8 @@
 import { createSnowPlay } from './snow-physics.js';
 
 // 画布始终可穿透，雪球各自持有一个可聚焦的触控目标。
-export function createSnowballs() {
-    const world = createSnowPlay();
+export function createSnowballs(options = {}) {
+    const world = createSnowPlay(options);
     const buttons = new Map();
     let grip = null;
 
@@ -16,6 +16,7 @@ export function createSnowballs() {
     function release(cancelled = false) {
         if (!grip) return;
         const { button, id } = grip;
+        if (id === 'keyboard') grip.ball.vx = grip.ball.vy = 0;
         grip = null;
         world.release(cancelled);
         button.setAttribute('aria-pressed', 'false');
@@ -25,6 +26,7 @@ export function createSnowballs() {
     function move(x, y) {
         if (x === grip.x && y === grip.y) return;
         const time = performance.now();
+        options.onDrag?.(Math.hypot(x - grip.x, y - grip.y));
         world.drag(x, y, (time - grip.time) / 1000);
         Object.assign(grip, { x, y, time });
         position(grip.button, grip.ball);
@@ -35,7 +37,7 @@ export function createSnowballs() {
         button.className = 'snowball';
         button.type = 'button';
         button.setAttribute('aria-label', '雪球');
-        button.setAttribute('aria-description', '拖到另一颗雪球上堆雪人。可用方向键移动，按回车放下。');
+        button.setAttribute('aria-description', '拖到另一颗雪球上堆雪人，高处松手可摔碎。可用方向键移动，按回车放下。');
         button.setAttribute('aria-pressed', 'false');
         button.addEventListener('pointerdown', event => {
             if (!event.isPrimary || event.button !== 0) return;
@@ -69,7 +71,8 @@ export function createSnowballs() {
             else grab(ball, 'keyboard', ball.x, ball.y);
         });
         button.addEventListener('blur', () => {
-            if (grip?.ball === ball) release(true);
+            // WebKit 在按下已聚焦的按钮时也会 blur；指针拖动由 capture 的生命周期结束。
+            if (grip?.ball === ball && grip.id === 'keyboard') release(true);
         });
         document.body.append(button);
         buttons.set(ball, button);
@@ -82,7 +85,7 @@ export function createSnowballs() {
         button.style.setProperty('--ball-angle', ball.angle + 'rad');
     }
 
-    function render(obstacles, rolling, bounds) {
+    function render(rolling) {
         for (const [ball, button] of buttons) {
             if (world.balls.includes(ball)) continue;
             button.remove();
@@ -90,38 +93,8 @@ export function createSnowballs() {
         }
         for (const ball of world.balls) {
             const button = buttons.get(ball) || createButton(ball);
-            // 手指抓住的球始终可见。经过页面控件时仅让出重合的触控区域。
-            const cuts = [0, 0, 0, 0];
-            if (grip?.ball !== ball && ball !== rolling) {
-                for (const rect of obstacles) {
-                    if (ball.x + 22 <= rect.left || ball.x - 22 >= rect.right
-                        || ball.y + 22 <= rect.top || ball.y - 22 >= rect.bottom) continue;
-                    const edges = [rect.bottom - ball.y, ball.x - rect.left, ball.y - rect.top, rect.right - ball.x];
-                    const distance = Math.min(...edges);
-                    const side = edges.indexOf(distance);
-                    cuts[side] = Math.max(cuts[side], 22 + distance);
-                }
-            }
-            const cut = Math.max(...cuts);
-            const blocked = cut > 16;
-            if (blocked && !ball.vx && !ball.vy) {
-                // 雪堆抬高或页面滚动后，停在控件上的球向最近的空隙滚开。
-                const open = x => {
-                    if (x < bounds.left + ball.r || x > bounds.right - ball.r) return false;
-                    const y = bounds.floorAt(x) - ball.r;
-                    return !obstacles.some(rect => x + 16 > rect.left && x - 16 < rect.right
-                        && y + 16 > rect.top && y - 16 < rect.bottom);
-                };
-                for (let dx = 12; dx <= 144; dx += 12) {
-                    const sign = open(ball.x - dx) ? -1 : open(ball.x + dx) ? 1 : 0;
-                    if (!sign) continue;
-                    world.rollAside(ball, sign * (dx + 4));
-                    break;
-                }
-            }
-            button.style.clipPath = cut && !blocked ? `inset(${cuts.join('px ')}px)` : '';
-            button.style.pointerEvents = blocked || rolling === ball ? 'none' : '';
-            button.style.opacity = blocked ? '.25' : '';
+            // 只让已经滚好的球响应抓取，页面滚过球下方时不改变球的位置或外观。
+            button.style.pointerEvents = rolling === ball ? 'none' : '';
             position(button, ball);
         }
     }

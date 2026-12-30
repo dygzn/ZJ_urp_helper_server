@@ -159,6 +159,15 @@ display: grid;
     z-index: 9;
     pointer-events: none;
 }
+/* 让浏览器在合成页面时同步移动卡片和积雪，不依赖 JS 追赶滚动位置。 */
+.urgent-card:has(> .snowfall-ledge) { position: relative; }
+.snowfall-ledge {
+    position: absolute;
+    z-index: 1;
+    height: 14px;
+    pointer-events: none;
+}
+.snowfall-ledge[hidden] { display: none; }
 button.snowball {
     position: fixed;
     inset: 0 auto auto 0;
@@ -205,7 +214,7 @@ button.snowball::after {
     transform: rotate(var(--ball-angle));
 }
 @media print {
-    .snowfall-canvas, button.snowball { display: none; }
+    .snowfall-canvas, .snowfall-ledge, button.snowball { display: none; }
 }
 
 .appearance-snow {

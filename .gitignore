@@ -82,6 +82,7 @@ Thumbs.db
 !/tests/browser_snow.cjs
 !/tests/test_snow_preference.js
 !/tests/test_snow_physics.js
+!/tests/test_snowpack.js
 !/tests/test_home_agenda.py
 !/tests/test_schedule_navigation.js
 !/tests/browser_schedule_views.cjs
