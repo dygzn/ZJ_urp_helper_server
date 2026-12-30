@@ -493,6 +493,13 @@
     border-color: var(--glass-edge);
     box-shadow: var(--glass-shadow);
 }
+
+:where(html[data-ui-template="classic"]) .schedule-workbench .schedule-period { width: min(100%, 620px); }
+:where(html[data-ui-template="classic"]) :is(.agenda-info, .schedule-exam-info) { padding-inline-start: 12px; border-inline-start: 3px solid var(--course-color); }
+:where(html[data-ui-template="classic"]) :is(.agenda-info, .schedule-exam-info)::before { content: none; }
+@media (min-width: 769px) {
+    :where(html[data-ui-template="classic"]) .schedule-workbench :is(.schedule-agenda, .schedule-exam-panel) { width: 100%; }
+}
 }
 @layer utilities {
 .schedule-workbench [hidden], .course-detail-footer button[hidden],

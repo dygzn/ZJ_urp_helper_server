@@ -1035,7 +1035,7 @@
         position: relative;
     }
     :where(#desktop-navigation) .nav-item.active { box-shadow: none; border: 0; background: transparent; }
-    :where(html:not([data-ui-template="glass"]) #desktop-navigation) .nav-item.active::after {
+    :where(html:not([data-ui-template="glass"], [data-ui-template="classic"]) #desktop-navigation) .nav-item.active::after {
         content: "";
         position: absolute;
         inset: auto 12px -12px;
@@ -1127,7 +1127,7 @@
     :where(body.urp-app) .mobile-bottom-nav { padding-bottom: max(6px, env(safe-area-inset-bottom)); border-top: 1px solid var(--ui-line); background: var(--ui-surface); box-shadow: none; }
     .mobile-bottom-nav .mobile-nav-item { position: relative; isolation: isolate; font-weight: 500; }
     .mobile-bottom-nav .mobile-nav-item.active { background: transparent; color: var(--ui-accent); font-weight: 680; }
-    :where(html:not([data-ui-template="glass"], [data-ui-template="workspace"])) .mobile-nav-item.active::before {
+    :where(html:not([data-ui-template="glass"], [data-ui-template="workspace"], [data-ui-template="classic"])) .mobile-nav-item.active::before {
         content: "";
         position: absolute;
         inset-block-start: calc(50% - 24px);
@@ -1281,4 +1281,132 @@
 
 @layer utilities {
 .wechat-tip[hidden], [data-install][hidden], .install-guide [hidden] { display: none; }
+}
+
+@layer components.workspace {
+    .classic-brand, .classic-glyph, .classic-evaluation { display: none; }
+}
+
+@layer components.appearance {
+/* 经典蓝沿用原站标与工具图形。两个图形共享按钮和无障碍名称。 */
+:where(html[data-ui-template="classic"]) :is(.urp-logo, .admin-mark, .classic-glyph + use, .evaluation-list-icon) { display: none; }
+:where(html[data-ui-template="classic"]) .classic-glyph { display: inline; }
+:where(html[data-ui-template="classic"]) .classic-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: inherit;
+    white-space: nowrap;
+}
+:where(html[data-ui-template="classic"]) .classic-brand::before {
+    content: "";
+    width: 1.32em;
+    height: 1.02em;
+    background: var(--ui-accent);
+    -webkit-mask: url(../icons/urp-classic.svg) center / cover no-repeat;
+    mask: url(../icons/urp-classic.svg) center / cover no-repeat;
+}
+:where(html[data-ui-template="classic"]) .classic-evaluation { display: block; width: 192px; max-width: 100%; height: auto; margin-bottom: 12px; }
+@media (max-width: 768px) {
+    :where(html[data-ui-template="classic"]) .classic-evaluation { width: 132px; margin-bottom: 4px; }
+}
+
+/* 原版页头与底栏使用整块选中底色。长学号沿用共享的省略与焦点规则。 */
+:where(html[data-ui-template="classic"]) :is(h1, h2, h3, h4) { letter-spacing: -.025em; }
+:where(html[data-ui-template="classic"]) .desktop-brand { gap: 9px; font-size: 15px; font-weight: 750; letter-spacing: -.02em; }
+:where(html[data-ui-template="classic"]) .header :is(.desktop-account, .appearance-trigger-header) svg { display: none; }
+@media (min-width: 1100px) {
+    :where(html[data-ui-template="classic"]) .header { min-height: 64px; gap: 6px; }
+    :where(html[data-ui-template="classic"]) .header .desktop-brand { margin-right: 10px; }
+    :where(html[data-ui-template="classic"]) :where(#desktop-navigation) .nav-item { padding: 8px 10px; border-radius: 6px; font-size: 13px; }
+    :where(html[data-ui-template="classic"]) :where(#desktop-navigation) .nav-item.active { background: var(--ui-accent-soft); }
+    :where(html[data-ui-template="classic"]) .header .desktop-menu summary { font-size: 13px; padding: 0 8px; }
+    :where(html[data-ui-template="classic"]) .header .appearance-trigger-header { font-size: 14px; font-weight: 650; }
+}
+@media (max-width: 768px) {
+    :where(html[data-ui-template="classic"]) .mobile-nav-item { border-radius: 8px; font-weight: 600; }
+    :where(html[data-ui-template="classic"]) .mobile-nav-item.active { background: var(--ui-accent-soft); font-weight: 750; }
+    :where(html[data-ui-template="classic"]) .mobile-nav-item.active .nav-icon { stroke-width: 1.75px; }
+    :where(html[data-ui-template="classic"]) .mobile-more-unread-dot { top: 6px; left: calc(50% + 9px); }
+}
+
+/* 经典登录页把介绍、统计与表单放在同一个面板。 */
+:where(html[data-ui-template="classic"]) .login-page.active { display: flow-root; padding: 0; }
+:where(html[data-ui-template="classic"]) .login-card {
+    display: block;
+    width: min(478px, 100%);
+    margin: clamp(24px, 7vh, 88px) auto 24px;
+    padding: 0 32px;
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius);
+}
+:where(html[data-ui-template="classic"]) .login-overview { display: block; }
+:where(html[data-ui-template="classic"]) .login-access { padding: 0; border: 0; background: transparent; box-shadow: none; }
+:where(html[data-ui-template="classic"]) .login-heading { padding: 0; min-height: 86px; }
+:where(html[data-ui-template="classic"]) .login-brand { font: 650 21px/1.55 var(--ui-font); gap: 10px; letter-spacing: -.25px; }
+:where(html[data-ui-template="classic"]) .login-about { font-size: 15px; }
+:where(html[data-ui-template="classic"]) .login-features { margin: 0; padding: 16px 0 18px; gap: 14px; border-block: 1px solid var(--ui-line); }
+:where(html[data-ui-template="classic"]) .login-features li { display: flex; gap: 12px; }
+:where(html[data-ui-template="classic"]) .login-features strong { font-size: 15px; }
+:where(html[data-ui-template="classic"]) .login-features svg { width: 19px; height: 19px; color: var(--ui-accent); }
+:where(html[data-ui-template="classic"]) .login-stats:not([hidden]) { margin: 0; padding-block: 12px; border: 0; border-bottom: 1px solid var(--ui-line); }
+:where(html[data-ui-template="classic"]) .login-stats dd { font-size: 18px; }
+:where(html[data-ui-template="classic"]) .login-card h2 { margin: 24px 0 0; font-size: 21px; font-weight: 650; }
+:where(html[data-ui-template="classic"]) .login-card:has(.login-stats:not([hidden])) h2 { margin-top: 16px; }
+:where(html[data-ui-template="classic"]) .login-field label { font-size: 15px; }
+:where(html[data-ui-template="classic"]) .login-field-heading button { margin-block: -8px; font-size: 14px; }
+:where(html[data-ui-template="classic"]) .login-field input { height: 46px; }
+:where(html[data-ui-template="classic"]) .login-field input:not(:focus, [aria-invalid="true"]) { background: var(--ui-surface); border-color: var(--ui-control-line); }
+:where(html[data-ui-template="classic"]) .login-field input::placeholder { font-size: inherit; }
+:where(html[data-ui-template="classic"]) .login-reveal { width: 46px; }
+:where(html[data-ui-template="classic"]) .login-reveal svg { width: 22px; height: 22px; }
+:where(html[data-ui-template="classic"]) .login-bind-option label { gap: 9px; }
+:where(html[data-ui-template="classic"]) .login-card .login-submit { margin-top: 22px; font-size: 17px; }
+:where(html[data-ui-template="classic"]) .login-footer { margin-top: 24px; padding-bottom: max(26px, env(safe-area-inset-bottom)); font-size: 13px; color: var(--ui-muted); }
+:where(html[data-ui-template="classic"]) .login-stats > div:not([hidden]) { gap: 2px; }
+:where(html[data-ui-template="classic"]) .login-links { font-size: 14px; }
+:where(html[data-ui-template="classic"]) .login-links .login-link { color: var(--ui-accent); }
+@media (max-width: 540px) {
+    :where(html[data-ui-template="classic"]) .login-card { margin: 0 auto; padding: env(safe-area-inset-top) 20px 0; border: 0; border-radius: 0; }
+    :where(html[data-ui-template="classic"]) .login-heading { min-height: 76px; }
+    :where(html[data-ui-template="classic"]) .login-brand { font-size: 20px; gap: 5px; }
+    :where(html[data-ui-template="classic"]) .login-brand .classic-brand { gap: 9px; }
+    :where(html[data-ui-template="classic"]) .login-about { font-size: 14px; }
+    :where(html[data-ui-template="classic"]) .login-features { padding-block: 18px; }
+    :where(html[data-ui-template="classic"]) .login-features li { gap: 10px; }
+    :where(html[data-ui-template="classic"]) .login-field { margin-top: 16px; }
+    :where(html[data-ui-template="classic"]) :is(.login-field > input, .login-password) { margin-top: 6px; }
+    :where(html[data-ui-template="classic"]) .login-bind-option { margin-top: 11px; }
+    :where(html[data-ui-template="classic"]) .login-card .login-submit { margin-top: 20px; }
+}
+@media (max-width: 374px) {
+    :where(html[data-ui-template="classic"]) .login-card { padding-inline: 14px; }
+    :where(html[data-ui-template="classic"]) .login-features li { gap: 7px; }
+    :where(html[data-ui-template="classic"]) .login-features strong { font-size: 14px; }
+    :where(html[data-ui-template="classic"]) .login-features svg { width: 17px; height: 17px; }
+    :where(html[data-ui-template="classic"]) .login-field-heading button { font-size: 13px; }
+}
+@media (max-height: 760px) {
+    :where(html[data-ui-template="classic"]) .login-card { min-height: 100%; margin-block: 0; border-block: 0; border-radius: 0; }
+    :where(html[data-ui-template="classic"]) .login-heading { min-height: 62px; }
+    :where(html[data-ui-template="classic"]) .login-features { padding-block: 14px; gap: 10px; }
+    :where(html[data-ui-template="classic"]) .login-stats:not([hidden]) { padding-block: 8px; }
+    :where(html[data-ui-template="classic"]) .login-stats dd { font-size: 16px; }
+    :where(html[data-ui-template="classic"]) .login-field { margin-top: 12px; }
+    :where(html[data-ui-template="classic"]) .login-bind-option { margin-top: 7px; }
+    :where(html[data-ui-template="classic"]) :is(.login-card .login-submit, .login-footer) { margin-top: 14px; }
+    :where(html[data-ui-template="classic"]) .login-footer { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+}
+
+@media (max-height: 620px) {
+    :where(html[data-ui-template="classic"]) .login-heading { min-height: 54px; }
+    :where(html[data-ui-template="classic"]) .login-features { padding-block: 8px; gap: 6px; }
+    :where(html[data-ui-template="classic"]) .login-card:has(.login-stats:not([hidden])) h2 { margin-top: 10px; }
+}
+
+/* 原版卡片标题和会员信息。 */
+:where(html[data-ui-template="classic"]) .member-overview h2 { font-size: clamp(26px, 3vw, 38px); font-weight: 720; }
+:where(html[data-ui-template="classic"]) .member-offer-head h3 { font-size: clamp(22px, 3vw, 30px); }
+:where(html[data-ui-template="classic"]) .member-offer-head .member-offer-price strong { font-size: clamp(32px, 4vw, 48px); }
+:where(html[data-ui-template="classic"]) .member-support { background: var(--ui-surface-soft); }
 }

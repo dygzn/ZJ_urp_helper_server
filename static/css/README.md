@@ -17,6 +17,8 @@
 
 默认外观的主操作使用 `--ui-accent`。标志、当前日程和未读状态的小圆点使用 `--ui-signal`。用户端画布和后台画布在亮色下分别使用白色、暖灰，入口模板的 `theme-color` 与各自画布保持一致。
 
-`tests/browser_workspace_layout.cjs` 检查登录首屏、导航和主题色。日程、成绩、更多和后台浏览器用例覆盖各自的交互与窄屏布局。
+经典蓝沿用 `urp_ui_template` 的现有存储和同步逻辑，值为 `classic`。在 `taste-theme.css` 定义经典蓝的明暗色值，组件差异放在相应样式文件的 `components.appearance` 层，用 `:where(html[data-ui-template="classic"])` 限定范围。页面切换、数据加载和表单只保留一份实现。
+
+`tests/browser_workspace_layout.cjs` 检查登录首屏、导航、六套外观、主题色、图标切换与刷新后恢复。日程、成绩、更多和后台浏览器用例覆盖各自的交互与窄屏布局。
 
 Nova 样式仅使用 workspace 层和共享语义 Token，所有可选材质继续在 appearance 层覆盖。官方 Lucide SVG 随站点本地托管，不引入 React、运行时图标包或构建工具。

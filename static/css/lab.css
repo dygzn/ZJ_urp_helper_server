@@ -564,6 +564,9 @@
         border-radius: var(--glass-dialog-radius) var(--glass-dialog-radius) 0 0;
     }
 }
+
+:where(html[data-ui-template="classic"]) .lab-workspace { max-width: 868px; }
+:where(html[data-ui-template="classic"]) .lx-desk { border: 0; }
 }
 @layer utilities {
 .lab-workspace [hidden], .lx-sheet [hidden], .lab-upload-dialog [hidden], .lab-message:empty,

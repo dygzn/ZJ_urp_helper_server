@@ -188,12 +188,12 @@
     }
     @container gpa (min-width: 520px) {
         .grade-trend-plot { grid-template-columns: repeat(var(--term-wide), minmax(0, 1fr)); }
-        .grade-trend-total {
+        :where(html:not([data-ui-template="classic"])) .grade-trend-total {
             display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
             padding: 22px 0;
         }
-        .grade-trend-total > div, .grade-trend-total > div:first-child {
+        :where(html:not([data-ui-template="classic"])) .grade-trend-total > div, :where(html:not([data-ui-template="classic"])) .grade-trend-total > div:first-child {
             display: grid;
             justify-content: center;
             text-align: center;
@@ -207,8 +207,8 @@
             font-weight: 480;
             line-height: 1.35;
         }
-        .grade-trend-total > div + div { margin: 0; border-inline-start: 1px solid var(--gw-tint-line); }
-        .grade-trend-total > div .gpa-value, .grade-trend-total > div:first-child .gpa-value {
+        :where(html:not([data-ui-template="classic"])) .grade-trend-total > div + div { margin: 0; border-inline-start: 1px solid var(--gw-tint-line); }
+        :where(html:not([data-ui-template="classic"])) .grade-trend-total > div .gpa-value, :where(html:not([data-ui-template="classic"])) .grade-trend-total > div:first-child .gpa-value {
             font-size: 32px;
             line-height: 1.2;
             text-align: center;
@@ -221,4 +221,9 @@
         .grade-trend-detail dl { grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
         .grade-trend-detail dt { font-size: 14px; }
     }
+}
+
+@layer components.appearance {
+    :where(html[data-ui-template="classic"]) .grade-trend-column polygon { display: none; }
+    :where(html[data-ui-template="classic"]) .grade-trend-term span { padding: 0; background: transparent; }
 }

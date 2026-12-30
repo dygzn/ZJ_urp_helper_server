@@ -190,7 +190,7 @@ async function check(browser) {
         content: 'X'.repeat(180), replies: [{...post.replies[0], content: 'Y'.repeat(180)}]}]), shared);
     for (const width of [320, 768, 820, 1024, 1440]) {
         await page.setViewportSize({width, height: 850});
-        for (const theme of ['workspace', 'glass', 'paper', 'garden', 'clay']) {
+        for (const theme of ['workspace', 'classic', 'glass', 'paper', 'garden', 'clay']) {
             for (const mode of ['light', 'dark']) {
                 const problems = await page.evaluate(({theme, mode}) => {
                     const html = document.documentElement;

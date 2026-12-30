@@ -2857,7 +2857,8 @@ border: 1px solid var(--admin-line) !important;
     position: absolute; top: calc(100% + 10px); left: 50%; transform: translateX(-50%); font-size: inherit; white-space: nowrap;
 }
 :where(.urp-admin) .plot-tip {
-    pointer-events: none; visibility: hidden; position: absolute; z-index: 4; left: 50%; transform: translateX(-50%);
+    pointer-events: none; visibility: hidden; transition: none;
+    position: absolute; z-index: 4; left: 50%; transform: translateX(-50%);
     top: 6%; min-width: 138px; max-width: 204px; width: max-content; padding: 9px 12px;
     background: var(--ui-surface); color: var(--ui-muted); border: 1px solid var(--ui-control-line);
     border-radius: var(--desk-round); box-shadow: var(--ui-shadow-popover);
@@ -2866,9 +2867,16 @@ border: 1px solid var(--admin-line) !important;
 :where(.urp-admin) .plot-tip b { color: var(--ui-ink); font-weight: 640; overflow-wrap: anywhere; }
 :where(.urp-admin) .near-start .plot-tip { left: 0; transform: none; }
 :where(.urp-admin) .near-end .plot-tip { left: auto; right: 0; transform: none; }
-:where(.urp-admin) .plot-day:not(.dismissed):is(:focus,:hover) { background: color-mix(in srgb,var(--ui-accent) 6%,transparent); }
-:where(.urp-admin) .plot-day:not(.dismissed):is(:focus,:hover) .plot-tip { visibility: visible; }
-:where(.urp-admin) .plot-columns:has(:hover) .plot-day:focus:not(:hover) .plot-tip { visibility: hidden; }
+/* 键盘切换日期时，停在另一列的指针不能遮掉当前提示。触屏只跟随点击焦点。 */
+:where(.urp-admin) .plot-day:not(.dismissed):focus { background: color-mix(in srgb,var(--ui-accent) 6%,transparent); }
+:where(.urp-admin) .plot-day:not(.dismissed):focus .plot-tip { visibility: visible; }
+@media (hover: hover) {
+    :where(.urp-admin .plot-columns:not(:has(:focus-visible))) .plot-day:not(.dismissed):hover {
+        background: color-mix(in srgb,var(--ui-accent) 6%,transparent);
+    }
+    :where(.urp-admin .plot-columns:not(:has(:focus-visible))) .plot-day:not(.dismissed):hover .plot-tip { visibility: visible; }
+    :where(.urp-admin .plot-columns:has(.plot-day:hover)) .plot-day:focus:not(:hover, :focus-visible) .plot-tip { visibility: hidden; }
+}
 :where(.urp-admin) .plot-day:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 1px; }
 :where(.urp-admin) .trend-list { margin: 14px 0 0; border-top: 1px solid var(--admin-line); }
 :where(.urp-admin) .trend-list summary {
@@ -3168,6 +3176,26 @@ border: 1px solid var(--admin-line) !important;
     }
 }
 :where(html[data-ui-template="glass"] body.urp-admin) .desk-switch [aria-pressed=true] { border-color: var(--ui-control-hover-line); }
+
+:where(html[data-ui-template="classic"]) .urp-admin {
+    --desk-radius: calc(var(--ui-radius) + 2px);
+    --desk-canvas: color-mix(in srgb, var(--ui-admin-canvas) 98%, var(--ui-accent));
+}
+:where(html[data-ui-template="classic"]) .mast-brand { gap: 10px; }
+:where(html[data-ui-template="classic"]) .mast-brand .classic-brand::before { width: 33px; height: 33px; mask-size: contain; -webkit-mask-size: contain; }
+:where(html[data-ui-template="classic"]) .login-kicker { color: var(--ui-ink); font-size: 15px; font-weight: 610; }
+:where(html[data-ui-template="classic"]) .admin-main-nav .tab-btn.active .desk-icon { stroke-width: 2.2; }
+:where(html[data-ui-template="classic"]) .admin-views button[aria-pressed=true] { box-shadow: inset 0 -2px var(--ui-accent); }
+:where(html[data-ui-template="classic"]) .today-stat .desk-icon { color: var(--ui-muted); }
+:where(html[data-ui-template="classic"]) .today-stat:last-child dd:first-of-type { color: var(--ui-accent); }
+@media (min-width: 901px) {
+    :where(html[data-ui-template="classic"]) .admin-main-nav .tab-btn.active { background: color-mix(in srgb, var(--ui-accent) 8%, var(--ui-surface)); }
+    :where(html[data-ui-template="classic"]) .admin-main-nav .tab-btn.active::after { content: none; }
+}
+@media (max-width: 1130px) {
+    :where(html[data-ui-template="classic"]) .mast-brand .classic-brand { font-size: 0; gap: 0; }
+    :where(html[data-ui-template="classic"]) .mast-brand .classic-brand::before { width: 27px; height: 27px; }
+}
 }
 @layer utilities {
     :where(body.urp-admin) [hidden] { display: none; }

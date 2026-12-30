@@ -366,7 +366,7 @@ async function checkViews(page) {
     await page.setViewportSize({width:320,height:568});
     await view('day').tap();
     await row('数据结构与算法').waitFor();
-    for (const theme of ['workspace', 'glass', 'paper', 'clay', 'garden']) {
+    for (const theme of ['workspace', 'classic', 'glass', 'paper', 'clay', 'garden']) {
         for (const scheme of ['light', 'dark']) {
             await page.evaluate(async ({theme, scheme}) => {
                 document.documentElement.dataset.uiTemplate = theme;

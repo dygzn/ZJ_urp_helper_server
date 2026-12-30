@@ -92,7 +92,7 @@ print(env.get_template('index.html').render(ad={'enabled': False}, grades_requir
         assert.equal(await page.locator('#login-modal-title').evaluate(el => getComputedStyle(el).outlineStyle), 'none');
         for (const [width, height] of [[320,568], [390,844], [1360,840]]) {
             await page.setViewportSize({ width, height });
-            for (const theme of ['workspace','glass','paper','garden','clay']) {
+            for (const theme of ['workspace','classic','glass','paper','garden','clay']) {
                 for (const scheme of ['light','dark']) {
                     const metrics = await page.evaluate(({theme, scheme}) => {
                         document.documentElement.dataset.uiTemplate = theme;

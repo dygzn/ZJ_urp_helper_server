@@ -127,7 +127,7 @@ async function checkHome(page) {
     await banner.getByText('开通会员').waitFor();
     assert.equal(await home.locator('.home-feature-badge:visible').count(), 4);
     const before = requests.filter(p => p === '/api/urgent_event').length;
-    for (const theme of ['workspace','glass','paper','garden','clay']) {
+    for (const theme of ['workspace','classic','glass','paper','garden','clay']) {
         for (const scheme of ['light','dark']) {
             await page.evaluate(({theme,scheme}) => {
                 document.documentElement.dataset.uiTemplate = theme;
@@ -229,7 +229,7 @@ async function checkHome(page) {
     assert.ok(await home.locator('#home-member-expiry').isHidden());
     assert.equal(await home.locator('#current-remaining').count(), 0);
     assert.deepEqual(requests.filter(p => p.startsWith('/api/update_') || p === '/api/check_login_status'), []);
-    console.log('首页日程排序与去重、进度、刷新失败保留、会员状态、切页和五套主题明暗布局通过');
+    console.log('首页日程排序与去重、进度、刷新失败保留、会员状态、切页和六套主题明暗布局通过');
 }
 
 withSchedulePage({viewport:{width:390,height:844},hasTouch:true}, reply, checkHome)

@@ -5,9 +5,12 @@
     const storageKey = 'urp_ui_template';
     const colorStorageKey = 'urp_ui_color_mode';
     const themeMeta = document.querySelector('meta[name="theme-color"]');
+    const siteIcon = document.querySelector('link[rel="icon"][data-classic-href]');
+    const defaultIcon = siteIcon?.getAttribute('href');
     const canvasColor = themeMeta?.content || '#ffffff';
     const templates = [
         { id: 'workspace', name: '清晰工作台', description: '黑白与暖灰，突出日程和数据', canvas: canvasColor },
+        { id: 'classic', name: '经典蓝', description: '原版蓝白配色与卡片布局', canvas: '#fafafa' },
         { id: 'glass', name: '液态玻璃', description: '通透材质，流动高光', canvas: '#e9e7e2' },
         { id: 'paper', name: '纸间书桌', description: '暖纸白与棕墨，像翻开一本笔记', canvas: '#f2eee4' },
         { id: 'garden', name: '苔庭', description: '灰绿与松色，柔和安静', canvas: '#edf1e8' },
@@ -75,6 +78,10 @@
     function applyChoice(value, persist) {
         const choice = choices.includes(value) ? value : 'workspace';
         root.dataset.uiTemplate = choice;
+        if (siteIcon) {
+            const href = choice === 'classic' ? siteIcon.dataset.classicHref : defaultIcon;
+            if (siteIcon.getAttribute('href') !== href) siteIcon.setAttribute('href', href);
+        }
         syncThemeColor(choice);
         syncMoreAppearance();
         if (persist) {

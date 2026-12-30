@@ -6,7 +6,7 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = path.resolve(__dirname,'..');
 const username = '2024000036';
 const clock = new Date('2026-10-21T09:57:00+08:00');
-const themes = {workspace:'清晰工作台',glass:'液态玻璃',paper:'纸间书桌',garden:'苔庭',clay:'陶土'};
+const themes = {workspace:'清晰工作台',classic:'经典蓝',glass:'液态玻璃',paper:'纸间书桌',garden:'苔庭',clay:'陶土'};
 const news = [
     {id:1, title:'上周公告', content:'已读公告正文', is_read:true, create_time:'2026-10-15T12:00:00+08:00'},
     {id:3, title:'期中考试安排与考场变化 <重要> 请各年级同学认真核对考试时间及考场', content:'最新公告正文', is_read:false, create_time:'2026-10-20T12:00:00+08:00'},
@@ -389,6 +389,6 @@ async function checkLateResponses(page, more, writes) {
             await page.locator('#more-account-modal').getByText('查看会员权益').click();
             await page.locator('#page-member.active #member-buy').waitFor();
         });
-        console.log('更多页通过账号隐私、换绑取消、配置开关、公告、外观、安装、工具导航与五套主题明暗布局验证');
+        console.log('更多页通过账号隐私、换绑取消、配置开关、公告、外观、安装、工具导航与六套主题明暗布局验证');
     } finally {await browser.close();}
 })().catch(error => {console.error(error);process.exitCode=1;});

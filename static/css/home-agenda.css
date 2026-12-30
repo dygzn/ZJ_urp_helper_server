@@ -294,4 +294,73 @@
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
 }
+
+/* 原版以蓝色竖线区分时段，当前安排和后续安排共享一张白卡。 */
+:where(html[data-ui-template="classic"]) .event-card.home-day-plan {
+    --plan-gutter: 22px;
+    --plan-time: 78px;
+    --plan-gap: 20px;
+    --plan-mark: var(--ui-line);
+    --plan-inset: 13px;
+}
+:where(html[data-ui-template="classic"]) .home-plan-list { padding-bottom: 5px; }
+:where(html[data-ui-template="classic"]) .home-plan-row { padding-block: var(--plan-inset); }
+:where(html[data-ui-template="classic"]) .home-plan-row.is-focus {
+    padding-block: 18px 20px;
+    border: 0;
+    background: color-mix(in srgb, var(--ui-accent-soft) 76%, var(--ui-surface));
+}
+:where(html[data-ui-template="classic"]) .home-plan-row.is-focus[data-kind="exam"] { background: var(--ui-exam-surface); }
+:where(html[data-ui-template="classic"]) .home-plan-row.is-focus + .home-plan-row { margin-top: 5px; }
+:where(html[data-ui-template="classic"]) .home-plan-status { align-items: baseline; font-weight: 620; margin-bottom: 7px; padding-top: 0; }
+:where(html[data-ui-template="classic"]) .is-focus .home-plan-status { margin-bottom: 10px; font-size: 15px; }
+:where(html[data-ui-template="classic"]) .home-plan-countdown { display: inline; padding: 0; background: none; font: inherit; }
+:where(html[data-ui-template="classic"]) .home-plan-countdown > span { font-weight: 680; }
+:where(html[data-ui-template="classic"]) .home-plan-countdown:not(.is-urgent) { color: inherit; }
+:where(html[data-ui-template="classic"]) .home-plan-row .home-icon { display: none; }
+:where(html[data-ui-template="classic"]) .home-plan-entry { align-items: center; padding-block: 0; }
+:where(html[data-ui-template="classic"]) .home-plan-entry::before { content: none; }
+:where(html[data-ui-template="classic"]) .home-plan-status > span:first-child::before { content: none; }
+:where(html[data-ui-template="classic"]) .home-plan-info::before {
+    inset: 4px auto 4px calc(-1 * var(--plan-gap));
+    width: 3px;
+    height: auto;
+    background: var(--plan-mark);
+    border-radius: 3px;
+    box-shadow: none;
+}
+:where(html[data-ui-template="classic"]) :is(.home-plan-info, .home-plan-time) { gap: 2px; line-height: 1.35; }
+:where(html[data-ui-template="classic"]) .home-plan-entry strong { font-weight: 610; }
+:where(html[data-ui-template="classic"]) .is-focus .home-plan-entry strong { font-size: 23px; font-weight: 670; letter-spacing: -.2px; }
+:where(html[data-ui-template="classic"]) .is-focus .home-plan-time { font-size: 17px; }
+:where(html[data-ui-template="classic"]) .is-focus .home-plan-info { font-size: 17px; font-weight: 560; }
+:where(html[data-ui-template="classic"]) .is-focus:not([data-kind="exam"]) .home-plan-info { color: color-mix(in srgb, var(--ui-accent) 38%, var(--ui-ink)); }
+:where(html[data-ui-template="classic"]) .home-plan-row progress { margin-top: 13px; }
+:where(html[data-ui-template="classic"]) .home-exam-item { min-height: 0; }
+:where(html[data-ui-template="classic"]) .home-exam-item > div strong { font-size: 14px; }
+:where(html[data-ui-template="classic"]) .home-exam-days { padding: 0; background: transparent; }
+:where(html[data-ui-template="classic"]) .home-source { color: var(--ui-muted); margin-top: 0; }
+@media (max-width: 768px) {
+    :where(html[data-ui-template="classic"]) .event-card.home-day-plan {
+        --plan-gutter: 17px;
+        --plan-time: 67px;
+        --plan-gap: 17px;
+        --plan-inset: 11px;
+    }
+    :where(html[data-ui-template="classic"]) .home-plan-row.is-focus { padding-block: 14px 16px; }
+    :where(html[data-ui-template="classic"]) .is-focus .home-plan-status { font-size: 14px; margin-bottom: 9px; }
+    :where(html[data-ui-template="classic"]) .is-focus .home-plan-entry strong { font-size: 21px; }
+    :where(html[data-ui-template="classic"]) .is-focus .home-plan-time { font-size: 16px; }
+    :where(html[data-ui-template="classic"]) .home-exams .home-exam-seat { display: block; margin: 0; }
+}
+@media (max-width: 374px) {
+    :where(html[data-ui-template="classic"]) .event-card.home-day-plan { --plan-gutter: 12px; --plan-time: 63px; --plan-gap: 13px; }
+    :where(html[data-ui-template="classic"]) .is-focus .home-plan-entry strong { font-size: 19px; }
+    :where(html[data-ui-template="classic"]) .is-focus .home-plan-info { font-size: 16px; }
+}
+:where(html[data-ui-template="classic"]) .home-exams .home-exams-heading { margin-top: 0; }
+@media (min-width: 769px) {
+    :where(html[data-ui-template="classic"]) .home-exams .home-agenda-list { padding-inline: 16px; }
+    :where(html[data-ui-template="classic"]) .home-exams .home-exam-item > div strong { font-size: 15px; }
+}
 }

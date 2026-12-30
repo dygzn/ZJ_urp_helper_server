@@ -106,6 +106,31 @@
     --ui-dark-marker-mix-amount: 70%;
 }
 
+/* 经典蓝复用原工作台的明暗配色。后面的明暗映射同时作用于两套工作台。 */
+:where(html[data-ui-template="classic"]) {
+    --ui-canvas: #fafafa;
+    --ui-admin-canvas: #fafafa;
+    --ui-surface-soft: #f7f7f8;
+    --ui-surface-quiet: #f0f0f2;
+    --ui-ink: #18181b;
+    --ui-muted: #52525b;
+    --ui-subtle: #71717a;
+    --ui-line: #e4e4e7;
+    --ui-control-line: #c4c4cb;
+    --ui-control-hover-line: #a1a1aa;
+    --ui-accent: #2055a2;
+    --ui-accent-hover: #173e7b;
+    --ui-accent-soft: #e9f0fb;
+    --ui-radius: 12px;
+    --ui-radius-sm: 8px;
+    --ui-shadow-popover: 0 4px 6px -2px rgb(0 0 0 / 4%), 0 12px 32px -8px rgb(0 0 0 / 12%);
+    --ui-dark-control-hover-line: #93c5fd;
+    --ui-dark-accent: #93c5fd;
+    --ui-dark-accent-hover: #bfdbfe;
+    --ui-dark-accent-soft: #202020;
+    --ui-scrim: rgb(24 38 56 / 42%);
+}
+
 @media (prefers-color-scheme: dark) {
 :where(:root:not([data-color-scheme])) {
 --ui-color-scheme: var(--ui-dark-color-scheme);

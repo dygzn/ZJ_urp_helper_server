@@ -84,13 +84,13 @@
     .papers-list time { white-space: nowrap; }
     .papers-list .papers-success { color: var(--ui-success); }
     .papers-actions { justify-content: flex-end; flex: none; }
-    .papers-actions .papers-download:not(:hover) {
+    :where(html:not([data-ui-template="classic"])) .papers-actions .papers-download:not(:hover) {
         color: var(--ui-accent);
         background: var(--ui-accent-soft);
         border-color: transparent;
         box-shadow: none;
     }
-    .papers-actions .papers-report:not(:hover) { color: var(--ui-muted); border-color: transparent; box-shadow: none; }
+    :where(html:not([data-ui-template="classic"])) .papers-actions .papers-report:not(:hover) { color: var(--ui-muted); border-color: transparent; box-shadow: none; }
     .papers-tag { color: var(--ui-muted); margin-right: 10px; font-size: 14px; white-space: nowrap; }
     .papers-tag[data-status="pending"] { color: var(--ui-warning); }
     .papers-tag[data-status="published"] { color: var(--ui-success); }
@@ -180,6 +180,23 @@
         --ui-primary-image: none;
         --ui-primary-hover-image: none;
     }
+
+:where(html[data-ui-template="classic"]) .papers { max-width: 900px; }
+:where(html[data-ui-template="classic"]) .papers-bar h2 { font-size: 22px; font-weight: 750; }
+:where(html[data-ui-template="classic"]) .papers-panel .papers-scopes { gap: 8px; }
+:where(html[data-ui-template="classic"]) .papers-scopes button {
+    padding-inline: 12px;
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-line);
+    color: var(--ui-ink);
+    font-size: var(--ui-text-sm);
+}
+:where(html[data-ui-template="classic"]) .papers-scopes button[aria-pressed="true"] { color: var(--ui-accent); background: var(--ui-accent-soft); border-color: currentColor; }
+:where(html[data-ui-template="classic"]) .papers-scopes button[aria-pressed="true"]::after { content: none; }
+@media (max-width: 380px) {
+    :where(html[data-ui-template="classic"]) .papers-scopes button { padding-inline: 9px; }
+}
 }
 @layer utilities {
     :is(.papers, .papers-form) [hidden], .papers-form p:empty { display: none; }

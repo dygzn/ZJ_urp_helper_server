@@ -6,10 +6,18 @@
 </aside>
 {%- endmacro %}
 {% macro brand_logo() -%}
-<svg class="urp-logo" viewBox="0 0 168 64" fill="currentColor" role="img" aria-label="URP" focusable="false"><use href="{{ static_versioned('icons/urp.svg') }}#wordmark"/></svg>
+<svg class="urp-logo" viewBox="0 0 168 64" fill="currentColor" role="img" aria-label="URP" focusable="false"><use href="{{ static_versioned('icons/urp.svg') }}#wordmark"/></svg><span class="classic-brand">URP</span>
 {%- endmacro %}
 {% macro tool_icon(name, classes='nav-icon') -%}
-<svg class="{{ classes }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#{{ name }}"/></svg>
+{%- set sprite = static_versioned('icons/lucide.svg') -%}
+<svg class="{{ classes }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+    {%- if name in ['messages-square', 'square-pen'] -%}
+    <use class="classic-glyph" href="{{ sprite }}#message-square"/>
+    {%- elif name in ['chart-column-increasing', 'clipboard-check', 'door-open', 'files', 'layout-grid', 'calendar-days', 'crown'] -%}
+    <use class="classic-glyph" href="{{ sprite }}#classic-{{ name }}"/>
+    {%- endif -%}
+    <use href="{{ sprite }}#{{ name }}"/>
+</svg>
 {%- endmacro %}
 {% macro account_icon() -%}
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="5" />
@@ -76,6 +84,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <link rel="icon" type="image/svg+xml" href="{{ static_versioned('icons/urp.svg') }}" data-classic-href="{{ static_versioned('icons/urp-classic.svg') }}">
     <meta name="theme-color" content="#ffffff">
     <script src="{{ static_versioned('js/appearance.js') }}"></script>
     <script src="{{ static_versioned('js/liquid-glass.js') }}" defer></script>
@@ -84,7 +93,6 @@
     <link rel="manifest" href="{{ static_versioned('app.webmanifest') }}">
     <link rel="apple-touch-icon" href="{{ static_versioned('icons/urp-180.png') }}">
     <script defer src="{{ static_versioned('js/install.js') }}"></script>
-    <link rel="icon" type="image/svg+xml" href="{{ static_versioned('icons/urp.svg') }}">
     <title>URP教务助手</title>
     <link rel="stylesheet" href="{{ static_versioned('css/layers.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/style.css') }}">
@@ -604,6 +612,7 @@
                             <div id="evaluation-result" class="evaluation-result" role="region" aria-label="评教结果" aria-live="polite" tabindex="-1"></div>
                             <div class="evaluation-intro">
                                 {{ tool_icon('clipboard-list', 'evaluation-list-icon') }}
+                                <img class="classic-evaluation" src="{{ static_versioned('images/evaluation.webp') }}" alt="" width="480" height="439" loading="lazy">
                                 <strong>先核对课程和教师</strong>
                                 <p>查询只显示待评清单，不会提交评价。</p>
                             </div>

@@ -5,7 +5,7 @@ const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const { renderedIndex } = require('./browser_schedule_actions.cjs');
 
 const root = path.resolve(__dirname, '..');
-const themes = ['workspace', 'glass', 'paper', 'garden', 'clay'];
+const themes = ['workspace', 'classic', 'glass', 'paper', 'garden', 'clay'];
 const username = '202625102567';
 const now = new Date('2026-10-21T09:57:00+08:00');
 const first = '2026-09-07';
@@ -25,8 +25,10 @@ async function setTheme(page, theme) {
 async function checkIcons(page, selector) {
     await page.waitForFunction(selector => {
         const icons = document.querySelectorAll(selector);
-        return icons.length > 0 && [...icons].every(icon => {
-            const { width, height } = icon.getBBox();
+        return icons.length > 0 && [...icons].every(svg => {
+            const visible = [...svg.querySelectorAll('use')].filter(icon => getComputedStyle(icon).display !== 'none');
+            if (visible.length !== 1) return false;
+            const { width, height } = visible[0].getBBox();
             return width > 0 && height > 0;
         });
     }, selector);
@@ -34,7 +36,7 @@ async function checkIcons(page, selector) {
 
 async function checkLogin(page) {
     await page.locator('.login-stats dd').first().waitFor();
-    await checkIcons(page, '.login-brand use, .login-features use');
+    await checkIcons(page, '.login-brand svg, .login-features svg');
     assert.equal(await page.locator('.login-brand').getByRole('img', {name:'URP'}).count(), 1);
     const { width, height } = await page.locator('.login-brand use').evaluate(node => {
         const { width, height } = node.getBBox();
@@ -54,7 +56,9 @@ async function checkLogin(page) {
                 if (rect('.login-footer').bottom > login.scrollHeight + 1) errors.push('无法滚动到页尾');
                 const intro = rect('.login-features');
                 const form = rect('.login-access');
-                if (innerWidth <= 860 ? form.bottom > intro.top + 1 : intro.right > form.left + 1) {
+                if (document.documentElement.dataset.uiTemplate === 'classic') {
+                    if (intro.bottom > form.top + 1 || rect('.login-card').width > 479) errors.push('经典蓝应使用单列登录面板');
+                } else if (innerWidth <= 860 ? form.bottom > intro.top + 1 : intro.right > form.left + 1) {
                     errors.push('登录表单与介绍位置错误');
                 }
                 return errors;
@@ -66,8 +70,8 @@ async function checkLogin(page) {
 
 async function checkHeader(page) {
     await page.locator('.desktop-account').filter({hasText: '临时'}).waitFor();
-    await checkIcons(page, '.desktop-brand use, #page-home .home-shortcut-icon use');
-    assert.equal(await page.locator('#page-home .home-shortcut-icon use').count(), 6);
+    await checkIcons(page, '.desktop-brand svg, #page-home .home-shortcut-icon svg');
+    assert.equal(await page.locator('#page-home .home-shortcut-icon svg').count(), 6);
     assert.ok(await page.getByRole('link', {name:/URP.*教务助手/}).isVisible());
     for (const width of [1440, 1200, 1160, 1100, 1099, 769]) {
         await page.setViewportSize({width, height: 800});
@@ -107,14 +111,17 @@ async function checkDenseWeek(page) {
         await page.setViewportSize({width, height});
         const room = exam.getByText('文科楼 C102', {exact:true});
         await room.waitFor();
-        const bounds = await exam.boundingBox();
-        const location = await room.boundingBox();
-        assert.ok(location.y + location.height <= bounds.y + bounds.height + 1, width + 'px 考试地点越界');
-        if (width === 390) assert.match(await exam.innerText(), /26号座/);
+        for (const theme of ['workspace', 'classic']) {
+            await setTheme(page, theme);
+            const bounds = await exam.boundingBox();
+            const location = await room.boundingBox();
+            assert.ok(location.y + location.height <= bounds.y + bounds.height + 1, theme + '/' + width + 'px 考试地点越界');
+            if (width === 390) assert.match(await exam.innerText(), /26号座/);
+        }
     }
 }
 
-async function checkContrast(page, scheme) {
+async function checkContrast(page, scheme, theme) {
     const failures = await page.evaluate(() => {
         const css = getComputedStyle(document.documentElement);
         const luminance = name => {
@@ -136,7 +143,7 @@ async function checkContrast(page, scheme) {
             return (Math.max(a, b) + .05) / (Math.min(a, b) + .05) < minimum;
         });
     });
-    assert.deepEqual(failures, [], '清晰工作台对比度 ' + scheme);
+    assert.deepEqual(failures, [], theme + ' 对比度 ' + scheme);
 }
 
 async function checkAppearance(page) {
@@ -163,12 +170,35 @@ async function checkAppearance(page) {
                 getComputedStyle(document.documentElement).getPropertyValue('--ui-canvas').trim(),
             ]);
             assert.equal(meta, canvas, '浏览器主题色应跟随画布 ' + scheme + '/' + theme);
-            if (theme === 'workspace') await checkContrast(page, scheme);
+            if (theme === 'workspace' || theme === 'classic') {
+                await checkContrast(page, scheme, theme);
+                const classic = theme === 'classic';
+                const accent = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--ui-accent').trim());
+                assert.equal(accent, classic ? (scheme === 'dark' ? '#93c5fd' : '#2055a2') : (scheme === 'dark' ? '#f1f1ef' : '#20201f'));
+                const icon = await page.locator('link[rel=icon]').getAttribute('href');
+                assert.equal(icon.includes('urp-classic.svg'), classic);
+                assert.equal(await page.locator('.desktop-brand .classic-brand').isVisible(), classic);
+                assert.equal(await page.locator('.desktop-brand .urp-logo').isVisible(), !classic);
+                await checkIcons(page, '#page-home .home-shortcut-icon svg');
+            }
         }
     }
+    await page.locator('.appearance-option:has(input[value="classic"])').click();
     await page.keyboard.press('Escape');
     await page.locator('#appearance-dialog').waitFor({state:'hidden'});
     assert.ok(await trigger.evaluate(el => el === document.activeElement));
+    assert.equal(await page.evaluate(() => localStorage.getItem('urp_ui_template')), 'classic');
+    await page.reload();
+    await page.locator('#page-home .home-pro-group').waitFor();
+    assert.equal(await page.locator('html').getAttribute('data-ui-template'), 'classic');
+    assert.equal(await page.locator('html').getAttribute('data-color-scheme'), 'light');
+    await checkIcons(page, '#page-home .home-shortcut-icon svg');
+    await trigger.click();
+    assert.ok(await page.locator('input[name="ui-template"][value="classic"]').isChecked());
+    await page.locator('.appearance-option:has(input[value="workspace"])').click();
+    await page.locator('.appearance-close').click();
+    assert.equal(await page.evaluate(() => localStorage.getItem('urp_ui_template')), 'workspace');
+    await checkIcons(page, '.desktop-brand svg, #page-home .home-shortcut-icon svg');
 }
 
 (async () => {
@@ -200,6 +230,7 @@ async function checkAppearance(page) {
             return ok({data:{}, account:username, announcements:[], event:null});
         });
         await page.goto('https://urp.test/');
+        assert.equal(await page.locator('html').getAttribute('data-ui-template'), 'workspace');
         await checkLogin(page);
         guest = false;
         await page.reload();
@@ -207,7 +238,7 @@ async function checkAppearance(page) {
         await checkAppearance(page);
         await checkDenseWeek(page);
         assert.deepEqual(errors, []);
-        console.log(engine, '字标与功能图标、登录首屏、长学号、顶栏、五套外观、浏览器主题色与十节周表通过');
+        console.log(engine, '字标与功能图标、登录首屏、长学号、顶栏、六套外观、经典蓝恢复、浏览器主题色与十节周表通过');
     } finally {
         await browser.close();
     }

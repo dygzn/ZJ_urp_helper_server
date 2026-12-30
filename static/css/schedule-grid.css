@@ -328,4 +328,25 @@
             background: linear-gradient(var(--week-glaze), var(--week-glaze)), var(--glass-course-fill);
         }
     }
+
+/* 经典课表用整块课程底色，保留紧凑周表的文字和同节并排规则。 */
+:where(html[data-ui-template="classic"]) .schedule-week-panel .course-card { padding-block: 8px; border-radius: var(--ui-radius-sm); }
+:where(html[data-ui-template="classic"]) .schedule-week-panel .course-card-location { color: var(--ui-ink); font-weight: 400; }
+@supports (color: color-mix(in srgb, red, blue)) {
+    :where(html[data-ui-template="classic"]) .schedule-week-panel .course-card::before { opacity: 0; }
+    :where(html[data-ui-template="classic"]) .schedule-week-panel .course-card:where(:not(.schedule-exam-card)) {
+        --week-title: color-mix(in srgb, var(--week-color) 62%, var(--ui-ink));
+        --week-fill: color-mix(in srgb, var(--week-color) 11%, var(--ui-surface));
+        border-color: color-mix(in srgb, var(--week-color) 8%, transparent);
+    }
+    @media (prefers-contrast: more) {
+        :where(html[data-ui-template="classic"]) .schedule-week-panel .course-card { border-color: var(--week-title); }
+    }
+}
+@media (min-width: 1025px) and (min-height: 800px) {
+    :where(html[data-ui-template="classic"]) .schedule-week-panel .course-card { --course-gutter: 8px; }
+}
+@media (max-width: 380px), (max-height: 690px) {
+    :where(html[data-ui-template="classic"]) .schedule-week-panel .course-card { padding-block: 4px; }
+}
 }

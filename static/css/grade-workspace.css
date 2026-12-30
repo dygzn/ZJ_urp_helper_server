@@ -514,6 +514,27 @@
         -webkit-backdrop-filter: var(--glass-blur);
         backdrop-filter: var(--glass-blur);
     }
+
+/* 旧版汇总更紧凑，补考和本学期成绩沿用普通列表行。 */
+:where(html[data-ui-template="classic"]) .grade-workspace { max-width: 868px; }
+:where(html[data-ui-template="classic"]) :is(.gw-term, .gw-links) .ui-icon { display: none; }
+:where(html[data-ui-template="classic"]) .gw-sumitem { gap: 4px; }
+:where(html[data-ui-template="classic"]) .gw-sumitem strong { font-weight: 670; }
+:where(html[data-ui-template="classic"]) .gw-links { margin-top: 10px; border: 0; padding-inline: 0; background: none; }
+:where(html[data-ui-template="classic"]) .gw-line .gw-attention { padding: 0; background: transparent; }
+:where(html[data-ui-template="classic"]) .gw-table td { height: 47px; }
+@media (min-width: 361px) {
+    :where(html[data-ui-template="classic"]) .gw-sumitem strong { font-size: 24px; }
+}
+@media (min-width: 769px) {
+    :where(html[data-ui-template="classic"]) .gw-summary { padding-block: 20px; }
+    :where(html[data-ui-template="classic"]) .gw-summary .gw-sumitem { gap: 6px; }
+    :where(html[data-ui-template="classic"]) .gw-summary .gw-sumitem > span { font-size: 13px; }
+    :where(html[data-ui-template="classic"]) .gw-summary .gw-sumitem strong { font-size: 28px; }
+    :where(html[data-ui-template="classic"]) .gw-table td { height: 51px; }
+    :where(html[data-ui-template="classic"]) .gw-table td:first-child { font-weight: inherit; }
+    :where(html[data-ui-template="classic"]) .gw-table td:last-child:where(:not(.gw-wait)) { font-size: 17px; }
+}
 }
 
 @layer utilities {

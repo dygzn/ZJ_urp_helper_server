@@ -249,7 +249,7 @@ async function check(browser) {
     assert.equal(converted.name,preview.name);
     // WebKit's route interception omits binary file bodies for multipart fields.
     if (!process.env.PAPERS_WEBKIT_EXECUTABLE) assert.equal(await converted.text(),preview.pdf);
-    for (const theme of ['glass','paper','garden','clay','workspace']) {
+    for (const theme of ['classic','glass','paper','garden','clay','workspace']) {
         await page.evaluate(value => {
             localStorage.setItem('urp_ui_template', value);
             window.dispatchEvent(new StorageEvent('storage',{key:'urp_ui_template'}));

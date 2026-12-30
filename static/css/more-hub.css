@@ -564,6 +564,20 @@
             background: var(--glass-hover-fill);
         }
     }
+
+@media (max-width: 768px) {
+    :where(html[data-ui-template="classic"]) .mh-top { margin-bottom: 11px; }
+    :where(html[data-ui-template="classic"]) .mh-top h2 { font-size: 22px; }
+    :where(html[data-ui-template="classic"]) .mh-person { padding-block: 8px 14px; background: transparent; }
+    :where(html[data-ui-template="classic"]) .mh-person .mh-avatar { border-radius: var(--ui-radius); background: var(--ui-accent-soft); }
+    :where(html[data-ui-template="classic"]) .mh-member { background: color-mix(in srgb, var(--ui-accent-soft) 59%, transparent); }
+    :where(html[data-ui-template="classic"]) .mh-grid { gap: 8px; }
+    :where(html[data-ui-template="classic"]) .mh-grid .nav-icon { width: 22px; height: 22px; padding: 0; background: transparent; }
+    :where(html[data-ui-template="classic"]) .mh-grid .home-feature-badge { position: static; font-weight: 450; color: var(--ui-muted); }
+}
+@media (max-width: 324px) {
+    :where(html[data-ui-template="classic"]) .mh-grid .nav-icon { width: 19px; height: 19px; }
+}
 }
 
 @layer utilities {

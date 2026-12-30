@@ -169,12 +169,16 @@ async function check(browser, width, scheme, theme, full) {
             assert.equal(await page.locator('.phone-series [aria-pressed=true]').getAttribute('data-revenue'),'after_rewards');
         }
         const point=page.locator('#income-detail .plot-day').first();
+        // 鼠标停在最后一天时，方向键仍应只显示当前焦点日的提示。
+        if (width === 1440) await page.locator('#income-detail .plot-day').last().hover();
         await point.focus();
         await point.press('ArrowRight');
         await page.locator('#income-detail .plot-day:nth-child(2) .plot-tip').waitFor();
+        assert.equal(await page.locator('#income-detail .plot-tip:visible').count(), 1);
         await shot('plot-tip');
         await page.keyboard.press('Escape');
         await page.locator('#income-detail .plot-day:nth-child(2) .plot-tip').waitFor({state:'hidden'});
+        assert.equal(await page.locator('#income-detail .plot-tip:visible').count(), 0);
         await click('[data-revenue=amount]');
         assert.match(await page.locator('#income-trend').innerText(),/多 ¥102.00/);
         assert.match(await page.locator('#income-note').textContent(),/未扣返佣/);
@@ -295,6 +299,7 @@ async function check(browser, width, scheme, theme, full) {
     const browser = process.env.ADMIN_WEBKIT ? await webkit.launch({ executablePath: process.env.WEBKIT_EXECUTABLE }) : await chromium.launch({channel:'chrome',headless:true});
     try {
         for(const args of [[390,'light','workspace',true],[1440,'light','workspace',true],[320,'dark','glass',true],
+            [390,'dark','classic',false],[1440,'light','classic',false],
             [768,'dark','paper',false],[900,'light','garden',false],[901,'light','workspace',false],[1024,'dark','clay',false],[1100,'light','workspace',true]]){
             await check(browser,...args);
         }

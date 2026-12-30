@@ -15,7 +15,7 @@ const courses = [{ '未评课程': `面向复杂工程问题的跨学科课程�
     fs.mkdirSync(output, { recursive: true });
     const browser = await chromium.launch({ channel: 'chrome', headless: true });
     try {
-        for (const theme of ['workspace', 'glass', 'paper', 'garden', 'clay']) {
+        for (const theme of ['workspace', 'classic', 'glass', 'paper', 'garden', 'clay']) {
             for (const scheme of ['light', 'dark']) {
                 const width = scheme === 'light' ? 1440 : theme === 'workspace' ? 320 : 390;
                 const context = await browser.newContext({ colorScheme: scheme,
@@ -84,9 +84,17 @@ const courses = [{ '未评课程': `面向复杂工程问题的跨学科课程�
                 };
                 await intro.waitFor();
                 const icon = intro.locator('svg.evaluation-list-icon');
-                await icon.waitFor();
-                assert.equal(await icon.getAttribute('aria-hidden'), 'true');
-                await page.waitForFunction(() => document.querySelector('.evaluation-list-icon use')?.getBBox().width > 0);
+                const original = intro.locator('.classic-evaluation');
+                if (theme === 'classic') {
+                    await original.waitFor();
+                    await page.waitForFunction(() => document.querySelector('.classic-evaluation').naturalWidth > 0);
+                    assert.ok(await icon.isHidden());
+                } else {
+                    await icon.waitFor();
+                    assert.equal(await icon.getAttribute('aria-hidden'), 'true');
+                    await page.waitForFunction(() => document.querySelector('.evaluation-list-icon use')?.getBBox().width > 0);
+                    assert.ok(await original.isHidden());
+                }
                 assert.ok(await query.isVisible());
                 assert.ok(await oneClick.isVisible());
                 assert.match(await evaluation.innerText(), /默认好评[\s\S]*不可撤销/);

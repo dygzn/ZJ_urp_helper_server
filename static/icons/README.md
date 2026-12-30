@@ -4,6 +4,8 @@
 
 安装图标只导出 `#mark`，使用 `viewBox="-13 -14 90 90"`。底色为 `#20201f`，U 为白色，圆点为 `#e84a24`。180px 供 Apple 触屏图标使用，192px 与 512px 供 Web 应用清单使用。
 
+「经典蓝」保留原版的 `urp-classic.svg` 标签图标与站名标记，工具线稿放在同一份 `lucide.svg` 的 `classic-` 分组里。切换外观不修改已安装的应用图标。
+
 # Lucide SVG
 
 来源：https://lucide.dev / https://github.com/lucide-icons/lucide

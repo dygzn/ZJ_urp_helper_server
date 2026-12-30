@@ -755,6 +755,31 @@
         -webkit-backdrop-filter: none;
     }
 }
+
+/* 保留原来的按钮式分类，窄屏继续允许换行，避免藏住最后一个选项。 */
+:where(html[data-ui-template="classic"]) .cs-card:has(.cs-tabs:not([hidden])) { gap: 14px; padding-bottom: 16px; }
+:where(html[data-ui-template="classic"]) .cs-tabs { gap: 8px; padding-bottom: 2px; }
+:where(html[data-ui-template="classic"]) .cs-tab-btn {
+    padding: 8px 14px;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius-sm);
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+    font-weight: 500;
+}
+:where(html[data-ui-template="classic"]) .cs-tab-btn:hover { background: var(--ui-surface-soft); border-color: var(--ui-control-hover-line); }
+:where(html[data-ui-template="classic"]) .cs-tab-btn[aria-selected="true"] {
+    background: var(--ui-accent-soft);
+    border-color: var(--ui-accent);
+    color: var(--ui-accent);
+    font-weight: 650;
+}
+:where(html[data-ui-template="classic"]) .cs-tab-btn[aria-selected="true"]::after { content: none; }
+:where(html[data-ui-template="classic"]) .cs-server-filter { padding-top: 12px; }
+@media (max-width: 768px) {
+    :where(html[data-ui-template="classic"]) .cs-card:has(.cs-tabs:not([hidden])) { padding-bottom: 14px; }
+    :where(html[data-ui-template="classic"]) .cs-tab-btn { padding-inline: 8px; }
+}
 }
 
 @layer utilities {

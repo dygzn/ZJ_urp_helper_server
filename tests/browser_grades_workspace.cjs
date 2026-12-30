@@ -125,7 +125,7 @@ async function check(page) {
     assert.ok((await term.innerText()).includes(latest));
     assert.equal(requestsFor('current').length,0);
     assert.equal(requestsFor('exam_scores').length,0);
-    for (const theme of ['workspace','glass','paper','garden','clay']) {
+    for (const theme of ['workspace','classic','glass','paper','garden','clay']) {
         for (const scheme of ['light','dark']) {
             await page.evaluate(({theme,scheme}) => {
                 document.documentElement.dataset.uiTemplate = theme;
@@ -259,7 +259,7 @@ async function check(page) {
     assert.doesNotMatch(await record.textContent(),/补考课程|工程制图/);
     assert.doesNotMatch(await content.textContent(),/春季补考课程|仙林校区期末考试/);
     assert.equal(await page.evaluate(() => URP.store.getState()._examSessions),null);
-    console.log('成绩页通过学期与绩点联动、数字与文字排序、场次切换、零分与待发布、未通过和补考、提醒及五套主题明暗布局验证');
+    console.log('成绩页通过学期与绩点联动、数字与文字排序、场次切换、零分与待发布、未通过和补考、提醒及六套主题明暗布局验证');
 }
 
 const mobile = {viewport:{width:390,height:844},hasTouch:true};
