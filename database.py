@@ -445,6 +445,29 @@ def _create_grade_alert_schema(conn, db_type):
     ){suffix}''')
 
 
+def _create_webpage_schema(conn, db_type):
+    mysql = db_type == 'mysql'
+    primary_id = 'BIGINT AUTO_INCREMENT PRIMARY KEY' if mysql else 'INTEGER PRIMARY KEY AUTOINCREMENT'
+    html_type = 'MEDIUMTEXT' if mysql else 'TEXT'
+    category_column = "category VARCHAR(16) NOT NULL DEFAULT 'other'"
+    suffix = ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' if mysql else ''
+    conn.execute(f'''CREATE TABLE IF NOT EXISTS webpages (
+        id {primary_id},
+        title VARCHAR(60) NOT NULL,
+        description VARCHAR(200) NOT NULL,
+        {category_column},
+        filename VARCHAR(255) NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        published INTEGER NOT NULL DEFAULT 0 CHECK (published IN (0, 1)),
+        revision BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL,
+        html {html_type} NOT NULL
+    ){suffix}''')
+    if 'category' not in _table_columns(conn, 'webpages', db_type):
+        _exec_ignore(conn, f'ALTER TABLE webpages ADD COLUMN {category_column}')
+    _exec_ignore(conn, 'CREATE INDEX idx_webpages_published ON webpages(published, updated_at, id)')
+
+
 def _create_paper_schema(conn, db_type):
     mysql = db_type == 'mysql'
     primary_id = 'BIGINT AUTO_INCREMENT PRIMARY KEY' if mysql else 'INTEGER PRIMARY KEY AUTOINCREMENT'
@@ -1151,6 +1174,7 @@ def init_db(config_override=None, *, admin_username=None):
         _create_indexes(conn)
         _create_wechat_account_bindings(conn, db_config['type'])
         _create_lab_credentials(conn, db_config['type'])
+        _create_webpage_schema(conn, db_config['type'])
         _create_paper_schema(conn, db_config['type'])
         _create_lab_upload_tasks(conn, db_config['type'])
         suffix = ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' if db_config['type'] == 'mysql' else ''
@@ -1551,6 +1575,26 @@ def _check_paper_files(source):
     return used
 
 
+def _migrate_webpages(source, target, result):
+    # 每页可达 2 MiB，逐条复制并保留编号。冲突时回滚，避免覆盖目标库已更新的发布内容。
+    columns = _source_columns(source, 'webpages')
+    if not columns:
+        return
+    fields = 'id, title, description, filename, size_bytes, published, revision, updated_at, html'
+    # 旧库不含分类时省略该列，沿用目标表的默认分类。
+    if 'category' in columns:
+        fields += ', category'
+    placeholders = ', '.join('?' for _ in fields.split(','))
+    try:
+        count = 0
+        for row in source.execute(f'SELECT {fields} FROM webpages'):
+            target.execute(f'INSERT INTO webpages ({fields}) VALUES ({placeholders})', tuple(row))
+            count += 1
+        result['webpages'] = count
+    except Exception as exc:
+        raise ValueError('网页导入失败，请检查源数据及目标网页编号是否冲突') from exc
+
+
 def _migrate_paper_tables(source, target, result):
     """试卷、分块、举报的 ID 相互引用，不能用通用 REPLACE 合并不同来源的记录。"""
     tables = {
@@ -1684,6 +1728,7 @@ def migrate_sqlite_to_current_database(sqlite_path=None):
             # 导入与建表使用同一目标，长事务不占前台连接池的名额。
             with get_db({'database': db_config}) as target:
                 _migrate_chat_tables(source, target, result)
+                _migrate_webpages(source, target, result)
                 _migrate_paper_tables(source, target, result)
                 for table, columns in MIGRATION_TABLES.items():
                     try:

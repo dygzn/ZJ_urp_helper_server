@@ -280,10 +280,11 @@
     .mh-pair, .mh-access {
         position: relative;
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(0, 1fr);
     }
     .mh-pair { border-top: 1px solid var(--mh-divider); }
-    .mh-pair::after, .mh-access:has(button + button:not([hidden]))::after {
+    .mh-pair::after, .mh-access > :not(:first-child)::before {
         content: "";
         position: absolute;
         inset: 20% auto 20% 50%;
@@ -306,11 +307,15 @@
     .mh-pair .more-feature-top { grid-row: 1 / span 2; }
     .mh-app .mh-pair :is(.home-shortcut-icon, svg) { color: var(--ui-accent); width: 20px; height: 20px; }
     .mh-app .mh-pair .more-feature small { display: block; margin: 0; }
-    .mh-app .mh-access button { min-height: 55px; gap: 9px; }
-    .mh-access:has(button + button[hidden]) { grid-template-columns: minmax(0, 1fr); }
+    .mh-app .mh-access .more-row { position: relative; min-height: 55px; gap: 9px; }
+    .mh-access > :not(:first-child)::before { left: 0; }
     .mh-app .mh-access svg { width: 18px; height: 18px; }
+    @media (max-width: 455px) {
+        .mh-app .mh-access .more-row { gap: 6px; }
+        .mh-app .mh-access:has([data-install]:not([hidden])) .mh-go::after { display: none; }
+    }
     @media (hover: hover) {
-        .mh-app :is(.mh-row, .mh-tools .more-feature, .mh-access button, .announcement-trigger):hover {
+        .mh-app :is(.mh-row, .mh-tools .more-feature, .mh-access .more-row, .announcement-trigger):hover {
             background-color: var(--ui-accent-soft);
         }
         .mh-app .mh-account-link:hover { text-decoration: underline; }
@@ -330,9 +335,10 @@
         .mh-app .mh-account-link, .mh-app .mh-secondary { font-size: 12px; }
         .mh-app .mh-row, .mh-app .mobile-announcement-slot .announcement-trigger { font-size: 14px; }
         .mh-member .mh-grow { display: grid; gap: 1px; }
-        .mh-app .mh-tools .more-feature, .mh-app .mh-access button { font-size: 13px; }
+        .mh-app .mh-tools .more-feature, .mh-app .mh-access .more-row { font-size: 13px; }
         .mh-app .mh-pair .more-feature { column-gap: 7px; }
-        .mh-app .mh-access button { gap: 6px; }
+        .mh-app .mh-access .more-row { gap: 4px; }
+        .mh-app .mh-access svg { width: 16px; height: 16px; }
     }
     @media (max-width: 355px) {
         .mh-app .mh-grid .nav-icon { width: 28px; height: 28px; padding: 4px; }

@@ -3529,3 +3529,167 @@ border: 1px solid var(--admin-line) !important;
         :where(.urp-admin) .paper-modal footer button { padding-inline: 10px; font-size: 13px; }
     }
 }
+
+/* 网页体验。复用后台记录表与弹窗，预览只占用导航以外的空间。 */
+@layer components.workspace {
+    :where(.urp-admin) .webpage-library .report-heading { row-gap: 4px; }
+    :where(.urp-admin) .webpage-library .report-note { margin: 0; scroll-margin-top: 90px; }
+    :where(.urp-admin) .report-note.webpage-error { color: var(--ui-danger); }
+    :where(.urp-admin) .webpage-table small {
+        display: block;
+        margin-block-start: 3px;
+        font-size: 13px;
+        color: var(--ui-muted);
+    }
+    :where(.urp-admin) .webpage-table strong { font-size: 14px; }
+    :where(.urp-admin) .webpage-category {
+        display: inline-block;
+        max-width: 100%;
+        margin-inline-start: 8px;
+        color: var(--ui-muted);
+        font-size: 13px;
+    }
+    :where(.urp-admin) .webpage-published { color: var(--ui-success); }
+    :where(.urp-admin) .webpage-draft { color: var(--ui-muted); }
+    :where(.urp-admin) .webpage-actions {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px;
+    }
+    :where(.urp-admin) .webpage-actions button { padding-inline: 4px; }
+    :where(.urp-admin) .webpage-actions button:last-child { color: var(--ui-danger); }
+    :where(.urp-admin) .webpage-table tbody td:last-child { grid-template-columns: minmax(0, 1fr); }
+    :where(.urp-admin) .webpage-table td:last-child .admin-record-label { display: none; }
+    @media (min-width: 961px) {
+        :where(.urp-admin) .webpage-table th:nth-child(2) { width: 22%; }
+        :where(.urp-admin) .webpage-table th:nth-child(3) { width: 78px; }
+        :where(.urp-admin) .webpage-table th:nth-child(4) { width: 158px; }
+        :where(.urp-admin) .webpage-table :is(th:last-child,td:last-child) { width: 274px; }
+        :where(.urp-admin) .webpage-table td { vertical-align: middle; }
+    }
+    @media (max-width: 350px) {
+        :where(.urp-admin) .admin-content-views { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+
+    :where(.urp-admin) .webpage-modal .modal-content {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        padding: 0;
+        overflow-wrap: anywhere;
+        font-size: 14px;
+    }
+    :where(.urp-admin) .webpage-modal :is(header, footer) {
+        flex: none;
+        padding: 12px 20px;
+    }
+    :where(.urp-admin) .webpage-modal h2 { margin: 0; line-height: 44px; font-size: 20px; }
+    :where(.urp-admin) .webpage-modal p { margin: 0; }
+    :where(.urp-admin) .webpage-modal form > p { padding: 0 20px 16px; }
+    :where(.urp-admin) .webpage-modal [role="alert"] {
+        padding: 8px 20px;
+        font-size: 13px;
+        color: var(--ui-danger);
+        background: var(--ui-danger-soft);
+    }
+    :where(.urp-admin) .webpage-modal [role="alert"]:empty { display: none; }
+    :where(.urp-admin) .webpage-fields {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 0 20px 16px;
+    }
+    :where(.urp-admin) .webpage-fields p { color: var(--ui-muted); font-size: 13px; }
+    :where(.urp-admin) .webpage-fields .form-group { display: grid; gap: 6px; min-width: 0; margin: 0; }
+    :where(.urp-admin) .webpage-metadata {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 144px;
+        gap: 12px;
+    }
+    :where(.urp-admin) .webpage-fields label { margin: 0; }
+    :where(.urp-admin) .webpage-fields :is(input, select, textarea) {
+        width: 100%;
+        min-width: 0;
+        padding: 9px 12px;
+        scroll-margin-block: 30px 8px;
+    }
+    :where(.urp-admin) .webpage-fields textarea { resize: vertical; }
+    :where(.urp-admin) .webpage-category-picker { position: relative; }
+    :where(.urp-admin) .webpage-category-picker select {
+        -webkit-appearance: none;
+        appearance: none;
+        padding-inline-end: 34px;
+    }
+    :where(.urp-admin) .webpage-category-picker .desk-icon {
+        position: absolute;
+        inset-block: 0;
+        inset-inline-end: 10px;
+        margin-block: auto;
+        transform: rotate(90deg);
+        color: var(--ui-muted);
+        pointer-events: none;
+    }
+    :where(.urp-admin) .webpage-picker { position: relative; overflow: hidden; }
+    :where(.urp-admin) .webpage-picker:has(:disabled) { opacity: .55; }
+    :where(.urp-admin) .webpage-picker:focus-within {
+        outline: 2px solid var(--ui-accent);
+        outline-offset: 2px;
+    }
+    :where(.urp-admin) .webpage-picker input[type=file] {
+        position: absolute;
+        inset: 0;
+        padding: 0;
+        opacity: 0;
+        cursor: pointer;
+    }
+    :where(.urp-admin) :is(.webpage-selection, .webpage-modal footer) {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    :where(.urp-admin) .webpage-selection { flex-wrap: wrap; }
+    :where(.urp-admin) .webpage-selection p { flex: 1 1 7rem; }
+    :where(.urp-admin) .webpage-selection button { padding-inline: 10px; margin-inline-start: auto; }
+    :where(.urp-admin) .webpage-modal footer {
+        border-top: 1px solid var(--admin-line);
+        justify-content: flex-end;
+    }
+    :where(.urp-admin) .webpage-modal footer button { flex: none; }
+    @media (max-width: 620px) {
+        :where(.urp-admin) .webpage-fields :is(input, select, textarea) { font-size: 16px; }
+        :where(.urp-admin) .webpage-modal :is(header, footer, .webpage-fields, form > p) { padding-inline: 12px; }
+        :where(.urp-admin) .webpage-modal footer button { padding-inline: 12px; }
+    }
+    @media (max-width: 460px) {
+        :where(.urp-admin) .webpage-metadata { grid-template-columns: minmax(0, 1fr); }
+    }
+
+    :where(.urp-admin) .admin-content:has(.webpage-preview:not([hidden])) {
+        width: 100%;
+        padding-block-end: var(--dock-size, 0px);
+    }
+    :where(.urp-admin) .webpage-preview {
+        --preview-offset: calc(70px + env(safe-area-inset-top, 0px));
+        display: grid;
+        grid-template-rows: auto auto auto minmax(100px, 1fr);
+        grid-template-columns: minmax(0, 1fr);
+        height: max(220px, 100dvh - var(--preview-offset) - var(--dock-size, 0px));
+    }
+    :where(.urp-admin) .webpage-preview .icon-btn {
+        scroll-margin-block: var(--preview-offset) 0;
+        justify-self: start;
+        margin-inline: var(--desk-edge);
+    }
+    :where(.urp-admin) .webpage-preview h3 {
+        margin: 6px var(--desk-edge) 10px;
+        font-size: 16px;
+        overflow-wrap: anywhere;
+    }
+    :where(.urp-admin) .webpage-preview .report-note { margin: 0 var(--desk-edge); }
+    :where(.urp-admin) .webpage-preview .report-note:not(:empty) { margin-bottom: 10px; }
+    @media (max-width: 900px) {
+        :where(.urp-admin) .webpage-preview { --preview-offset: env(safe-area-inset-top, 0px); }
+    }
+}

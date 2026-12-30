@@ -180,6 +180,7 @@ const courseSelection = lazyPage('course-selection', () => import('./modules/cou
         'loadSelectedCourses', 'dropSelectedCourse'], ['unmountCourseSelection']);
 const { mountClassrooms } = lazyPage('classrooms', () => import('./modules/classrooms.js?v=20261229'), 'mountClassrooms');
 const { mountPapers } = lazyPage('papers', () => import('./modules/papers.js'), 'mountPapers');
+const { mountWebpages } = lazyPage('webpages', () => import('./modules/webpages.js'), 'mountWebpages');
 
 const domains = { auth, router, schedule: { ...scheduleGestures, ...schedule }, grades, home, exams, calendar, ui, navigation,
     announcements, miniapp, feedback, member, evaluation, service, lab, courseSelection, ad };
@@ -206,6 +207,7 @@ router.registerPage('evaluation', { mount: evaluation.mountEvaluation, unmount: 
 router.registerPage('service-status', { mount: service.mountService, unmount: service.unmountService });
 router.registerPage('classrooms', { mount: mountClassrooms });
 router.registerPage('papers', { mount: mountPapers });
+router.registerPage('webpages', { mount: mountWebpages });
 router.registerPage('feedback', { mount: feedback.mountFeedback, unmount: feedback.unmountFeedback });
 router.registerPage('member', { mount: member.mountMember, unmount: member.unmountMember });
 router.registerPage('lab', { mount: lab.mountLab, unmount: lab.unmountLab });

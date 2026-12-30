@@ -2,6 +2,7 @@
 <html lang="zh-CN" class="urp-root">
 <head>
     <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'none'">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <link rel="icon" type="image/svg+xml" href="{{ static_versioned('icons/urp.svg') }}" data-classic-href="{{ static_versioned('icons/urp-classic.svg') }}">
     <meta name="theme-color" content="#f7f7f6">
@@ -252,15 +253,17 @@
                     <div class="section-header">
                         <h2>内容与互动</h2>
                         <div class="button-group">
+                            <button type="button" class="btn-primary" id="admin-webpage-add" data-tools="webpages" aria-haspopup="dialog" hidden>上传网页</button>
                             <button type="button" class="btn-primary" data-tools="announcements" onclick="showCreateAnnouncementModal()" hidden>发布公告</button>
                             <button id="admin-chat-refresh" class="icon-btn" type="button" data-tools="chat" hidden><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-refresh-cw"></use></svg><span>刷新</span></button>
                             <button type="button" class="icon-btn" data-refresh-view><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-refresh-cw"></use></svg><span>刷新</span></button>
                         </div>
                     </div>
-                    <div class="admin-views" role="group" aria-label="内容与互动视图">
+                    <div class="admin-views admin-content-views" role="group" aria-label="内容与互动视图">
                         <button type="button" id="tab-feedback-button" data-admin-view="feedback" aria-pressed="true" aria-controls="tab-feedback">用户反馈</button>
                         <button type="button" id="tab-chat-button" data-admin-view="chat" aria-pressed="false" aria-controls="tab-chat">聊天室</button>
                         <button type="button" id="tab-papers-button" data-admin-view="papers" aria-pressed="false" aria-controls="tab-papers">试卷共享</button>
+                        <button type="button" id="tab-webpages-button" data-admin-view="webpages" aria-pressed="false" aria-controls="tab-webpages">网页体验</button>
                         <button type="button" id="tab-announcements-button" data-admin-view="announcements" aria-pressed="false" aria-controls="tab-announcements">公告管理</button>
                         <button type="button" id="tab-ad-stats-button" data-admin-view="ad-stats" aria-pressed="false" aria-controls="tab-ad-stats">广告管理</button>
                     </div>
@@ -370,6 +373,21 @@
                             <span id="admin-paper-page"></span>
                             <button type="button" id="admin-paper-next" class="btn-secondary">下一页</button>
                         </div>
+                    </section>
+                    <section id="tab-webpages" class="admin-view" aria-labelledby="tab-webpages-button" hidden>
+                        <div id="admin-webpage-library" class="webpage-library">
+                            <div class="report-heading">
+                                <p id="admin-webpage-status" class="report-note" role="status" tabindex="-1"></p>
+                                <span class="report-note">发布后，用户可从「更多 → 网页体验」打开网页。</span>
+                            </div>
+                            <div id="admin-webpage-list"></div>
+                        </div>
+                        <section id="admin-webpage-preview" class="webpage-preview" aria-labelledby="admin-webpage-preview-title" hidden>
+                            <button id="admin-webpage-back" type="button" class="icon-btn"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-arrow-left"></use></svg>返回网页列表</button>
+                            <h3 id="admin-webpage-preview-title"></h3>
+                            <p id="admin-webpage-preview-status" class="report-note" role="status"></p>
+                            <div id="admin-webpage-frame"></div>
+                        </section>
                     </section>
                     <section id="tab-announcements" class="admin-view" aria-labelledby="tab-announcements-button" hidden>
                         <p class="config-desc">发布站内通知，并维护已发布的内容。</p>
@@ -780,6 +798,55 @@
         </div>
     </div>
     <div id="overlay" class="overlay" onclick="adminHandleOverlayClick(event)"></div>
+    <div id="admin-webpage-modal" class="modal webpage-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="admin-webpage-heading">
+        <form class="modal-content" id="admin-webpage-form" novalidate>
+            <header>
+                <h2 id="admin-webpage-heading"></h2>
+                <button id="admin-webpage-close" type="button" class="modal-close">关闭</button>
+            </header>
+            <div class="webpage-fields" id="admin-webpage-fields">
+                <div class="form-group">
+                    <label for="admin-webpage-file" id="admin-webpage-file-label">网页文件</label>
+                    <p id="admin-webpage-requirements">只上传可信的单个 UTF-8 文件（.html 或 .htm，最大 2 MB）。网页不能联网或访问主站存储，请把样式、脚本和资源内嵌到文件中。</p>
+                    <div class="webpage-selection">
+                        <span class="btn-secondary webpage-picker">选择文件
+                            <input id="admin-webpage-file" type="file" accept=".html,.htm" aria-describedby="admin-webpage-requirements admin-webpage-note">
+                        </span>
+                        <p id="admin-webpage-filename" role="status"></p>
+                        <button id="admin-webpage-keep" type="button" class="btn-secondary" hidden>保留原文件</button>
+                    </div>
+                </div>
+                <div class="webpage-metadata">
+                    <div class="form-group">
+                        <label for="admin-webpage-title">网页标题</label>
+                        <input id="admin-webpage-title" type="text" required maxlength="60" autocomplete="off" placeholder="最多 60 字">
+                    </div>
+                    <div class="form-group">
+                        <label for="admin-webpage-category">网页分类（必选）</label>
+                        <div class="webpage-category-picker">
+                            <select id="admin-webpage-category" required autocomplete="off">
+                                <option value="">请选择分类</option>
+                            </select>
+                            <svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#admin-icon-chevron-right"></use></svg>
+                        </div>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label for="admin-webpage-description">简介（选填）</label>
+                    <textarea id="admin-webpage-description" rows="3" maxlength="200" placeholder="简要介绍网页的用途，最多 200 字"></textarea>
+                </div>
+                <p id="admin-webpage-note"></p>
+            </div>
+            <p id="admin-webpage-delete-note" hidden></p>
+            <p id="admin-webpage-message" role="alert"></p>
+            <footer>
+                <button id="admin-webpage-cancel" type="button" class="btn-secondary">取消</button>
+                <button id="admin-webpage-submit" type="submit" class="btn-primary">保存草稿</button>
+                <button id="admin-webpage-reload" type="button" class="btn-primary" hidden>刷新列表</button>
+            </footer>
+        </form>
+    </div>
+
     <script src="{{ static_versioned('js/service-status-ui.js') }}"></script>
     <script src="{{ static_versioned('js/ui-ux.js') }}"></script>
     <script src="{{ static_versioned('js/admin.js') }}"></script>
@@ -787,6 +854,7 @@
     <script src="{{ static_versioned('js/admin-forecast.js') }}"></script>
     <script src="{{ static_versioned('js/admin-chat.js') }}"></script>
     <script src="{{ static_versioned('js/admin-papers.js') }}"></script>
+    <script src="{{ static_versioned('js/admin-webpages.js') }}"></script>
     <script src="{{ static_versioned('js/admin-wechat.js') }}"></script>
     <script src="{{ static_versioned('js/admin-ad.js') }}"></script>
 </body>

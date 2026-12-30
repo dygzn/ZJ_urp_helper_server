@@ -38,6 +38,9 @@
 {% macro papers_icon() -%}
 {{ tool_icon('files') }}
 {%- endmacro %}
+{% macro webpage_icon() -%}
+<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="{{ static_versioned('icons/lucide.svg') }}#globe"/></svg>
+{%- endmacro %}
 {% macro resource_shortcuts(more=false) -%}
 {% set card = 'more-feature nav-item' if more else 'home-feature-card' %}
 {% set top = 'more-feature-top' if more else 'home-feature-top' %}
@@ -83,6 +86,7 @@
 <html lang="zh-CN" class="urp-root">
 <head>
     <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'none'">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <link rel="icon" type="image/svg+xml" href="{{ static_versioned('icons/urp.svg') }}" data-classic-href="{{ static_versioned('icons/urp-classic.svg') }}">
     <meta name="theme-color" content="#ffffff">
@@ -135,6 +139,9 @@
     <template data-page-styles="papers">
         <link rel="stylesheet" href="{{ static_versioned('css/papers.css') }}">
     </template>
+    <template data-page-styles="webpages">
+        <link rel="stylesheet" href="{{ static_versioned('css/webpages.css') }}">
+    </template>
     <template data-page-styles="feedback">
         <link rel="stylesheet" href="{{ static_versioned('css/feedback.css') }}">
     </template>
@@ -178,6 +185,8 @@
             <a href="/admin" class="nav-item" data-desktop-slot="more" data-admin-entry hidden>{{ admin_icon() }}<span>管理后台</span></a>
             <a href="#" class="nav-item" data-page="member" data-desktop-slot="member"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z" />
   <path d="M5 21h14" /></svg><span>会员权益</span></a>
+            <span class="sidebar-nav-group" aria-hidden="true">更多</span>
+            <a href="#page-webpages" class="nav-item" data-page="webpages" data-desktop-slot="more">{{ webpage_icon() }}<span>网页体验</span></a>
         </nav>
         <div class="sidebar-footer">
             <button id="sidebar-miniapp-trigger" class="miniapp-sidebar-trigger btn-secondary" type="button" onclick="openMiniAppDialog()" aria-haspopup="dialog" aria-controls="miniapp-dialog" disabled>微信小程序</button>
@@ -296,6 +305,7 @@
                             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
                             <span>添加到桌面</span>
                         </button>
+                        <a href="#page-webpages" class="nav-item more-row mh-go" data-page="webpages">{{ webpage_icon() }}<span>网页体验</span></a>
                     </div>
                     <a href="/admin" class="mh-group mh-row mh-go mh-admin" data-admin-entry hidden>{{ admin_icon() }}<span class="mh-grow"><b>管理后台</b></span><span class="mh-secondary">用户与系统设置</span></a>
                 </section>
@@ -724,6 +734,26 @@
                     </div>
                     <p class="service-pricing-note">可以先把要求发来问一下，只有你想不到没有我做不到。</p>
                 </div>
+            </div>
+
+            <div id="page-webpages" class="page" aria-labelledby="webpages-heading">
+                <div class="page-access-gate" data-page-access-gate hidden></div>
+                <section class="webpages">
+                    <header class="webpages-bar">
+                        <h2 id="webpages-heading">网页体验</h2>
+                        <button type="button" class="btn-secondary" id="webpages-refresh">{{ refresh_icon() }}刷新</button>
+                    </header>
+                    <div id="webpages-filters" class="webpages-filters" role="group" aria-label="按网页分类筛选" hidden></div>
+                    <p id="webpages-status" class="webpages-status" role="status" tabindex="-1"></p>
+                    <button id="webpages-retry" class="btn-secondary" type="button" hidden>重试</button>
+                    <ul id="webpages-list" class="webpages-list" aria-labelledby="webpages-heading"></ul>
+                    <p class="webpages-note">请勿在体验网页中输入密码、验证码等敏感信息。</p>
+                    <dialog id="webpage-viewer" class="webpage-viewer" aria-label="网页体验">
+                        <button type="button" class="webpage-home btn-secondary" title="返回首页，可拖动移位" autofocus>
+                            <span aria-hidden="true">←</span> 返回首页
+                        </button>
+                    </dialog>
+                </section>
             </div>
 
             <div id="page-papers" class="page" aria-labelledby="papers-heading">

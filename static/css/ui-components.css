@@ -5,6 +5,16 @@
     display: none;
 }
 
+/* 与独立网页一致，未设背景时用白底，让网页自身响应系统明暗偏好。 */
+.webpage-frame {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    color-scheme: light dark;
+    background: white;
+}
+
 /* Teaching evaluation: the query and its results share a single surface. */
 .evaluation-layout {
     --eval-inset: var(--ui-space-6);
@@ -3164,6 +3174,12 @@ background: var(--ui-accent-soft);
 :where(body.urp-app) :where(#desktop-nav-more):has(.nav-item.active) > summary {
 color: var(--ui-accent);
     border-color: var(--ui-accent);
+}
+
+:where(body.urp-app #desktop-nav-more) .desktop-menu-items {
+    max-height: calc(100dvh - 88px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
 }
 
 :where(body.urp-app) :where(#schedule-more) summary {

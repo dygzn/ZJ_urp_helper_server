@@ -99,6 +99,7 @@ function adminOpenModal(modal, initialFocusSelector = '') {
 function adminCloseModal(modal, restoreFocus = true, { force = false } = {}) {
     if (!modal) return true;
     if (modal.id === 'admin-paper-modal' && !AdminPapers.clearReview(force)) return false;
+    if (modal.id === 'admin-webpage-modal' && !AdminWebpages.clearEditor(force)) return false;
     if (modal.id === 'urp-lines-drawer' && !force && urpRoutingState.dirty) {
         if (!window.confirm('直连地址列表有未保存的修改，确定放弃并关闭吗？')) {
             return false;
@@ -319,6 +320,7 @@ window.addEventListener?.('storage', event => {
 
 window.addEventListener?.('pagehide', () => {
     if (adminView === 'papers') AdminPapers.unmount();
+    if (adminView === 'webpages') AdminWebpages.unmount();
     document.getElementById('admin-panel').style.display = 'none';
 });
 window.addEventListener?.('pageshow', event => {
@@ -337,6 +339,7 @@ function closeAdminSession(reason) {
     AdminOverview.stop();
     AdminForecast.stop();
     if (adminView === 'papers') AdminPapers.unmount();
+    if (adminView === 'webpages') AdminWebpages.unmount();
     adminSession = null;
     saveAdminKey(null);
     document.getElementById('admin-panel').style.display = 'none';
@@ -369,6 +372,7 @@ function switchTab(name, trigger = null) {
     }
     if (next !== 'chat') AdminChat.unmount();
     if (adminView === 'papers' && next !== 'papers') AdminPapers.unmount();
+    if (adminView === 'webpages' && next !== 'webpages') AdminWebpages.unmount();
     if (trigger || page === destination) overviewTrigger = trigger;
     if (next !== adminView) window.scrollTo({ top: 0, behavior: 'instant' });
     adminView = next;
@@ -415,6 +419,7 @@ function refreshAdminView() {
         case 'feedback': return loadAdminFeedbacks();
         case 'chat': return AdminChat.mount();
         case 'papers': return AdminPapers.refresh();
+        case 'webpages': return AdminWebpages.refresh();
         case 'announcements': return loadAnnouncements();
         case 'ad-stats': loadAdvertisement(); return loadAdStats();
         case 'payments': return AdminOverview.refresh('payments');

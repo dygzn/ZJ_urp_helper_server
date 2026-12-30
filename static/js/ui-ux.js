@@ -60,6 +60,11 @@
             description: '登录后即可下载已发布的试卷、上传试卷和查看审核进度。',
             button: '立即登录',
         },
+        webpages: {
+            title: '网页体验需要登录教务账号',
+            description: '登录后即可打开已发布的网页。',
+            button: '立即登录',
+        },
         member: {
             title: '会员购买需要登录教务账号',
             description: '登录后即可查看当前会员状态、订单及邀请返佣。',
