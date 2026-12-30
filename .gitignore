@@ -71,6 +71,8 @@ Thumbs.db
 !/tests/test_course_write_guard.py
 !/tests/test_course_selection_results.py
 !/tests/browser_course_writes.cjs
+!/tests/test_evaluation_text.js
+!/tests/test_evaluation_resume.py
 !/tests/test_home_events.js
 !/tests/browser_home_agenda.cjs
 !/tests/browser_workspace_layout.cjs

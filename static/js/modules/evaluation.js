@@ -3,8 +3,10 @@ import { checkLoginStatus, getDeviceId } from './auth.js';
 import { state } from './store.js';
 import { requestUiConfirmation, showUiToast } from './ui.js';
 const resources = pageResources('evaluation');
+let activeEvaluation = null;
 
 export function mountEvaluation() {
+    state.unevaluatedCoursesData = [];
     const resultDiv = document.getElementById('evaluation-result');
     resultDiv.className = 'evaluation-result';
     resultDiv.innerHTML = '';
@@ -39,92 +41,6 @@ function evaluationRows(courses) {
         </li>`).join('');
 }
 
-export async function doFullEvaluation() {
-    const operation = resources.capture();
-    const scope = resources.capture();
-    const resultDiv = document.getElementById('evaluation-result');
-    resultDiv.className = 'evaluation-result';
-    resultDiv.innerHTML = '<div class="loading">加载中...</div>';
-    await operation.wait(checkLoginStatus());
-    if (!scope.isActive()) return;
-    const btn = document.getElementById('do-eval-btn');
-    const originalLabel = btn.textContent;
-    const restoreButton = () => { btn.disabled = false; btn.textContent = originalLabel; };
-    const releaseButton = operation.addCleanup(restoreButton);
-    btn.disabled = true; btn.textContent = '评估中...';
-    resultDiv.className = 'evaluation-result';
-    resultDiv.innerHTML = '<div class="loading">正在查询未评估课程...</div>';
-
-    try {
-        const response = await operation.wait(resources.fetch('/api/unevaluated_courses', { headers: { 'X-Device-ID': getDeviceId() } }));
-        const data = await operation.wait(response.json());
-
-        if (!data.success) {
-            resultDiv.className = 'evaluation-result result-error';
-            resultDiv.textContent = data.message || '查询失败';
-            return;
-        }
-
-        if (!data.has_courses) {
-            showEvaluationMessage(resultDiv, data.message, true);
-            return;
-        }
-
-        resultDiv.innerHTML = `<ol class="evaluation-course-preview">${evaluationRows(data.courses)}</ol>
-            <div class="loading">正在提交评教...</div>`;
-
-        const evalResponse = await operation.wait(resources.fetch('/api/evaluation', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Device-ID': getDeviceId() }, body: JSON.stringify({ courses: data.courses }) }));
-        const evalData = await operation.wait(evalResponse.json());
-
-        if (evalData.success) {
-            state.unevaluatedCoursesData = [];
-            showEvaluationMessage(resultDiv, evalData.message || '评估成功');
-        } else {
-            resultDiv.className = 'evaluation-result result-error';
-            resultDiv.textContent = evalData.message || '评价失败';
-        }
-    } catch (error) {
-        if (error?.name === 'AbortError') return;
-        resultDiv.className = 'evaluation-result result-error';
-        resultDiv.textContent = '网络错误，请重试';
-    } finally {
-        releaseButton();
-        if (operation.isActive()) restoreButton();
-    }
-}
-
-export async function checkUnevaluatedCourses() {
-    const operation = resources.capture();
-    const scope = resources.capture();
-    const resultDiv = document.getElementById('evaluation-result');
-    resultDiv.className = 'evaluation-result';
-    resultDiv.innerHTML = '<div class="loading">加载中...</div>';
-    await operation.wait(checkLoginStatus());
-    if (!scope.isActive()) return;
-    resultDiv.className = 'evaluation-result';
-    resultDiv.innerHTML = '<div class="loading">正在查询未评估课程...</div>';
-    try {
-        const response = await operation.wait(resources.fetch('/api/unevaluated_courses', { headers: { 'X-Device-ID': getDeviceId() } }));
-        const data = await operation.wait(response.json());
-        if (data.success) {
-            if (data.has_courses) {
-                state.unevaluatedCoursesData = data.courses;
-                displayUnevaluatedCourses(data.courses);
-            } else {
-                state.unevaluatedCoursesData = [];
-                showEvaluationMessage(resultDiv, data.message, true);
-            }
-        } else {
-            resultDiv.className = 'evaluation-result result-error';
-            resultDiv.textContent = data.message || '查询失败';
-        }
-    } catch (error) {
-        if (error?.name === 'AbortError') return;
-        resultDiv.className = 'evaluation-result result-error';
-        resultDiv.textContent = '网络错误，请重试';
-    }
-}
-
 export function displayUnevaluatedCourses(courses) {
     const resultDiv = document.getElementById('evaluation-result');
     resultDiv.className = 'evaluation-result';
@@ -138,89 +54,122 @@ export function displayUnevaluatedCourses(courses) {
         </div>`;
 }
 
-export async function doEvaluation() {
+// 确认时保留触发按钮以便取消后恢复焦点，真正查询或提交时同步禁用两个入口。
+async function runEvaluation(mode) {
     const operation = resources.capture();
-    const scope = resources.capture();
-    await operation.wait(checkLoginStatus());
-    if (!scope.isActive()) return;
-    const resultDiv = document.getElementById('evaluation-result');
-    if (!state.unevaluatedCoursesData || state.unevaluatedCoursesData.length === 0) {
-        showUiToast('没有未评估的课程', 'info');
-        return;
-    }
-    const courses = [...state.unevaluatedCoursesData];
-    const confirmed = await operation.wait(requestUiConfirmation({
-        title: '确认完成评估',
-        message: `即将对列表中的 ${courses.length} 项待评课程提交默认好评，该操作不可撤销，是否继续？`,
-        confirmText: '提交评估',
-        danger: true,
-    }));
-    if (!confirmed || !scope.isActive()) return;
-    showConfirmedProgress(resultDiv, '正在提交评教...');
-    try {
-        const response = await operation.wait(resources.fetch('/api/evaluation', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Device-ID': getDeviceId() }, body: JSON.stringify({ courses }) }));
-        const data = await operation.wait(response.json());
-        if (data.success) {
-            state.unevaluatedCoursesData = [];
-            showEvaluationMessage(resultDiv, data.message || '评价完成');
-        } else {
-            resultDiv.className = 'evaluation-result result-error';
-            resultDiv.textContent = data.message || '评价失败';
+    if (!operation.isActive() || activeEvaluation) return;
+    activeEvaluation = operation;
+    const generation = state.academicCacheGeneration;
+    const username = state.currentUsername;
+    const current = () => operation.isActive() && generation === state.academicCacheGeneration
+        && state.currentUsername === username && !state.isGuestMode;
+    const query = document.getElementById('do-eval-btn');
+    const quick = document.getElementById('one-click-eval-btn');
+    const result = document.getElementById('evaluation-result');
+    const labels = [query.textContent, quick.textContent];
+    const restore = () => {
+        if (activeEvaluation !== operation) return;
+        activeEvaluation = null;
+        query.disabled = quick.disabled = false;
+        [query.textContent, quick.textContent] = labels;
+        if (operation.isActive() && !current()) {
+            result.className = 'evaluation-result';
+            result.innerHTML = '';
         }
-    } catch (error) {
-        if (error?.name === 'AbortError') return;
-        resultDiv.className = 'evaluation-result result-error';
-        resultDiv.textContent = '网络错误，请重试';
+    };
+    const detach = operation.addCleanup(restore);
+    const error = message => {
+        result.className = 'evaluation-result result-error';
+        result.textContent = message;
+    };
+    let submitted = false;
+    try {
+        let courses;
+        if (mode === 'listed') {
+            if (!state.unevaluatedCoursesData?.length) {
+                showUiToast('没有未评估的课程', 'info');
+                return;
+            }
+            courses = [...state.unevaluatedCoursesData];
+            await operation.wait(checkLoginStatus());
+            if (!current()) return;
+            const confirmed = await operation.wait(requestUiConfirmation({
+                title: '确认完成评估',
+                message: `即将对列表中的 ${courses.length} 项待评课程提交默认好评，该操作不可撤销，是否继续？`,
+                confirmText: '提交评估',
+                danger: true,
+            }));
+            if (!confirmed || !current()) return;
+        } else if (mode === 'quick') {
+            const confirmed = await operation.wait(requestUiConfirmation({
+                title: '确认一键评教',
+                message: '即将对本学期所有待评教师提交默认好评，该操作不可撤销，是否继续？',
+                confirmText: '继续评教',
+                danger: true,
+            }));
+            if (!confirmed || !current()) return;
+        }
+
+        const headers = { 'X-Device-ID': getDeviceId() };
+        if (username) headers['X-Academic-Account'] = encodeURIComponent(username);
+        query.disabled = quick.disabled = true;
+        state.unevaluatedCoursesData = [];
+        if (mode === 'quick') {
+            quick.textContent = '评教中...';
+            showConfirmedProgress(result, '加载中...');
+        } else if (mode === 'listed') {
+            showConfirmedProgress(result, '正在提交评教...');
+        } else {
+            if (mode === 'preview') query.textContent = '评估中...';
+            result.className = 'evaluation-result';
+            result.innerHTML = '<div class="loading">加载中...</div>';
+        }
+
+        if (mode !== 'listed') {
+            await operation.wait(checkLoginStatus());
+            if (!current()) return;
+            result.innerHTML = '<div class="loading">正在查询未评估课程...</div>';
+            const response = await operation.fetch('/api/unevaluated_courses', { headers });
+            const data = await response.json();
+            if (!current()) return;
+            if (!data.success) return error(data.message || '查询失败');
+            if (!data.has_courses) return showEvaluationMessage(result, data.message, true);
+            courses = data.courses;
+            if (!Array.isArray(courses) || !courses.length) return error('待评课程数据不完整，请重新查询。');
+            if (mode === 'query') {
+                state.unevaluatedCoursesData = courses;
+                displayUnevaluatedCourses(courses);
+                return;
+            }
+            const preview = mode === 'preview'
+                ? `<ol class="evaluation-course-preview">${evaluationRows(courses)}</ol>` : '';
+            result.innerHTML = preview + '<div class="loading">正在提交评教...</div>';
+        }
+
+        submitted = true;
+        const response = await operation.fetch('/api/evaluation', {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ courses }),
+        });
+        const data = await response.json();
+        if (!current()) return;
+        if (!data.success) return error(data.message || '无法确认评教结果，请重新查询待评课程。');
+        showEvaluationMessage(result, data.message || '评价完成');
+    } catch (cause) {
+        if (cause?.name === 'AbortError') {
+            if (!submitted && mode === 'listed') throw cause;
+            return;
+        }
+        if (current()) error(submitted ? '无法确认评教结果，请重新查询待评课程。' : '网络错误，请重试');
+    } finally {
+        detach();
+        restore();
     }
 }
 
-export async function oneClickEvaluation() {
-    const operation = resources.capture();
-    const scope = resources.capture();
-    const confirmed = await operation.wait(requestUiConfirmation({
-        title: '确认一键评教',
-        message: '即将对本学期所有待评教师提交默认好评，该操作不可撤销，是否继续？',
-        confirmText: '继续评教',
-        danger: true,
-    }));
-    if (!confirmed || !scope.isActive()) return;
-    const resultDiv = document.getElementById('evaluation-result');
-    const btn = document.getElementById('one-click-eval-btn');
-    const restoreButton = () => { btn.disabled = false; btn.textContent = '一键评教'; };
-    const releaseButton = operation.addCleanup(restoreButton);
-    btn.disabled = true; btn.textContent = '评教中...';
-    showConfirmedProgress(resultDiv, '加载中...');
-    try {
-        await operation.wait(checkLoginStatus());
-        if (!scope.isActive()) return;
-        resultDiv.innerHTML = '<div class="loading">正在查询未评估课程...</div>';
-        const response = await operation.wait(resources.fetch('/api/unevaluated_courses', { headers: { 'X-Device-ID': getDeviceId() } }));
-        const data = await operation.wait(response.json());
-        if (!data.success) {
-            resultDiv.className = 'evaluation-result result-error';
-            resultDiv.textContent = data.message || '查询失败';
-            btn.disabled = false; btn.textContent = '一键评教'; return;
-        }
-        if (!data.has_courses) {
-            showEvaluationMessage(resultDiv, data.message, true);
-            btn.disabled = false; btn.textContent = '一键评教'; return;
-        }
-        resultDiv.innerHTML = '<div class="loading">正在提交评教...</div>';
-        const evalResponse = await operation.wait(resources.fetch('/api/evaluation', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Device-ID': getDeviceId() }, body: JSON.stringify({ courses: data.courses }) }));
-        const evalData = await operation.wait(evalResponse.json());
-        if (evalData.success) {
-            state.unevaluatedCoursesData = [];
-            showEvaluationMessage(resultDiv, evalData.message || '评价完成');
-        } else {
-            resultDiv.className = 'evaluation-result result-error';
-            resultDiv.textContent = evalData.message || '评价失败';
-        }
-    } catch (error) {
-        if (error?.name === 'AbortError') return;
-        resultDiv.className = 'evaluation-result result-error';
-        resultDiv.textContent = '网络错误，请重试';
-    } finally {
-        releaseButton();
-        if (operation.isActive()) restoreButton();
-    }
-}
+export function checkUnevaluatedCourses() { return runEvaluation('query'); }
+export function doEvaluation() { return runEvaluation('listed'); }
+export function oneClickEvaluation() { return runEvaluation('quick'); }
+// 保留已有完整评教入口及其提交前预览。
+export function doFullEvaluation() { return runEvaluation('preview'); }

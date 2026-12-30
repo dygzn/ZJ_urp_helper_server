@@ -301,7 +301,7 @@ export function rememberBoundUsername(username, { syncStorage = true } = {}) {
                     const panel = document.getElementById(id);
                     if (panel) panel.innerHTML = '<div class="loading">加载中...</div>';
                 }
-                for (const id of ['withdraw-history', 'lab-list', 'lab-bg-tasks-list', 'evaluation-content']) {
+                for (const id of ['withdraw-history', 'lab-list', 'lab-bg-tasks-list', 'evaluation-result']) {
                     const panel = document.getElementById(id);
                     if (panel) panel.innerHTML = '';
                 }

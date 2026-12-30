@@ -19,7 +19,7 @@ from services.calendar_snapshot import calendar_version, complete_calendar_read,
 from services.config_service import get_config
 from services.urp_service import (
     get_urgent_event, get_schedule, get_exams, is_calendar_cache_stale, verified_exam_slots,
-    get_unevaluated_courses, do_evaluation,
+    get_unevaluated_courses, EvaluationBatch,
     get_semesters, get_grades_by_semester,
     get_failed_grades, get_gpa, get_current_semester_grades,
     get_latest_semester_grade_summary,
@@ -30,7 +30,7 @@ from services.urp_service import (
     drop_course_selection_course,
 )
 from services.config_service import get_current_urp_url
-from services.course_write_guard import academic_write_scope
+from services.course_write_guard import academic_write_scope, evaluation_lock
 
 data_bp = Blueprint('data', __name__)
 
@@ -716,8 +716,10 @@ def _academic_account_matches(user):
 
 
 @data_bp.route('/api/unevaluated_courses', methods=['GET'])
-@require_member_login('basic')
+@require_member_login('basic', verify_on_return=False)
 def api_unevaluated_courses(user):
+    if not _academic_account_matches(user):
+        return jsonify(success=False, message='账号已切换，请重新加载网页后再查询。'), 409
     try:
         courses = get_unevaluated_courses(user['username'])
         if courses is None:
@@ -737,19 +739,35 @@ def api_unevaluated_courses(user):
 
 
 @data_bp.route('/api/evaluation', methods=['POST'])
-@require_member_login('basic')
+@require_member('basic')
 def api_evaluation(user):
+    if not _academic_account_matches(user):
+        return jsonify(success=False, message='账号已切换，请重新加载网页并核对待评课程。'), 409
+    data = request.get_json(silent=True)
+    courses = data.get('courses') if isinstance(data, dict) else None
     try:
-        data = request.get_json()
-        courses_data = data.get('courses', [])
-        if not courses_data:
-            return jsonify({'success': False, 'message': '没有课程数据'})
-        success, message = do_evaluation(user['username'], courses_data)
-        return jsonify({'success': success, 'message': message})
-    except URPSessionExpiredError:
-        raise
-    except Exception as e:
-        return jsonify({'success': False, 'message': str(e)})
+        batch = EvaluationBatch(courses)
+    except ValueError as error:
+        return jsonify(success=False, message=str(error))
+
+    # 重登录及续办期间同样持锁，避免另一个页面在两次尝试之间启动第二个批次。
+    username = user['username']
+    try:
+        with evaluation_lock(username), academic_write_scope(user):
+            result = _run_with_urp_session(
+                user, get_current_urp_url(), lambda: batch.submit(username), verify_on_return=False,
+            )
+    except CourseSelectionInProgressError as error:
+        return jsonify(success=False, message=str(error), completed=0, total=len(courses)), 409
+    if isinstance(result, tuple):
+        success, message = result
+        payload = dict(success=success, message=message)
+    else:
+        # 登录失败时保留认证层的提示及可重试标记。
+        payload = result.get_json()
+    if batch.completed and not payload['success']:
+        payload['message'] = f"已完成 {batch.completed}/{len(courses)} 门课程。{payload['message']}"
+    return jsonify(**payload, completed=batch.completed, total=len(courses))
 
 
 _logger = logging.getLogger(__name__)

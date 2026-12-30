@@ -150,11 +150,20 @@ const courses = [{ '未评课程': `面向复杂工程问题的跨学科课程�
                 holdSubmit = true;
                 await confirm.click();
                 await resultNode.getByText('正在提交评教...', { exact: true }).waitFor();
+                assert.ok(await query.isDisabled());
+                assert.ok(await oneClick.isDisabled());
+                await page.evaluate(() => {
+                    document.getElementById('one-click-eval-btn').click();
+                    document.getElementById('do-eval-btn').click();
+                });
+                assert.ok(await modal.isHidden());
                 await shot('submitting');
                 assert.ok(releaseSubmit);
                 holdSubmit = false; releaseSubmit();
                 await assertMessage('success');
                 assert.deepEqual(posts, [{ courses }]);
+                assert.ok(await query.isEnabled());
+                assert.ok(await oneClick.isEnabled());
                 await shot('success');
                 result = { success: false, message };
                 await query.click();

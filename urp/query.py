@@ -11,7 +11,7 @@ from datetime import date
 import requests
 import urllib3
 from bs4 import BeautifulSoup
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 from urp.login import (
     URPSessionExpiredError,
@@ -40,6 +40,76 @@ _EVAL_HEADERS_BASE = {
     'Upgrade-Insecure-Requests': '1',
     'Priority': 'u=4',
 }
+
+
+def _evaluation_notices(soup):
+    """学校的错误提示可能位于正文，也可能仅通过脚本弹窗给出。"""
+    yield (soup.body or soup).get_text(' ', strip=True)
+    for script in soup.find_all('script'):
+        for match in re.finditer(r"""(?:^|;)\s*(?:window\.)?alert\s*\(\s*(['"])(.*?)\1\s*\)""",
+                                 script.string or ''):
+            yield match[2]
+
+
+def _evaluation_answers(html, identity):
+    """只接受当前问卷中可识别的评分项。数字隐藏字段、说明文字不能单独证明有问卷。"""
+    # HTML 解析器会自动补齐截断的表格或表单，不能发送这类不完整的问卷。
+    markup = re.sub(r'<!--.*?-->|<script\b[^>]*>.*?</script\s*>', '', html, flags=re.I | re.S)
+    for tag in ('table', 'form'):
+        if len(re.findall(fr'<{tag}\b', markup, re.I)) > len(re.findall(fr'</{tag}\s*>', markup, re.I)):
+            return None
+    soup = BeautifulSoup(html, 'html.parser')
+    notices = re.sub(r'\s+', '', ''.join(_evaluation_notices(soup)))
+    if re.search(r'维护中|(?:系统|正在)维护|请勿提交|问卷已失效|非教学评估时期|评估时间已过|没有可回答的问卷', notices):
+        return None
+    controls = soup.find_all(['input', 'textarea'], attrs={'name': True})
+    fields, choices = {}, {}
+    questionnaire = None
+    for control in controls:
+        if control.has_attr('disabled'):
+            continue
+        name, value = control['name'], control.get('value', '')
+        if name in identity and value and value != identity[name]:
+            return None
+        if not name.isdigit():
+            continue
+        kind = control.get('type', 'text').lower()
+        if kind not in ('radio', 'checkbox'):
+            fields[name] = value
+            continue
+        form = control.find_parent('form')
+        if choices and form is not questionnaire:
+            return None
+        if form and not choices:
+            questionnaire = form
+            action = urlsplit(form.get('action', ''))
+            if action.path and action.path.rsplit('/', 1)[-1] != 'jxpgXsAction.do':
+                return None
+            params = parse_qs(action.query, keep_blank_values=True)
+            if any(params.get(key, [value]) != [value] for key, value in {**identity, 'oper': 'wjpg'}.items()):
+                return None
+        if not form and not control.find_parent('table'):
+            return None
+        # 学校用 20_1、5_0.9 等值编码选项。某一题的选项可能跨多个表格行。
+        score = value.split('_', 1)[0]
+        if not re.fullmatch(r'\d+(?:\.\d+)?', score):
+            return None
+        choices.setdefault(name, []).append((float(score), value))
+    if not choices:
+        return None
+    for name, options in choices.items():
+        fields[name] = max(options, key=lambda pair: pair[0])[1]
+    return fields
+
+
+def _evaluation_confirmed(html):
+    """仅采信明确的评估回执，忽略脚本常量、注释、否定或相互矛盾的提示。"""
+    soup = BeautifulSoup(html, 'html.parser')
+    messages = list(_evaluation_notices(soup))
+    compact = re.sub(r'\s+', '', ' '.join(messages))
+    if re.search(r'失败|异常|错误|维护|非教学评估时期|评估时间已过|(?:未能?|没有|并非|不|无法)(?:成功)?(?:保存|提交|(?:教学)?评估)', compact):
+        return False
+    return any(re.fullmatch(r'\s*(?:教学)?评估成功\s*[。！!]*\s*', msg) for msg in messages)
 
 
 class GradePageError(RuntimeError):
@@ -637,121 +707,79 @@ class URP_query:
             headers={'Referer': f'{self.url}menu/menu.jsp'}, verify=False,
         )
         pg_lists = _response_text(response)
-
-        closed_markers = (
-            '\u975e\u6559\u5b66\u8bc4\u4f30\u65f6\u671f',
-            '\u8bc4\u4f30\u65f6\u95f4\u5df2\u8fc7',
-        )
+        closed_markers = ('非教学评估时期', '评估时间已过')
         text_candidates = [pg_lists]
         for encoding in ('utf-8', 'gbk', 'gb18030'):
             try:
-                text_candidates.append(response.content.decode(encoding))
+                text_candidates.append(getattr(response, 'content', b'').decode(encoding))
             except UnicodeDecodeError:
                 pass
         if any(marker in text for text in text_candidates for marker in closed_markers):
             return []
 
         soup = BeautifulSoup(pg_lists, 'html.parser')
-
         pg_list = []
+        recognized = False
         for tr in soup.find_all('tr'):
-            tds = tr.find_all('td')
-            if len(tds) >= 4 and tds[3].get_text(strip=True) == '否':
-                img_tag = tr.find('img')
-                if img_tag and 'name' in img_tag.attrs:
-                    parts = img_tag['name'].split('#@')
-                    if len(parts) >= 6:
-                        pg_list.append({
-                            "未评课程": parts[4],
-                            "教师": parts[2],
-                            "wjbm": parts[0],
-                            "bpr": parts[1],
-                            "pgnr": parts[5],
-                            "oper": "wjShow"
-                        })
+            tds = tr.find_all('td', recursive=False)
+            if len(tds) < 4:
+                continue
+            status = tds[3].get_text(strip=True)
+            if status == '是':
+                recognized = True
+            if status != '否':
+                continue
+            img_tag = tr.find('img', attrs={'name': re.compile('#@')})
+            parts = img_tag['name'].split('#@') if img_tag else []
+            if len(parts) < 6 or not all(parts[i].strip() for i in (0, 1, 5)):
+                raise ValueError('教务系统返回的待评问卷信息不完整。')
+            pg_list.append({
+                '未评课程': parts[4],
+                '教师': parts[2],
+                'wjbm': parts[0],
+                'bpr': parts[1],
+                'pgnr': parts[5],
+                'oper': 'wjShow',
+            })
+        if not pg_list and not recognized:
+            text = soup.get_text(strip=True)
+            if not re.search(r'没有待评课程|暂无待评课程|没有可评课程|无待评课程|没有可回答的问卷|已全部评(?:估|价)|共0条', text):
+                raise ValueError('无法识别待评列表。')
         return pg_list
 
-    def do_evaluation(self, pg_list):
+    def do_evaluation(self, pg_list, *, before_submit=None):
         url = f'{self.url}jxpgXsAction.do'
-        wjpg_url = f'{self.url}jxpgXsAction.do?oper=wjpg'
-        headers_show = {
-            **_EVAL_HEADERS_BASE,
-            'Host': self.url,
-            'Content-Length': '235',
-            'Origin': self.url,
-            'Referer': f'{self.url}jxpgXsAction.do?oper=listWj&yzxh={self.account}',
-        }
-        headers_submit = {
-            **_EVAL_HEADERS_BASE,
-            'Host': self.url,
-            'Origin': self.url,
-            'Referer': url,
-        }
+        headers = {**_EVAL_HEADERS_BASE, 'Origin': _http_origin(self.url)}
+        headers_show = {**headers, 'Referer': f'{url}?oper=listWj&yzxh={self.account}'}
+        headers_submit = {**headers, 'Referer': url}
 
         for course in pg_list:
-            wjbm, bpr, pgnr = course['wjbm'], course['bpr'], course['pgnr']
-            form_response = self._request('POST', url, data={'wjbm': wjbm, 'bpr': bpr, 'pgnr': pgnr, 'oper': 'wjShow'},
+            identity = {key: course[key] for key in ('wjbm', 'bpr', 'pgnr')}
+            form_response = self._request('POST', url, data={**identity, 'oper': 'wjShow'},
                                           headers=headers_show, verify=False)
-            wjshow_r = _response_text(form_response)
-            if '您没有可回答的问卷' in wjshow_r:
-                return False, '您没有可回答的问卷'
+            form_html = _response_text(form_response)
+            if '您没有可回答的问卷' in form_html:
+                return False, '您没有可回答的问卷，请重新查询待评课程。'
+            answers = _evaluation_answers(form_html, identity)
+            if not answers:
+                return False, '无法核对问卷内容，本项未提交。请重新查询待评课程。'
 
-            soup = BeautifulSoup(wjshow_r, 'html.parser')
-
-            # 动态解析题目 ID 和选项
-            evaluation_data = {
-                'wjbm': wjbm,
-                'bpr': bpr,
-                'pgnr': pgnr,
-                'xumanyzg': 'zg',
-                'wjbz': '',
-                'zgpj': ''
-            }
-
-            # 遍历所有 tr，按题目收集选项
-            question_options = {}  # {qid: [(name, value, score), ...]}
-            for tr in soup.find_all('tr'):
-                input_tags = tr.find_all('input')
-                qids_in_row = []
-
-                for inp in input_tags:
-                    name = inp.get('name', '')
-                    inp_type = inp.get('type', 'text')
-                    value = inp.get('value', '')
-
-                    if name.isdigit():
-                        if name not in qids_in_row:
-                            qids_in_row.append(name)
-                        if inp_type in ('radio', 'checkbox'):
-                            # 从 value 中提取分数，如 '20_1' → 20, '5_0.9' → 5
-                            try:
-                                score_part = value.split('_')[0]
-                                score = float(score_part)
-                            except (ValueError, IndexError):
-                                score = 0
-                            question_options.setdefault(name, []).append((name, value, score))
-
-                # 同一行内的题目，选最高分
-                for qid in qids_in_row:
-                    if qid in question_options and qid not in evaluation_data:
-                        opts = question_options[qid]
-                        if opts:
-                            best = max(opts, key=lambda x: x[2])
-                            evaluation_data[qid] = best[1]
-
-            # 处理未被 tr 行覆盖的题目（textarea、hidden、独立 radio 等）
-            for inp in soup.find_all(['input', 'textarea']):
-                name = inp.get('name', '')
-                if name.isdigit() and name not in evaluation_data:
-                    inp_type = inp.get('type', 'text')
-                    if inp_type == 'radio' and inp.get('checked'):
-                        evaluation_data[name] = inp.get('value', '')
-                    elif inp_type not in ('radio', 'checkbox'):
-                        evaluation_data[name] = inp.get('value', '')
-
-            r = _response_text(self._request('POST', wjpg_url, data=evaluation_data, headers=headers_submit, verify=False))
-            if '评估成功' not in r:
-                return False, '评价失败'
+            # 写入后遇到登录页、断连或跳转均不能重放。307/308 会自动再次发送 POST。
+            data = {**identity, 'xumanyzg': 'zg', 'wjbz': '', 'zgpj': '', **answers}
+            if before_submit is not None:
+                try:
+                    before_submit()
+                except ValueError as error:
+                    return False, str(error)
+            try:
+                response = self._request('POST', f'{url}?oper=wjpg', data=data,
+                                         headers=headers_submit, verify=False, allow_redirects=False)
+                confirmed = 200 <= getattr(response, 'status_code', 200) < 300 and _evaluation_confirmed(
+                    _response_text(response))
+            except requests.RequestException:
+                confirmed = False
+            if not confirmed:
+                return False, '无法确认本门课程是否提交成功，请重新查询待评课程。'
         return True, '评价成功'
 
     # ==================== 课表查询 ====================

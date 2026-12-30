@@ -1789,21 +1789,66 @@ def get_unevaluated_courses(username):
         return None
 
 
-def do_evaluation(username, courses_data):
-    """执行教务评价"""
-    try:
+def _evaluation_key(course):
+    if not isinstance(course, dict):
+        raise ValueError('课程数据无效，请重新查询待评课程。')
+    key = tuple(course.get(field) for field in ('wjbm', 'bpr', 'pgnr'))
+    if not all(isinstance(value, str) and value.strip() for value in key):
+        raise ValueError('课程数据无效，请重新查询待评课程。')
+    return key
+
+
+class EvaluationBatch:
+    """每次获得提交机会先核对待评名单，重登录后仅续办未确认的部分。"""
+
+    def __init__(self, courses):
+        if not isinstance(courses, list) or not courses:
+            raise ValueError('没有课程数据')
+        if len({_evaluation_key(c) for c in courses}) != len(courses):
+            raise ValueError('课程数据重复，请重新查询待评课程。')
+        self.courses = courses
+        self.completed = 0
+
+    def submit(self, username):
         from urp import URP_query
-        urp_url = get_current_urp_url()
-        urp = URP_query(urp_url, username)
-        success, message = urp.do_evaluation(courses_data)
-        if success:
-            return True, f"成功评价 {len(courses_data)} 门课程"
-        else:
-            return False, message
-    except URPSessionExpiredError:
-        raise
-    except Exception as e:
-        return False, f"评价失败: {str(e)}"
+        from services.evaluation_guard import EvaluationReceipts
+
+        try:
+            query = URP_query(get_current_urp_url(), username)
+            remaining = self.courses[self.completed:]
+            receipts = EvaluationReceipts(username)
+            # 另一个标签页可能刚完成提交。新出现的问卷不在本批确认范围内。
+            pending = {_evaluation_key(c) for c in query.check_evaluation()}
+            for course in remaining:
+                key = _evaluation_key(course)
+                if key not in pending:
+                    return False, '待评列表已变化，请重新查询待评课程。'
+                blocked = receipts.check(key)
+                if blocked:
+                    return False, blocked
+            for course in remaining:
+                key = _evaluation_key(course)
+                success, message = query.do_evaluation([course], before_submit=lambda key=key: receipts.begin(key))
+                receipts.finish(key, success)
+                if not success:
+                    return False, message
+                self.completed += 1
+            return True, f"成功评价 {self.completed} 门课程"
+        except URPSessionExpiredError:
+            raise
+        except Exception:
+            return False, '评教中断，请重新查询待评课程。'
+
+
+def do_evaluation(username, courses_data):
+    """执行教务评价。"""
+    from services.course_write_guard import evaluation_lock
+
+    try:
+        with evaluation_lock(username):
+            return EvaluationBatch(courses_data).submit(username)
+    except (ValueError, CourseSelectionInProgressError) as error:
+        return False, str(error)
 
 
 # ==================== 网上选课与退课 ====================

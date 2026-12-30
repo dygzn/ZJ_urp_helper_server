@@ -168,7 +168,7 @@ const member = lazyPage('member', () => import('./modules/member.js?v=3'), 'moun
 ], ['unmountMember']);
 // 保留反馈格式化、卡片和重试控件的同步调用，进入页面时才下载专用样式。
 const feedback = { ...feedbackPage, ...lazyPage('feedback', () => feedbackPage, 'mountFeedback') };
-const evaluation = lazyPage('evaluation', () => import('./modules/evaluation.js?v=20261228'),
+const evaluation = lazyPage('evaluation', () => import('./modules/evaluation.js?v=20261229'),
     'mountEvaluation', ['doFullEvaluation', 'checkUnevaluatedCourses', 'displayUnevaluatedCourses',
         'doEvaluation', 'oneClickEvaluation'], ['unmountEvaluation']);
 const { mountChat, unmountChat } = lazyPage('chat', () => import('./modules/chat.js?v=3'),
