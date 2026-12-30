@@ -3,7 +3,11 @@ import { createSnowballs } from './snowballs.js';
 
 const START = 30, FULL = 300, SNOWMAN = 180; // 当前页面的前台秒数
 const clamp = value => Math.max(0, Math.min(1, value));
-const depth = seconds => clamp((seconds - START) / (FULL - START)) ** .72;
+function depth(seconds, mobile) {
+    const progress = clamp((seconds - START) / (FULL - START));
+    // 手机上先形成能看清轮廓的薄雪，随后放慢，仍在第 5 分钟达到上限。
+    return mobile ? Math.log1p(progress * 90) / Math.log(91) : progress ** .72;
+}
 const figure = seconds => clamp((seconds - SNOWMAN) / 75);
 const { sin, cos, PI, random } = Math;
 const light = { sky: '#719cc5', shade: '#84aace', ice: '#d2e6f8', base: '#bad6ed', snow: '#fff' };
@@ -64,25 +68,30 @@ function drawSnowman(ctx, x, floor, amount, colors, scale = 1) {
 }
 
 // 每两像素一个采样点。每点独立记录扫开的时刻，约五秒后重新落满。
-function placeBank(bank, left, floor, width, ledge = false) {
-    if (bank?.width === width) {
+function placeBank(bank, left, floor, width, { mobile, ledge = false, clearance = 28 }) {
+    if (bank?.width === width && bank.mobile === mobile && bank.clearance === clearance) {
         bank.left = left;
         bank.floor = floor;
         return bank;
     }
     const count = Math.ceil(width / 2) + 1;
     const profile = new Float32Array(count);
-    const swept = new Float32Array(count).fill(-5);
+    const swept = bank?.width === width ? bank.swept : new Float32Array(count).fill(-5);
+    const peak = ledge ? 10 : 26;
+    const limit = Math.max(0, Math.min(peak, clearance - 1));
+    // 受限的底栏空隙中按比例保留雪堆起伏，避免所有波峰都被裁成直线。
+    const base = Math.min(ledge ? 3.5 : 7, limit * .6);
     for (let i = 0; i < count; i++) {
         const t = i / (count - 1), x = t * width;
         const wave = .08 * sin(x * .065) + .04 * sin(x * .137) + .02 * cos(x * .35);
-        const height = ledge
-            ? 10 * (.53 + .17 * cos(10 * t) + .12 * sin(19 * t) + wave)
-            : 26 * Math.max(.23, .47 + .17 * cos(2 * PI * t) + .1 * cos(23 * t) + .1 * cos(8 * t) + wave);
+        const shape = ledge
+            ? .53 + .17 * cos(10 * t) + .12 * sin(19 * t) + wave
+            : Math.max(.23, .47 + .17 * cos(2 * PI * t) + .1 * cos(23 * t) + .1 * cos(8 * t) + wave);
+        const height = mobile ? base + (limit - base) * clamp(shape) : peak * shape;
         const edge = left ? Math.min(1, x / 24, (width - x) / 24) : 1;
         profile[i] = height * edge * (2 - edge);
     }
-    return { left, floor, width, profile, swept, clearance: ledge ? 16 : 28 };
+    return { left, floor, width, profile, swept, mobile, clearance };
 }
 
 function snowHeight(bank, i, amount, seconds) {
@@ -168,7 +177,7 @@ function measureContent(page, floor, width) {
             for (const rect of range.getClientRects()) protect(rect);
             return;
         }
-        if (node.nodeType !== Node.ELEMENT_NODE || node.hidden) return;
+        if (node.nodeType !== Node.ELEMENT_NODE || node.hidden || node.classList.contains('chat-sr-only')) return;
         const rect = node.getBoundingClientRect();
         if (rect.bottom < 0 || rect.top >= floor || rect.right < 0 || rect.left >= width) return;
         if (!rect.width && !rect.height && getComputedStyle(node).display === 'none') return;
@@ -198,7 +207,7 @@ export function mountSnowfall() {
     const nav = document.getElementById('mobile-bottom-nav');
     const { body } = document;
     let page, frame, lastFrame, dirty = true, colors, mask, snowmanX, obstacles, bounds;
-    let width, height, ground, ledge, brush, flakes = [], dust = [], nextScan = 0;
+    let width, height, mobile, ground, ledge, brush, flakes = [], dust = [], nextScan = 0;
     let seconds = 0, melting = 0, previousDepth = 0, previousFigure = 0;
     body.append(canvas);
 
@@ -208,6 +217,7 @@ export function mountSnowfall() {
         colors = root.dataset.colorScheme === 'dark' ? dark : light;
         width = Math.max(1, canvas.clientWidth);
         height = Math.max(1, canvas.clientHeight);
+        mobile = width <= 768;
         const ratio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(2400000 / (width * height)));
         const w = Math.round(width * ratio), h = Math.round(height * ratio);
         if (canvas.width !== w || canvas.height !== h) {
@@ -221,29 +231,37 @@ export function mountSnowfall() {
         const floor = bar.height ? bar.top : height;
         // 玻璃导航与画布两侧有留白，雪沿胶囊上沿收口。
         const inset = bar.left > 0 ? Math.min(bar.left + 19, width / 4) : 0;
-        ground = placeBank(ground, inset, floor, width - inset * 2);
-        // 不让扫雪范围伸入按周、按天的横滑区或聊天输入栏。
-        ground.clearance = 28;
+        // 聊天表单外框与底栏相接，输入控件下方的内边距仍能积雪。
+        let clearance = 28;
         for (const target of page.querySelectorAll('.schedule-swipe-viewport, .agenda-pages, .chat-composer')) {
             const bounds = target.getBoundingClientRect();
-            if (bounds.height) ground.clearance = Math.min(ground.clearance, floor - bounds.bottom);
+            if (!bounds.height) continue;
+            const padding = bar.height && target.matches('.chat-composer')
+                ? parseFloat(getComputedStyle(target).paddingBottom) : 0;
+            clearance = Math.min(clearance, floor - bounds.bottom + padding);
         }
+        ground = placeBank(ground, inset, floor, width - inset * 2, { mobile, clearance });
         const card = page.querySelector('.home-day-plan, .home-state-empty')?.getBoundingClientRect();
-        ledge = card?.width > 32 ? placeBank(ledge, card.left + 9, card.top + 1, card.width - 18, true) : null;
+        ledge = card?.width > 32
+            ? placeBank(ledge, card.left + 9, card.top + 1, card.width - 18, { mobile, ledge: true, clearance: 16 }) : null;
         ({ mask, snowmanX, obstacles } = measureContent(page, floor, width));
         if (ground.clearance < 28) snowmanX = null;
+        // 手机底部的通栏入口可能不给雪球留下任何横向空位。让球落在入口上沿，保留入口的触控区域。
+        const shelf = mobile && obstacles.find(rect => rect.top > floor - 128 && rect.bottom > floor - 44
+            && rect.left <= inset + 22 && rect.right >= width - inset - 22);
         bounds = {
             left: inset, right: width - inset, top: Math.max(0, document.querySelector('.header').getBoundingClientRect().bottom),
             floorAt(x) {
+                if (shelf) return shelf.top - 1;
                 const index = Math.round(clamp((x - inset) / ground.width) * (ground.profile.length - 1));
-                return floor - snowHeight(ground, index, depth(seconds), seconds);
+                return floor - snowHeight(ground, index, depth(seconds, mobile), seconds);
             },
         };
     }
 
     function draw(dt) {
         if (dirty && performance.now() >= nextScan) measure();
-        const amount = Math.max(depth(seconds), previousDepth * melting);
+        const amount = Math.max(depth(seconds, mobile), previousDepth * melting);
         const floor = ground.floor;
         world.step(dt, bounds);
         snowballs.render(obstacles, brush?.ball, bounds);
@@ -318,7 +336,7 @@ export function mountSnowfall() {
             ? document.querySelector('.login-page.active') : document.querySelector('.page.active');
         if (current !== page) {
             page = current;
-            previousDepth = depth(seconds);
+            previousDepth = depth(seconds, mobile);
             previousFigure = figure(seconds);
             melting = 1;
             seconds = 0;
@@ -370,7 +388,7 @@ export function mountSnowfall() {
         brush.x = x;
         const from = Math.min(start, x) - bank.left, to = Math.max(start, x) - bank.left;
         const step = bank.width / (bank.swept.length - 1);
-        const amount = depth(seconds);
+        const amount = depth(seconds, mobile);
         for (let i = Math.max(0, Math.floor((from - 23) / step)); i < bank.swept.length && i * step < to + 23; i++) {
             const gap = Math.max(from - i * step, i * step - to, 0);
             const before = snowHeight(bank, i, amount, seconds);
@@ -406,6 +424,7 @@ export function mountSnowfall() {
     scope.listen(document, 'scroll', () => { dirty = true; }, passive);
     scope.listen(document, 'animationend', event => { if (event.target === page) invalidate(); });
     scope.listen(window, 'resize', invalidate);
+    scope.listen(window.visualViewport, 'resize', invalidate);
     scope.listen(window, 'blur', cancelGesture);
     scope.listen(document, 'visibilitychange', sync);
     scope.listen(document, 'close', sync, true);
@@ -418,6 +437,7 @@ export function mountSnowfall() {
         views.observe(el, { attributeFilter: ['class', 'open'] });
     }
     const resize = scope.observe(new ResizeObserver(invalidate));
+    resize.observe(canvas);
     resize.observe(nav);
     resize.observe(document.getElementById('main-content'));
     sync();

@@ -1,9 +1,15 @@
 // 真实首页模板，模拟账号与接口，不连接教务系统。可用 SNOW_OUTPUT 指定截图目录。
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 const { chromium, webkit } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const { renderedIndex } = require('./browser_schedule_actions.cjs');
 const root = path.resolve(__dirname, '..');
+const renderedIndex = execFileSync(process.env.URP_PYTHON || path.join(root, '.venv/bin/python'), ['-c', `
+from jinja2 import Environment, FileSystemLoader
+env = Environment(loader=FileSystemLoader('templates'), autoescape=True)
+env.globals['static_versioned'] = lambda file: '/static/' + file
+print(env.get_template('index.html').render(ad={'enabled': False}, chat_enabled=True))
+`], { cwd: root, encoding: 'utf8' });
 
 async function offline(route) {
     const { origin, pathname } = new URL(route.request().url());
@@ -11,6 +17,11 @@ async function offline(route) {
     if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: renderedIndex });
     if (pathname.startsWith('/static/')) return route.fulfill({ path: path.join(root, pathname) });
     if (!pathname.startsWith('/api/')) return route.fulfill({ status: 204 });
+    if (pathname.startsWith('/api/chat/')) return route.fulfill({ json: { success: true, data: {
+        enabled: true, settings: { enabled: true, max_length: 500, max_lines: 12 },
+        viewer: { viewer_key: 'demo', mute: { active: false } }, context: 'offline',
+        messages: [], latest_id: 0, next_after_id: 0, history_version: 1,
+    } } });
     const course = { title: '高等数学', location: '第一教学楼 302', time: '10:10-11:45', countdown: 580 };
     const event = { upcoming: [course, { title: '大学英语', location: '文科楼 206', time: '14:00-15:35' }] };
     const data = pathname === '/api/schedule' ? { semester_start: '2026-11-30', exams: [],
@@ -128,6 +139,8 @@ async function sweep(page, canvas, floor, before, onSnowball) {
         else {
             const ball = balls(page).first();
             const start = await center(ball);
+            const chatLink = await page.locator('#home-chat-entry').boundingBox();
+            assert.ok(start.y < chatLink.y, '底栏空隙不足时，雪球应落在通栏入口上沿');
             await touch('touchStart', start.x, start.y);
             await touch('touchMove', start.x, floor - 120);
             await page.clock.runFor(100);
@@ -207,9 +220,29 @@ async function check(browser, mobile) {
             await page.clock.fastForward(250);
             assert.ok((await sample(canvas, floor)).swept < 1, '后台停留时间不计入积雪');
         }
-        await page.clock.fastForward(105000);
+        await page.clock.fastForward(45000);
+        const minute = await sample(canvas, floor);
+        if (mobile) {
+            const top = (await page.locator('.home-day-plan').boundingBox()).y;
+            const ledge = await sample(canvas, top + 1);
+            await capture('mobile-minute');
+            assert.ok(minute.swept >= 5 && ledge.swept >= 3,
+                `手机停留一分钟后雪层应能与细分隔线区分，底栏中央 ${minute.swept.toFixed(1)}px，卡沿 ${ledge.swept.toFixed(1)}px`);
+            await page.setViewportSize({ width: 390, height: 744 });
+            // 等浏览器实际发出尺寸变化并重新绘制，避免只快进脚本时钟。
+            await page.waitForFunction(() => {
+                const canvas = document.querySelector('.snowfall-canvas');
+                return canvas.clientHeight === innerHeight && canvas.height === canvas.clientHeight * 2;
+            });
+            const movedTop = (await page.locator('#mobile-bottom-nav').boundingBox()).y;
+            assert.ok((await sample(canvas, movedTop)).swept >= 5, '可用高度变化后积雪要跟住底栏且不重新计时');
+            await page.setViewportSize(viewport);
+            await page.waitForFunction(h => document.querySelector('.snowfall-canvas').height === h * 2, viewport.height);
+        }
+        await page.clock.fastForward(60000);
         const partial = await sample(canvas, floor);
-        assert.ok(partial.swept > 1 && !partial.red, '两分钟时应有积雪，尚无雪人');
+        assert.ok(partial.swept > minute.swept + 1 && !partial.red, '一至两分钟之间雪层继续增厚，尚无雪人');
+        if (mobile) await capture('mobile-two-minutes');
         await page.clock.fastForward(75000);
         if (mobile) await capture('first-snowman');
         assert.ok((await sample(canvas, floor)).red > 5, '三分钟后雪人的红帽开始露出');
@@ -219,6 +252,15 @@ async function check(browser, mobile) {
         await capture(mobile ? 'mobile' : 'desktop');
         if (mobile) {
             await sweep(page, canvas, floor, full, touch => mergeWithTouch(page, canvas, floor, touch, capture));
+            await page.locator('#more-chat-entry').tap();
+            await page.locator('#chat-composer').waitFor();
+            await page.clock.fastForward(60000);
+            const row = await page.locator('.chat-compose-row').boundingBox();
+            await capture('chat-minute');
+            const chat = await sample(canvas, floor);
+            assert.ok(chat.swept >= 3 && chat.swept < floor - row.y - row.height,
+                `手机聊天输入框下的空隙应有积雪，实际 ${chat.swept.toFixed(1)}px`);
+            await page.locator('#mobile-nav-more').tap();
             await page.locator('#more-appearance-trigger').tap();
             assert.equal(await toggle.isChecked(), true);
             await capture('appearance');
@@ -235,7 +277,9 @@ async function check(browser, mobile) {
             await sweep(page, canvas, glassTop, glass);
             await page.locator('#mobile-nav-schedule').tap();
             await page.locator('.is-current .course-card').first().waitFor();
-            await page.clock.fastForward(310000);
+            await page.clock.fastForward(60000);
+            assert.ok((await sample(canvas, glassTop)).swept >= 3, '课表底边的一分钟积雪应可见');
+            await page.clock.fastForward(250000);
             const grid = await page.locator('.schedule-swipe-viewport').boundingBox();
             const onTable = await sample(canvas, grid.y + grid.height);
             assert.ok(onTable.swept < 1 && !onTable.red, '雪堆不得侵入课表横滑区');
