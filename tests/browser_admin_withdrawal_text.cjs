@@ -22,17 +22,23 @@ const row = { id: 7, username: `offline-student`, real_name: `离线姓名 ${mar
                 const width = scheme === 'light' ? 1440 : 320;
                 const context = await browser.newContext({ colorScheme: scheme, reducedMotion: 'reduce', viewport: { width, height: 900 } });
                 await context.addInitScript(theme => localStorage.setItem('urp_ui_template', theme), theme);
-                const posts = [], errors = [];
+                const posts = [], errors = [], reads = [];
                 let result = { success: true, data: [row] }, hold, release;
                 await context.route('**/*', async route => {
                     const request = route.request();
-                    const pathname = new URL(request.url()).pathname;
+                    const url = new URL(request.url());
+                    const pathname = url.pathname;
+                    if (url.origin !== 'http://urp.test') return route.abort();
                     if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
                     if (pathname.startsWith('/static/')) return route.fulfill({ path: root + pathname });
                     assert.equal(request.headers()['x-admin-key'], 'offline-review-key');
                     if (pathname === '/api/admin/withdrawals') {
+                        assert.equal(request.method(), 'GET');
+                        const query = Object.fromEntries(url.searchParams);
+                        assert.equal(query.page_size, '20');
+                        reads.push(query);
                         if (hold) await new Promise(resolve => { release = resolve; });
-                        return route.fulfill({ json: result });
+                        return route.fulfill({ json: typeof result === 'function' ? result(query) : result });
                     }
                     if (/\/api\/admin\/withdrawals\/7\/(approve|reject)$/.test(pathname)) {
                         posts.push({ pathname, method: request.method() });
@@ -61,8 +67,11 @@ const row = { id: 7, username: `offline-student`, real_name: `离线姓名 ${mar
                 await shot('loading');
                 assert.ok(release); hold = false; release();
                 await list.locator('.withdraw-payee').waitFor();
+                assert.deepEqual(reads, [{ status: 'all', page_size: '20' }]);
+                const summary = page.locator('#withdrawal-summary');
+                const retry = page.locator('#withdrawal-retry');
                 const safe = async () => {
-                    assert.equal(await list.locator('img,svg,script,iframe').count(), 0);
+                    assert.equal(await page.locator('#tab-withdrawals img, #tab-withdrawals svg, #tab-withdrawals script, #tab-withdrawals iframe').count(), 0);
                     assert.equal(await page.evaluate(() => Boolean(window.withdrawalInjected)), false);
                     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
                 };
@@ -84,19 +93,74 @@ const row = { id: 7, username: `offline-student`, real_name: `离线姓名 ${mar
                 page.once('dialog', dialog => dialog.accept());
                 await reject.click();
                 await page.getByRole('status').getByText('提现申请已拒绝', { exact: true }).waitFor();
+                await page.locator('#withdrawals-list[aria-busy="false"]').waitFor();
                 assert.deepEqual(posts, [{ pathname: '/api/admin/withdrawals/7/approve', method: 'POST' },
                     { pathname: '/api/admin/withdrawals/7/reject', method: 'POST' }]);
                 const refresh = page.locator('#tab-finance .section-header').getByRole('button', { name: '刷新', exact: true });
                 result = { success: false, message: `离线错误 ${markup}` };
                 await refresh.click();
-                await page.waitForFunction(message => document.querySelector('#withdrawals-list').textContent === message, result.message);
+                await retry.waitFor();
+                assert.ok((await summary.textContent()).includes(result.message));
+                assert.equal(await list.locator('.withdraw-payee').textContent(), row.real_name);
                 await safe();
                 await shot('error');
                 result = { success: true, data: [] };
-                await refresh.click();
+                await retry.click();
                 await list.getByText('暂无符合条件的提现申请', { exact: true }).waitFor();
+                assert.equal(await summary.textContent(), '共 0 笔申请 · 第 1 页');
+                assert.ok(await summary.evaluate(node => node === document.activeElement));
                 await safe();
                 await shot('empty');
+                if (theme === 'workspace') {
+                    const firstCursor = 'first+/?=', lastCursor = 'last&+/?=';
+                    const records = Array.from({ length: 20 }, (_, i) => ({
+                        ...row, id: i + 20, username: 'record-' + i, real_name: '离线测试',
+                        alipay_account: 'test-recipient-' + i,
+                    }));
+                    const start = reads.length;
+                    let reviewed = false, failOnce = true;
+                    result = ({ cursor }) => {
+                        if (cursor === lastCursor && failOnce) {
+                            failOnce = false;
+                            return { success: false, message: '本页暂时无法读取' };
+                        }
+                        const data = cursor === lastCursor ? (reviewed ? [] : [row]) : records;
+                        return { success: true, data, cursor: cursor || firstCursor, page_size: 20,
+                            next: reviewed || cursor === lastCursor ? null : lastCursor, total: reviewed ? 20 : 21 };
+                    };
+                    await page.locator('#withdrawal-filter').selectOption('pending');
+                    const prev = page.locator('#withdrawal-prev'), next = page.locator('#withdrawal-next');
+                    await next.waitFor();
+                    assert.equal(await list.locator('tbody tr').count(), 20);
+                    assert.ok(await prev.isDisabled());
+                    assert.equal(await summary.textContent(), '共 21 笔申请 · 第 1 页');
+                    await safe();
+                    await next.focus();
+                    await next.press('Enter');
+                    await retry.waitFor();
+                    assert.equal(await list.locator('tbody tr').count(), 20);
+                    await retry.click();
+                    await summary.filter({ hasText: '第 2 页' }).waitFor();
+                    assert.ok(await summary.evaluate(node => node === document.activeElement));
+                    assert.ok(await next.isDisabled());
+                    assert.equal(await list.locator('tbody tr').count(), 1);
+                    await safe();
+                    await shot('page-2');
+                    await prev.click();
+                    await summary.filter({ hasText: '第 1 页' }).waitFor();
+                    await next.click();
+                    await summary.filter({ hasText: '第 2 页' }).waitFor();
+                    page.once('dialog', dialog => { reviewed = true; return dialog.accept(); });
+                    await approve.focus();
+                    await approve.press('Enter');
+                    await summary.filter({ hasText: '共 20 笔申请 · 第 1 页' }).waitFor();
+                    assert.ok(await page.locator('#withdrawal-pages').isHidden());
+                    assert.ok(await list.locator('tbody tr').first().evaluate(node => node === document.activeElement));
+                    assert.ok(reads.slice(start).every(r => r.status === 'pending'));
+                    assert.deepEqual(reads.slice(start).map(r => r.cursor),
+                        [undefined, lastCursor, lastCursor, firstCursor, lastCursor, lastCursor, firstCursor]);
+                    assert.equal(posts.length, 3);
+                }
                 assert.deepEqual(errors, []);
                 console.log(`PASS admin ${theme}/${scheme}/${width}: literal payee/account, layout, loading/empty/error, cancel/approve/reject, offline authorization, no script errors`);
                 await context.close();

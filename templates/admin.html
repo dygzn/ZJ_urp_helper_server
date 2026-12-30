@@ -431,7 +431,16 @@
                             <label>申请状态 <select id="withdrawal-filter"><option value="all">全部申请</option><option value="pending">待审核</option><option value="approved">已通过</option><option value="rejected">已拒绝</option></select></label>
                             <span class="report-note">审核通过后仍需手动转账。已占用包含待审核和已通过的金额。</span>
                         </div>
+                        <div class="withdrawal-summary">
+                            <span id="withdrawal-summary" role="status" tabindex="-1"></span>
+                            <button id="withdrawal-retry" type="button" class="btn-secondary" hidden>重试</button>
+                        </div>
                         <div id="withdrawals-list" class="withdrawals-list"><div class="loading">加载中...</div></div>
+                        <div id="withdrawal-pages" class="withdrawal-pages" role="group" aria-label="提现申请分页" hidden>
+                            <button id="withdrawal-prev" type="button" class="btn-secondary" aria-controls="withdrawals-list">上一页</button>
+                            <span id="withdrawal-page"></span>
+                            <button id="withdrawal-next" type="button" class="btn-secondary" aria-controls="withdrawals-list">下一页</button>
+                        </div>
                     </section>
                     <section id="tab-commission" class="admin-view" aria-labelledby="tab-commission-button" hidden>
                         <p class="config-desc">支付成功时自动记账。如需检查历史漏记，可手动核对。</p>

@@ -191,7 +191,12 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     });
     document.getElementById('feedback-filter').addEventListener('change', () => loadAdminFeedbacks());
-    document.getElementById('withdrawal-filter').addEventListener('change', renderWithdrawals);
+    document.getElementById('withdrawal-filter').addEventListener('change', () => loadAdminWithdrawals());
+    document.getElementById('withdrawal-prev').addEventListener('click', () => changeWithdrawalPage(-1));
+    document.getElementById('withdrawal-next').addEventListener('click', () => changeWithdrawalPage(1));
+    document.getElementById('withdrawal-retry').addEventListener('click', () => {
+        if (withdrawalRetry) loadAdminWithdrawals(withdrawalRetry, true);
+    });
     const appearance = document.querySelector('.appearance-trigger-admin');
     if (appearance) {
         appearance.setAttribute('aria-label', '外观');
@@ -321,6 +326,7 @@ window.addEventListener?.('storage', event => {
 window.addEventListener?.('pagehide', () => {
     if (adminView === 'papers') AdminPapers.unmount();
     if (adminView === 'webpages') AdminWebpages.unmount();
+    if (adminView === 'withdrawals') leaveWithdrawals();
     document.getElementById('admin-panel').style.display = 'none';
 });
 window.addEventListener?.('pageshow', event => {
@@ -340,6 +346,7 @@ function closeAdminSession(reason) {
     AdminForecast.stop();
     if (adminView === 'papers') AdminPapers.unmount();
     if (adminView === 'webpages') AdminWebpages.unmount();
+    if (adminView === 'withdrawals') leaveWithdrawals();
     adminSession = null;
     saveAdminKey(null);
     document.getElementById('admin-panel').style.display = 'none';
@@ -373,6 +380,7 @@ function switchTab(name, trigger = null) {
     if (next !== 'chat') AdminChat.unmount();
     if (adminView === 'papers' && next !== 'papers') AdminPapers.unmount();
     if (adminView === 'webpages' && next !== 'webpages') AdminWebpages.unmount();
+    if (adminView === 'withdrawals' && next !== 'withdrawals') leaveWithdrawals();
     if (trigger || page === destination) overviewTrigger = trigger;
     if (next !== adminView) window.scrollTo({ top: 0, behavior: 'instant' });
     adminView = next;
@@ -3345,8 +3353,13 @@ async function revokeMember(username) {
 }
 
 // ==================== 提现审核 ====================
-let cachedAdminWithdrawals = new Map();
+const cachedAdminWithdrawals = new Map();
 const pendingWithdrawalReviews = new Set();
+const withdrawalPageSize = 20;
+const withdrawalField = name => document.getElementById('withdrawal-' + name);
+let withdrawalPage = null;
+let withdrawalRequest = null;
+let withdrawalRetry = null;
 
 function refreshWithdrawals() {
     if (adminView === 'withdrawals') loadAdminWithdrawals();
@@ -3369,33 +3382,138 @@ async function reconcileCommission(button) {
     }
 }
 
-let withdrawalRequest = 0;
-let withdrawalItems = null;
+function leaveWithdrawals() {
+    withdrawalRequest?.controller.abort();
+    withdrawalRequest = withdrawalPage = withdrawalRetry = null;
+    cachedAdminWithdrawals.clear();
+    document.getElementById('withdrawals-list').replaceChildren();
+    withdrawalField('summary').textContent = '';
+    withdrawalField('pages').hidden = withdrawalField('retry').hidden = true;
+}
 
-async function loadAdminWithdrawals() {
-    const request = ++withdrawalRequest;
-    withdrawalItems = null;
-    const listDiv = document.getElementById('withdrawals-list');
-    listDiv.innerHTML = '<div class="loading">加载中...</div>';
-    try {
-        const resp = await adminFetch('/api/admin/withdrawals');
-        const data = await resp.json();
-        if (request !== withdrawalRequest) return;
-        if (!data.success || !Array.isArray(data.data)) throw new Error(data.message || '加载失败');
-        withdrawalItems = data.data;
-        renderWithdrawals();
-    } catch (e) {
-        if (request === withdrawalRequest) listDiv.innerHTML = `<p style="color:var(--error);">${escapeHtml(e.message || '加载失败')}</p>`;
+function syncWithdrawalControls() {
+    const busy = Boolean(withdrawalRequest);
+    const page = withdrawalPage?.cursors.length || 1;
+    withdrawalField('page').textContent = `第 ${page} 页`;
+    withdrawalField('pages').hidden = page === 1 && !withdrawalPage?.next;
+    withdrawalField('prev').disabled = busy || page === 1;
+    withdrawalField('next').disabled = busy || !withdrawalPage?.next;
+    withdrawalField('retry').hidden = !withdrawalRetry;
+    const list = document.getElementById('withdrawals-list');
+    list.setAttribute('aria-busy', String(busy));
+    for (const group of list.querySelectorAll('.withdraw-review-actions')) {
+        const id = Number(group.dataset.id);
+        const disabled = busy || pendingWithdrawalReviews.has(id) || !cachedAdminWithdrawals.has(id);
+        for (const button of group.querySelectorAll('button')) button.disabled = disabled;
     }
 }
 
-function renderWithdrawals() {
-    if (!withdrawalItems) return;
+function changeWithdrawalPage(step) {
+    if (!withdrawalPage || withdrawalRequest) return;
+    const { cursors, next } = withdrawalPage;
+    if (step === 1 && next) return loadAdminWithdrawals([...cursors, next], true);
+    if (step === -1 && cursors.length > 1) return loadAdminWithdrawals(cursors.slice(0, -1), true);
+}
+
+// 只有翻页和审核回读沿用本轮游标。栏目刷新、筛选、概览跳转都从最新第一页开始。
+async function loadAdminWithdrawals(cursors = [null], focus = false) {
+    if (adminView !== 'withdrawals' || !adminSession) return;
+    const status = withdrawalField('filter').value;
+    if (withdrawalRequest?.status === status && withdrawalRequest.cursors.at(-1) === cursors.at(-1)) return;
+    withdrawalRequest?.controller.abort();
+    const request = { controller: new AbortController(), status, cursors, changed: false };
+    withdrawalRequest = request;
+    withdrawalRetry = null;
+    const summary = withdrawalField('summary');
+    const list = document.getElementById('withdrawals-list');
+    summary.classList.remove('withdrawal-error');
+    const keepPage = withdrawalPage?.status === status;
+    summary.textContent = keepPage ? '加载中…' : '';
+    if (focus) summary.focus();
+    if (!keepPage) {
+        withdrawalPage = null;
+        cachedAdminWithdrawals.clear();
+        list.innerHTML = '<div class="loading" role="status">加载中...</div>';
+    }
+    syncWithdrawalControls();
+    let restarted = false;
+    try {
+        let signal = request.controller.signal;
+        if (AbortSignal.any && AbortSignal.timeout) signal = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+        while (true) {
+            request.changed = false;
+            const query = new URLSearchParams({ status, page_size: withdrawalPageSize });
+            const cursor = cursors.at(-1);
+            if (typeof cursor === 'string') query.set('cursor', cursor);
+            const resp = await adminFetch('/api/admin/withdrawals?' + query, { signal });
+            if (request !== withdrawalRequest) return;
+            // 其他管理员处理后游标可能已失效。只回到本筛选第一页一次，网络故障仍重试原页。
+            if (resp.status === 400 && typeof cursor === 'string' && !restarted) {
+                restarted = true;
+                cursors = [null];
+                continue;
+            }
+            const data = await resp.json();
+            if (request !== withdrawalRequest) return;
+            if (!resp.ok || !data?.success || !Array.isArray(data.data)) throw new Error(data?.message || '提现申请加载失败');
+            // 其他页的审核也会改变总数及同一账号的余额。同一请求期间完成的审核只补读一次。
+            if (request.changed) continue;
+
+            let { data: items, total, next } = data;
+            if (data.page_size == null && next === undefined) {
+                // 兼容尚未升级的全量接口。数字偏移只在本地使用，不作为服务器游标发送。
+                if (status !== 'all') items = items.filter(item => item.status === status);
+                total = items.length;
+                const page = Math.min(cursors.length, Math.max(1, Math.ceil(total / withdrawalPageSize)));
+                cursors = Array.from({ length: page }, (_, i) => i * withdrawalPageSize);
+                const offset = cursors.at(-1);
+                items = items.slice(offset, offset + withdrawalPageSize);
+                next = offset + items.length < total ? offset + items.length : null;
+            } else {
+                if (!Number.isSafeInteger(total) || total < items.length || (next != null && typeof next !== 'string')) {
+                    throw new Error('提现分页数据不完整，请刷新');
+                }
+                if (typeof cursor === 'number') cursors = [null];
+                // 服务端也返回第一页入口，回到上一页时沿用本轮排序。
+                if (data.cursor) cursors = [...cursors.slice(0, -1), data.cursor];
+                // 前页的待审项被移除后，旧游标可能仍能读到记录，但当前页已并入上一页。
+                const lastPage = Math.max(1, Math.ceil(total / withdrawalPageSize));
+                if (cursors.length > 1 && (!items.length || cursors.length > lastPage)) {
+                    cursors = cursors.slice(0, Math.min(cursors.length - 1, lastPage));
+                    if (total) continue;
+                }
+            }
+            if (restarted && document.activeElement?.closest('#withdrawals-list')) summary.focus();
+            renderWithdrawals(items);
+            withdrawalPage = { status, cursors, next };
+            summary.textContent = (restarted ? '列表已变化，已返回第一页。' : '') +
+                `共 ${total} 笔申请 · 第 ${cursors.length} 页`;
+            break;
+        }
+    } catch (error) {
+        if (request !== withdrawalRequest) return;
+        withdrawalRetry = cursors;
+        if (!withdrawalPage) list.replaceChildren();
+        summary.classList.add('withdrawal-error');
+        summary.textContent = (error.message || '提现申请加载失败') +
+            (withdrawalPage ? `，仍显示上次读取的第 ${withdrawalPage.cursors.length} 页。` : '');
+    } finally {
+        if (request === withdrawalRequest) {
+            withdrawalRequest = null;
+            syncWithdrawalControls();
+        }
+    }
+}
+
+function renderWithdrawals(items) {
     const listDiv = document.getElementById('withdrawals-list');
-    const status = document.getElementById('withdrawal-filter')?.value || 'all';
-    const items = status === 'all' ? withdrawalItems : withdrawalItems.filter(item => item.status === status);
-    cachedAdminWithdrawals = new Map();
-    if (!items.length) { listDiv.innerHTML = '<div class="empty-state">暂无符合条件的提现申请</div>'; return; }
+    const rowIndex = document.activeElement?.closest('#withdrawals-list tbody tr')?.sectionRowIndex;
+    cachedAdminWithdrawals.clear();
+    if (!items.length) {
+        listDiv.innerHTML = '<div class="empty-state">暂无符合条件的提现申请</div>';
+        if (rowIndex != null) withdrawalField('summary').focus();
+        return;
+    }
     const statusMap = { pending: '待审核', approved: '已通过', rejected: '已拒绝' };
     const statusClass = { pending: 'status-pending', approved: 'status-approved', rejected: 'status-rejected' };
     let html = '<div class="member-table-wrap"><table class="member-table"><thead><tr><th>申请人</th><th>收款信息</th><th>提现金额</th><th>佣金情况</th><th>状态</th><th>时间</th><th>操作</th></tr></thead><tbody>';
@@ -3405,7 +3523,7 @@ function renderWithdrawals() {
         const earned = parseFloat(w.earned) || 0;
         const withdrawn = parseFloat(w.withdrawn) || 0;
         const availableAfter = parseFloat(w.available_after) || 0;
-        html += `<tr>
+        html += `<tr tabindex="-1">
             <td data-label="申请人"><div class="commission-user">${escapeHtml(w.username)}</div></td>
             <td data-label="收款信息">
                 <div class="withdraw-payee">${escapeHtml(w.real_name)}</div>
@@ -3425,13 +3543,14 @@ function renderWithdrawals() {
                 ${w.review_time ? `<div class="commission-muted">审核 ${escapeHtml(w.review_time.slice(0, 16).replace('T', ' '))}</div>` : ''}
             </td>
             <td data-label="操作">${w.status === 'pending' ? `
-                <div class="withdraw-review-actions"><button class="btn-sm btn-success" type="button" onclick="approveWithdrawal(${Number(w.id)})">通过</button>
+                <div class="withdraw-review-actions" data-id="${Number(w.id)}"><button class="btn-sm btn-success" type="button" onclick="approveWithdrawal(${Number(w.id)})">通过</button>
                 <button class="btn-sm btn-danger" type="button" onclick="rejectWithdrawal(${Number(w.id)})">拒绝</button></div>
             ` : '-'}</td>
         </tr>`;
     }
     html += '</tbody></table></div>';
     listDiv.innerHTML = html;
+    if (rowIndex != null) listDiv.querySelectorAll('tbody tr')[Math.min(rowIndex, items.length - 1)].focus();
 }
 
 function formatWithdrawalSummary(id) {
@@ -3440,55 +3559,53 @@ function formatWithdrawalSummary(id) {
     const amount = (parseFloat(item.amount) || 0).toFixed(2);
     return `\n学号：${item.username || '-'}\n姓名：${item.real_name || '-'}\n支付宝：${item.alipay_account || '-'}\n金额：¥${amount}`;
 }
-async function approveWithdrawal(id) {
-    if (pendingWithdrawalReviews.has(id)) return;
-    if (!confirm(`确认审核通过该提现申请？通过后需管理员手动转账。${formatWithdrawalSummary(id)}`)) return;
-    pendingWithdrawalReviews.add(id);
-    const triggerBtn = document.querySelector?.(`button[onclick="approveWithdrawal(${Number(id)})"]`) || null;
-    if (triggerBtn) triggerBtn.disabled = true;
-    try {
-        const resp = await adminFetch(`/api/admin/withdrawals/${id}/approve`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' }
-        });
-        const data = await resp.json();
-        if (data.success) {
-            showAdminToast('提现审核已通过', 'success');
-        } else {
-            showAdminToast(data.message || '操作失败', 'error');
-        }
-        if (data.success || resp.status === 409) refreshWithdrawals();
-    } catch (e) {
-        showAdminToast('网络错误，请重试', 'error');
-    } finally {
-        pendingWithdrawalReviews.delete(id);
-        if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
-    }
-}
+function approveWithdrawal(id) { return reviewWithdrawal(id, true); }
+function rejectWithdrawal(id) { return reviewWithdrawal(id, false); }
 
-async function rejectWithdrawal(id) {
-    if (pendingWithdrawalReviews.has(id)) return;
-    if (!confirm(`确认拒绝该提现申请？${formatWithdrawalSummary(id)}`)) return;
+async function reviewWithdrawal(id, approve) {
+    if (!adminSession || adminView !== 'withdrawals' || withdrawalRequest || pendingWithdrawalReviews.has(id)
+        || cachedAdminWithdrawals.get(id)?.status !== 'pending') return;
+    const prompt = approve ? '确认审核通过该提现申请？通过后需管理员手动转账。' : '确认拒绝该提现申请？';
+    if (!confirm(prompt + formatWithdrawalSummary(id))) return;
+    const session = adminSession;
     pendingWithdrawalReviews.add(id);
-    const triggerBtn = document.querySelector?.(`button[onclick="rejectWithdrawal(${Number(id)})"]`) || null;
-    if (triggerBtn) triggerBtn.disabled = true;
+    const focused = document.activeElement?.closest(`.withdraw-review-actions[data-id="${id}"]`);
+    focused?.closest('tr').focus({ preventScroll: true });
+    syncWithdrawalControls();
+    let reload = false;
     try {
-        const resp = await adminFetch(`/api/admin/withdrawals/${id}/reject`, {
+        const resp = await adminFetch(`/api/admin/withdrawals/${id}/${approve ? 'approve' : 'reject'}`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' }
+            headers: { 'Content-Type': 'application/json' },
+            signal: AbortSignal.timeout?.(30000),
         });
         const data = await resp.json();
-        if (data.success) {
-            showAdminToast('提现申请已拒绝', 'success');
+        reload = (resp.ok && data.success) || resp.status === 409;
+        if (session !== adminSession || !cachedAdminWithdrawals.has(id)) return;
+        if (resp.ok && data.success) {
+            showAdminToast(approve ? '提现审核已通过' : '提现申请已拒绝', 'success');
         } else {
             showAdminToast(data.message || '操作失败', 'error');
         }
-        if (data.success || resp.status === 409) refreshWithdrawals();
-    } catch (e) {
-        showAdminToast('网络错误，请重试', 'error');
+    } catch {
+        reload = true;
+        if (session === adminSession && cachedAdminWithdrawals.has(id)) {
+            showAdminToast('未收到审核结果，请核对最新状态', 'error');
+        }
     } finally {
         pendingWithdrawalReviews.delete(id);
-        if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
+        if (session === adminSession && adminView === 'withdrawals') {
+            // 读回失败也不可再次操作这条旧记录；离页或翻页后不跳回原页面。
+            if (reload) {
+                cachedAdminWithdrawals.delete(id);
+                if (withdrawalRequest) withdrawalRequest.changed = true;
+            }
+            if (reload && withdrawalPage && !withdrawalRequest) {
+                await loadAdminWithdrawals(withdrawalPage.cursors);
+            } else {
+                syncWithdrawalControls();
+            }
+        }
     }
 }
 

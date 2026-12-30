@@ -78,6 +78,14 @@ async function check(browser, width, scheme, theme, full) {
             assert.equal(req.method(),'GET',key);
             requests.push(key);
             if(key==='activity/today') assert.equal(url.searchParams.get('history'),'1');
+            if(key==='withdrawals') {
+                const status=url.searchParams.get('status');
+                assert.equal(status,requests.filter(name=>name==='withdrawals').length===1?'pending':'all');
+                assert.equal(url.searchParams.get('page_size'),'20');
+                assert.equal(url.searchParams.has('cursor'),false);
+                const data=results.withdrawals.data.filter(r=>status==='all'||r.status===status);
+                return route.fulfill({json:{success:true,data,total:data.length,cursor:'start',next:null,page_size:20}});
+            }
             if(key==='papers') {
                 const reported = width === 390;
                 assert.equal(url.searchParams.get('status'),reported ? 'reported' : 'pending');
@@ -229,8 +237,11 @@ async function check(browser, width, scheme, theme, full) {
         await fit('feedback');await shot('feedback');await back('feedback');
         await click('[data-open-view=withdrawals]');
         await page.locator('#withdrawals-list tbody').waitFor();
+        assert.equal(await page.locator('#withdrawal-filter').inputValue(),'pending');
+        assert.ok(await page.locator('#tab-finance .admin-return').evaluate(node=>node===document.activeElement));
         assert.equal(await page.locator('#withdrawals-list tbody tr').count(),1);
         await page.locator('#withdrawal-filter').selectOption('all');
+        await page.locator('#withdrawals-list tbody tr').nth(1).waitFor();
         assert.equal(await page.locator('#withdrawals-list tbody tr').count(),2);
         await fit('withdrawals');await shot('withdrawals');await back('withdrawals');
         await click('[data-open-view=chat]');

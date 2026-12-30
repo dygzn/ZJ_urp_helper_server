@@ -113,6 +113,7 @@ Thumbs.db
 !/tests/test_monitor_polling.js
 !/tests/test_static_versioning.py
 !/tests/test_admin_withdrawal_text.js
+!/tests/test_withdrawal_pagination.py
 !/tests/browser_admin_withdrawal_text.cjs
 !/tests/browser_admin_feedback_security.cjs
 !/tests/test_urp_query_performance.py

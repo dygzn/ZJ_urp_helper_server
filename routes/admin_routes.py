@@ -25,6 +25,7 @@ from services.activity_service import BEIJING_TIME, get_today_activity
 from services.binding_archive_service import preview_archive, execute_archive, historical_users, _table_names
 from services.revenue_forecast import revenue_forecast
 from services.admin_overview import admin_overview
+from services.admin_withdrawals import InvalidWithdrawalPage, withdrawal_page
 from services.stats_rollup import batches, stats_snapshot
 from services.weekly_activity import weekly_activity
 from constants import MEMBER_DURATION_DAYS
@@ -1093,48 +1094,19 @@ def admin_reconcile_commission():
 def admin_withdrawals():
     try:
         with get_db() as conn:
-            rows = conn.execute('SELECT * FROM withdrawals').fetchall()
-            earnings_rows = conn.execute('SELECT username, amount FROM invitation_earnings').fetchall()
-            milestone_rows = conn.execute('SELECT username, amount FROM invitation_milestone_rewards').fetchall()
-            withdrawal_amount_rows = conn.execute("SELECT username, amount, status FROM withdrawals WHERE status != 'rejected'").fetchall()
+            page = withdrawal_page(conn, request.args)
+        response = jsonify(success=True, **page)
+    except InvalidWithdrawalPage:
+        response = jsonify(success=False, message='提现分页参数无效或列表已变化，请刷新后重试')
+        response.status_code = 400
+    except Exception as error:
+        current_app.logger.error('提现列表加载失败（%s）', type(error).__name__)
+        response = jsonify(success=False, message='提现列表加载失败，请稍后刷新')
+        response.status_code = 500
+    response.cache_control.no_store = True
+    return response
 
-        earned_map = defaultdict(lambda: _money('0'))
-        withdrawn_map = defaultdict(lambda: _money('0'))
-        for r in earnings_rows:
-            earned_map[r['username']] += _money(r['amount'])
-        for r in milestone_rows:
-            earned_map[r['username']] += _money(r['amount'])
-        for r in withdrawal_amount_rows:
-            withdrawn_map[r['username']] += _money(r['amount'])
 
-        sorted_rows = sorted(
-            rows,
-            key=lambda r: (0 if r['status'] == 'pending' else 1, str(r['create_time'] or '')),
-            reverse=False
-        )
-        pending = [r for r in sorted_rows if r['status'] == 'pending']
-        others = sorted([r for r in sorted_rows if r['status'] != 'pending'], key=lambda r: str(r['create_time'] or ''), reverse=True)
-
-        result = []
-        for r in pending + others:
-            earned = earned_map.get(r['username'], _money('0'))
-            withdrawn = withdrawn_map.get(r['username'], _money('0'))
-            result.append({
-                'id': r['id'],
-                'username': r['username'],
-                'real_name': r['real_name'],
-                'alipay_account': r['alipay_account'],
-                'amount': r['amount'],
-                'status': r['status'],
-                'create_time': r['create_time'],
-                'review_time': r['review_time'],
-                'earned': _money_string(earned),
-                'withdrawn': _money_string(withdrawn),
-                'available_after': _money_string(max(earned - withdrawn, _money('0')))
-            })
-        return jsonify({'success': True, 'data': result})
-    except Exception as e:
-        return jsonify({'success': False, 'message': f'提现列表加载失败: {str(e)}'})
 @admin_bp.route('/api/admin/withdrawals/<int:withdrawal_id>/approve', methods=['POST'])
 @require_admin
 def admin_withdrawals_approve(withdrawal_id):

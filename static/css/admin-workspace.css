@@ -3336,6 +3336,14 @@ border: 1px solid var(--admin-line) !important;
 :where(body.urp-admin :is(#announcement-form, #ad-config-form)) input[type="checkbox"]:checked::after { border-color: var(--ui-on-accent); }
 
 /* 审核操作保持独立的触控间距，长收款信息不挤占金额和操作。 */
+:where(.urp-admin) .withdrawal-summary {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px;
+    font-size: 13px; color: var(--ui-muted); font-variant-numeric: tabular-nums;
+}
+:where(.urp-admin) .withdrawal-summary span { overflow-wrap: anywhere; scroll-margin-top: 90px; }
+:where(.urp-admin) .withdrawal-summary .withdrawal-error { color: var(--ui-danger); }
+:where(.urp-admin) .withdrawal-pages { flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+:where(.urp-admin) .withdrawal-pages .btn-secondary { padding-inline: 14px; }
 :where(body.urp-admin #tab-withdrawals) .withdraw-review-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 :where(body.urp-admin #tab-withdrawals) .withdraw-review-actions .btn-sm { margin: 0; min-height: 44px; white-space: nowrap; }
 :where(body.urp-admin #tab-commission) .commission-summary-grid {
@@ -3437,7 +3445,7 @@ border: 1px solid var(--admin-line) !important;
     :where(.urp-admin) .paper-table strong { font-size: 14px; }
     :where(.urp-admin) .paper-table tbody td:last-child .admin-record-label { display: none; }
     :where(.urp-admin) .paper-table tbody td:last-child { grid-template-columns: minmax(0, 1fr); }
-    :where(.urp-admin) .paper-pages {
+    :where(.urp-admin) :is(.paper-pages, .withdrawal-pages) {
         display: flex;
         align-items: center;
         justify-content: center;
