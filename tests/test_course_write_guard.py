@@ -1,4 +1,5 @@
 """选退课写入保护，全部使用模拟教务响应和临时目录。"""
+import json
 import subprocess
 import sys
 import tempfile
@@ -107,8 +108,9 @@ with patch.object(s, 'get_current_urp_url', return_value='https://b.test/'), pat
         from urp.course_selection import drop_selected_course
         query = Mock(url='https://a.test/', account='student')
         query._request.side_effect = URPSessionExpiredError()
-        with patch('urp.course_selection.fetch_selected_courses'), \
-                patch('urp.course_selection._find_matching_droppable', return_value={'drop_href': 'xkAction.do'}):
+        course = {'drop_href': 'xkAction.do', 'course_id': 'aa', 'droppable': True, 'kc_id': 'aa'}
+        before = {'sections': [{'title': '选中课程', 'courses': [course]}]}
+        with patch('urp.course_selection.fetch_selected_courses', return_value=before):
             with self.assertRaisesRegex(ValueError, '退课结果尚未确认'):
                 drop_selected_course(query, course_id='aa')
             query._request.assert_called_once()
@@ -160,10 +162,22 @@ with patch.object(s, 'get_current_urp_url', return_value='https://b.test/'), pat
 
     def test_timeout_with_no_request_id_is_protected_across_sessions(self):
         import requests
-        self.query.course_selection_drop.side_effect = requests.Timeout()
+
+        def timeout(*, record_group, **options):
+            record_group('志愿课程')
+            records = json.loads(next(self.directory.glob('*.json')).read_text())
+            self.assertNotIn('志愿课程', str(records))
+            raise requests.Timeout()
+
+        self.query.course_selection_drop.side_effect = timeout
         with self.assertRaises(requests.Timeout):
             service.drop_course_selection_course('student', course_id='aa')
         self.route.return_value = 'https://b.test/'
+        self.query.course_selection_selected.return_value = {
+            'verified': True, 'sections': [{'title': '选中课程', 'courses': []}]}
+        with self.assertRaises(service.CourseSelectionInProgressError):
+            service.get_selected_courses_readonly('student')
+        self.child('busy')
         with self.assertRaises(service.CourseSelectionInProgressError):
             service.drop_course_selection_course('student', course_id='aa', request_id='fresh')
         self.query.course_selection_drop.assert_called_once()

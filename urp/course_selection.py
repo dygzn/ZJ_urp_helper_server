@@ -740,18 +740,26 @@ def parse_selected_courses_page(html):
 
     sections = []
     # URP actionType=7 依次以 tblHead 标题 + titleTop2 表格呈现：选中课程 / 志愿课程 / 待抽签课程
-    heads = soup.find_all('table', id='tblHead')
-    tables = soup.find_all('table', id='user')
-    verified = (bool(tables) and not _has_page_error(soup, messages)
+    parts = soup.find_all('table', id=['tblHead', 'user'])
+    heads = [part for part in parts if part['id'] == 'tblHead']
+    tables = [part for part in parts if part['id'] == 'user']
+    # 标题和表格错位时，不能把后一个分组的空表当成目标分组。
+    paired = not heads or [part['id'] for part in parts] == ['tblHead', 'user'] * len(tables)
+    verified = (bool(tables) and paired and not _has_page_error(soup, messages)
                 and not any(_REJECTION.search(m) for m in messages)
                 and _complete_tables(html))
     has_main = False
+    titles = set()
     for idx, table in enumerate(tables):
         label = ''
         if idx < len(heads):
             bold = heads[idx].find('b')
             if bold:
                 label = _clean_text(bold.get_text(' ', strip=True))
+        # 多表时序号会随分组缺失而变化，不能充当分组身份。
+        if len(tables) > 1 and (not label or label in titles):
+            verified = False
+        titles.add(label)
         if not label:
             label = f'已选分组 {idx + 1}'
         if (('选中课程' in label or '已选课程' in label) and not re.search('志愿|抽签', label)
@@ -1195,7 +1203,7 @@ def _course_still_selected(selected_data, target):
     return False
 
 
-def drop_selected_course(query, *, drop_href='', course_id='', course_seq=''):
+def drop_selected_course(query, *, drop_href='', course_id='', course_seq='', record_group=None):
     """执行退课：先拉取实时 actionType=7 做白名单核对，再发起 actionType=10 并核验结果。"""
     normalized_href = normalize_drop_relative_url(drop_href) if drop_href else ''
     clean_course_id = str(course_id or '').strip()
@@ -1219,6 +1227,9 @@ def drop_selected_course(query, *, drop_href='', course_id='', course_seq=''):
     if target is None:
         raise ValueError('该课程当前不可退选或已不在已选列表中，请刷新已选课程核对。')
 
+    group = next(section['title'] for section in before['sections'] if target in section['courses'])
+    if record_group is not None:
+        record_group(group)
     from services.course_write_guard import check_write_binding
     check_write_binding()
     referer = f'{query.url}xkAction.do?actionType=7&yzxh={query.account}'
@@ -1239,7 +1250,6 @@ def drop_selected_course(query, *, drop_href='', course_id='', course_seq=''):
         raise CourseWriteUnconfirmed('无法解析退课结果，请先刷新已选课程核对。') from exc
     messages = list(after.get('messages') or [])
     # 只返回志愿课程、缺少目标分组，或错把维护页当成空表，都不能证明退课成功。
-    group = next((s['title'] for s in before.get('sections', []) if target in s['courses']), None)
     verified = after['verified'] and any(s['title'] == group for s in after['sections'])
     rejected = any(_REJECTION.search(msg) for msg in messages)
     dropped_ok = verified and not _course_still_selected(after, target) and not rejected

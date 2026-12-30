@@ -1538,6 +1538,7 @@ class URP_query:
         from urp.course_selection import fetch_selected_courses
         return fetch_selected_courses(self)
 
-    def course_selection_drop(self, *, drop_href='', course_id='', course_seq=''):
+    def course_selection_drop(self, *, drop_href='', course_id='', course_seq='', record_group=None):
         from urp.course_selection import drop_selected_course
-        return drop_selected_course(self, drop_href=drop_href, course_id=course_id, course_seq=course_seq)
+        return drop_selected_course(self, drop_href=drop_href, course_id=course_id, course_seq=course_seq,
+                                    record_group=record_group)

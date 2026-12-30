@@ -90,6 +90,13 @@ class CourseResults(unittest.TestCase):
                 self.assertFalse(result['dropped_ok'])
                 self.assertEqual(len(sent), 2)
 
+    def test_multiple_groups_require_distinct_readable_titles(self):
+        main = '<table id="tblHead"><tr><td><b>选中课程</b></td></tr></table>' + EMPTY
+        for heading in ('', '志愿课程', '<b>选中课程</b>'):
+            with self.subTest(heading=heading):
+                page = main + f'<table id="tblHead"><tr><td>{heading}</td></tr></table>' + BEFORE
+                self.assertFalse(parse_selected_courses_page(page)['verified'])
+
     def test_last_course_can_be_removed_and_valid_empty_table_is_verified(self):
         self.assertTrue(parse_selected_courses_page(EMPTY)['verified'])
         query, _ = self.fixture(BEFORE, EMPTY)
@@ -273,6 +280,46 @@ class WebCourseSession(unittest.TestCase):
         self.assertTrue(self.request('selected').json['success'])
         self.assertTrue(self.request(key='fourth').json['selected_ok'])
         self.assertEqual([r.method for r in adapter.calls], ['GET','GET','GET','POST'])
+
+    def test_drop_timeout_requires_original_group_on_refresh(self):
+        self._check_drop_group('志愿课程', '待抽签课程', timeout=True)
+
+    def test_incomplete_drop_receipt_requires_original_group_on_refresh(self):
+        self._check_drop_group('待抽签课程', '志愿课程', timeout=False)
+
+    def _check_drop_group(self, target, other, *, timeout):
+        def heading(name):
+            return f'<table id="tblHead"><tr><td><b>{name}</b></td></tr></table>'
+
+        main = heading('选中课程') + EMPTY
+        before = main + heading(target) + BEFORE
+        complete = main + heading(target) + EMPTY
+        # 主表有效、另一个分组有效、目标标题存在但缺表，都不能解除待核对状态。
+        partial = [main, main + heading(other) + EMPTY,
+                   main + heading(target) + heading(other) + EMPTY]
+        pages = [before] + ([] if timeout else [main]) + partial + [complete, COURSE_LIST,
+                 '<input id="msg" value="选课成功">']
+        adapter = OfflineAdapter([(200, page, None) for page in pages])
+        self.query.x.mount('http://', adapter)
+        send = adapter.send
+
+        def dispatch(request, **kwargs):
+            if timeout and 'actionType=10' in request.url:
+                raise requests.Timeout()
+            return send(request, **kwargs)
+
+        with patch.object(adapter, 'send', side_effect=dispatch) as sent:
+            response = self.request('drop', course_id='AA', course_seq='01')
+            self.assertTrue(response.json['needs_verification'])
+            for index in range(len(partial)):
+                refresh = self.request('selected')
+                self.assertFalse(refresh.json['success'], index)
+                self.assertEqual(self.request('drop', key='retry', course_id='AA').status_code, 409)
+                self.assertEqual(self.request(key='other').status_code, 409)
+            self.assertTrue(self.request('selected').json['success'])
+            self.assertEqual(self.request('drop', course_id='AA', course_seq='01').status_code, 409)
+            self.assertTrue(self.request(key='fresh').json['selected_ok'])
+            self.assertEqual(sum('actionType=10' in call.args[0].url for call in sent.call_args_list), 1)
 
     def test_decoding_error_after_dispatch_does_not_reopen_writes(self):
         for operation, page in [('submit', COURSE_LIST), ('drop', BEFORE)]:

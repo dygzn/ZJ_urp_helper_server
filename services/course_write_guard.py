@@ -127,6 +127,11 @@ def verified_selection_read(username, read):
         path = STATE_DIR / (account + '.json')
         records = _load(path)
         if records:
+            groups = {_digest(section['title']) for section in data.get('sections', [])
+                      if section.get('title')}
+            for row in records.values():
+                if 'ok' not in row and 'drop_group' in row and row['drop_group'] not in groups:
+                    raise CourseSelectionInProgressError('缺少退课时的课程分组，请稍后刷新已选课程核对。')
             for row in records.values():
                 row.pop('latest', None)
                 if 'ok' not in row:
@@ -168,8 +173,14 @@ def guarded_write(username, action, request_id, payload, perform, *, session_key
         # 写入前落盘，无编号的旧页面也要防止请求中断后直接重发。
         records[key] = {'at': time.time(), 'payload': signature}
         _save(path, records)
+
+        def record_drop_group(title):
+            # 在发出退课请求前持锁落盘，超时或进程退出后仍能按原分组核对。
+            records[key]['drop_group'] = _digest(title)
+            _save(path, records)
+
         try:
-            result = perform()
+            result = perform(record_drop_group) if action == 'drop' else perform()
         except CourseWriteUnconfirmed:
             raise
         except (URPSessionExpiredError, ValueError):

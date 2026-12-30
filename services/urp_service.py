@@ -1926,6 +1926,7 @@ def drop_course_selection_course(username, *, drop_href='', course_id='', course
     options = dict(drop_href=drop_href, course_id=course_id, course_seq=course_seq)
     return guarded_write(
         username, 'drop', request_id, options,
-        lambda: URP_query(urp_url, username).course_selection_drop(**options),
+        lambda record_group: URP_query(urp_url, username).course_selection_drop(
+            **options, record_group=record_group),
         session_key=lambda: _course_response_session(username, urp_url),
     )
