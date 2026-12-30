@@ -4,10 +4,13 @@
 import os
 import json
 import logging
+from functools import wraps
+from urllib.parse import unquote
 import requests
 from flask import Blueprint, request, jsonify
-from auth import require_login, require_binding, require_member, require_grade_login, require_member_login
+from auth import _run_with_urp_session, require_login, require_binding, require_member, require_grade_login, require_member_login
 from urp.login import URPSessionExpiredError
+from urp.course_selection import CourseWriteUnconfirmed
 from urp.query import GradeAccessDeniedError, GradeEvaluationRequiredError, GradePageError
 from database import get_db
 from services.study_service import (ExamsUnverified, ScheduleUnverified, plan_calendar,
@@ -27,6 +30,7 @@ from services.urp_service import (
     drop_course_selection_course,
 )
 from services.config_service import get_current_urp_url
+from services.course_write_guard import academic_write_scope
 
 data_bp = Blueprint('data', __name__)
 
@@ -705,6 +709,12 @@ def api_latest_makeup_grades(user):
         return _grade_query_error(e)
 
 
+def _academic_account_matches(user):
+    """识别仍显示上个账号的旧页面。账号身份仅以服务端的设备绑定为准。"""
+    expected = request.headers.get('X-Academic-Account')
+    return expected is None or unquote(expected) == user['username']
+
+
 @data_bp.route('/api/unevaluated_courses', methods=['GET'])
 @require_member_login('basic')
 def api_unevaluated_courses(user):
@@ -759,14 +769,34 @@ def _course_selection_error_response(action_label, exc, *, request_id='', is_sub
             message = '退课请求响应超时，请先刷新已选课程核对是否已退课，避免重复操作。'
         else:
             message = '教务系统响应超时，请稍后重试。'
-        return jsonify({'success': False, 'message': message})
+        return jsonify(success=False, message=message, needs_verification=is_submit or is_drop)
+    if is_submit or is_drop:
+        operation = '选课' if is_submit else '退课'
+        return jsonify(success=False, needs_verification=True,
+                       message=f'{operation}结果尚未确认，请先刷新已选课程核对，避免重复操作。')
     if isinstance(exc, requests.RequestException):
         return jsonify({'success': False, 'message': '暂时无法连接教务系统，请稍后重试。'})
     return jsonify({'success': False, 'message': f'{action_label}失败，请稍后重试。'})
 
 
+def _course_session(view):
+    """同一账号在整个教务选课会话内互斥，重登录时不能插入第二个请求。"""
+    @require_member('basic')
+    @wraps(view)
+    def wrapped(user):
+        if not _academic_account_matches(user):
+            return jsonify(success=False, message='账号已切换，请重新加载网页后核对已选课程。'), 409
+        try:
+            with academic_write_scope(user, selection=True):
+                return _run_with_urp_session(user, get_current_urp_url(), lambda: view(user),
+                                             verify_on_return=False)
+        except CourseSelectionInProgressError as exc:
+            return jsonify(success=False, message=str(exc), needs_verification=True), 409
+    return wrapped
+
+
 @data_bp.route('/api/course_selection/overview', methods=['GET'])
-@require_member_login('basic')
+@_course_session
 def api_course_selection_overview(user):
     fajhh = request.args.get('fajhh', '').strip()
     xdlxdm = request.args.get('xdlxdm', '').strip()
@@ -787,7 +817,7 @@ def api_course_selection_overview(user):
             page=page,
         )
         return jsonify({'success': True, 'data': data})
-    except URPSessionExpiredError:
+    except (URPSessionExpiredError, CourseSelectionInProgressError):
         raise
     except ValueError as e:
         return jsonify({'success': False, 'message': str(e)}), 400
@@ -796,7 +826,7 @@ def api_course_selection_overview(user):
 
 
 @data_bp.route('/api/course_selection/filter', methods=['POST'])
-@require_member_login('basic')
+@_course_session
 def api_course_selection_filter(user):
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
@@ -811,7 +841,7 @@ def api_course_selection_filter(user):
             page=payload.get('page'),
         )
         return jsonify({'success': True, 'data': data})
-    except URPSessionExpiredError:
+    except (URPSessionExpiredError, CourseSelectionInProgressError):
         raise
     except ValueError as e:
         return jsonify({'success': False, 'message': str(e)}), 400
@@ -820,7 +850,7 @@ def api_course_selection_filter(user):
 
 
 @data_bp.route('/api/course_selection/submit', methods=['POST'])
-@require_member_login('basic')
+@_course_session
 def api_course_selection_submit(user):
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
@@ -836,18 +866,21 @@ def api_course_selection_submit(user):
             tab_href=str(payload.get('tab_href') or '').strip(),
             pre_action_type=str(payload.get('pre_action_type') or '').strip(),
             submit_action_type=str(payload.get('submit_action_type') or '').strip(),
+            form_values=payload.get('form_values') if isinstance(payload.get('form_values'), dict) else None,
+            page=payload.get('page'),
             request_id=req_id,
         )
         return jsonify({
             'success': True,
             'selected_ok': bool(result.get('selected_ok')),
+            'needs_verification': bool(result.get('needs_verification')),
             'messages': result.get('messages') or [],
             'data': result.get('overview'),
         })
-    except URPSessionExpiredError:
+    except (URPSessionExpiredError, CourseSelectionInProgressError):
         raise
-    except CourseSelectionInProgressError as e:
-        return jsonify({'success': False, 'message': str(e)}), 409
+    except CourseWriteUnconfirmed as e:
+        return jsonify(success=False, message=str(e), needs_verification=True)
     except ValueError as e:
         return jsonify({'success': False, 'message': str(e)}), 400
     except Exception as e:
@@ -855,19 +888,21 @@ def api_course_selection_submit(user):
 
 
 @data_bp.route('/api/course_selection/selected', methods=['GET'])
-@require_member_login('basic')
+@_course_session
 def api_course_selection_selected(user):
     try:
         data = get_selected_courses_readonly(user['username'])
         return jsonify({'success': True, 'data': data})
-    except URPSessionExpiredError:
+    except (URPSessionExpiredError, CourseSelectionInProgressError):
         raise
+    except ValueError:
+        return jsonify(success=False, message='无法确认已选课程列表，请稍后刷新核对。')
     except Exception as e:
         return _course_selection_error_response('获取已选课程', e)
 
 
 @data_bp.route('/api/course_selection/drop', methods=['POST'])
-@require_member_login('basic')
+@_course_session
 def api_course_selection_drop(user):
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
@@ -878,18 +913,20 @@ def api_course_selection_drop(user):
             user['username'],
             drop_href=str(payload.get('drop_href') or '').strip(),
             course_id=str(payload.get('course_id') or '').strip(),
+            course_seq=str(payload.get('course_seq') or '').strip(),
             request_id=req_id,
         )
         return jsonify({
             'success': True,
             'dropped_ok': bool(result.get('dropped_ok')),
+            'needs_verification': bool(result.get('needs_verification')),
             'messages': result.get('messages') or [],
             'data': result.get('selected'),
         })
-    except URPSessionExpiredError:
+    except (URPSessionExpiredError, CourseSelectionInProgressError):
         raise
-    except CourseSelectionInProgressError as e:
-        return jsonify({'success': False, 'message': str(e)}), 409
+    except CourseWriteUnconfirmed as e:
+        return jsonify(success=False, message=str(e), needs_verification=True)
     except ValueError as e:
         return jsonify({'success': False, 'message': str(e)}), 400
     except Exception as e:

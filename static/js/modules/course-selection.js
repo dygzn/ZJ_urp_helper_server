@@ -1,5 +1,5 @@
 import { pageResources } from './lifecycle.js';
-import { getDeviceId } from './auth.js';
+import { state } from './store.js';
 import { switchPage, focusCurrentPage } from './router.js';
 import { requestUiConfirmation } from './ui.js';
 
@@ -8,6 +8,8 @@ const resources = pageResources('course-selection');
 const viewState = {
     mode: 'available',
     busy: false,
+    needsVerification: false,
+    owner: null,
     overview: null,
     overviewDirty: false,
     selectedData: null,
@@ -17,6 +19,7 @@ const viewState = {
     onlyRemaining: false,
     onlySelectable: false,
     serverFilterValues: {},
+    appliedFilter: null,
 };
 
 const el = id => document.getElementById(id);
@@ -24,6 +27,8 @@ const el = id => document.getElementById(id);
 function resetViewState() {
     viewState.mode = 'available';
     viewState.busy = false;
+    viewState.needsVerification = false;
+    viewState.owner = null;
     viewState.overview = null;
     viewState.overviewDirty = false;
     viewState.selectedData = null;
@@ -33,6 +38,7 @@ function resetViewState() {
     viewState.onlyRemaining = false;
     viewState.onlySelectable = false;
     viewState.serverFilterValues = {};
+    viewState.appliedFilter = null;
 }
 
 function makeRequestId() {
@@ -42,12 +48,51 @@ function makeRequestId() {
     return `cs-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
 }
 
+// API 客户端负责从发起请求到读完正文的超时，页面作用域负责离页取消。
+async function selectionRequest(url, options, receipt) {
+    const owner = viewState.owner || state.currentUsername;
+    const generation = state.academicCacheGeneration;
+    if (!owner || owner !== state.currentUsername || state.isGuestMode) throw new DOMException('', 'AbortError');
+    const response = await resources.api.request(url, {
+        ...options, headers: { 'X-Academic-Account': encodeURIComponent(owner) },
+    });
+    const data = await response.json();
+    if (owner !== state.currentUsername || generation !== state.academicCacheGeneration || state.isGuestMode) {
+        throw new DOMException('', 'AbortError');
+    }
+    // 代理或服务端错误、丢失业务回执都不能证明学校未收到写入。
+    if (receipt && (response.status >= 500 || typeof data?.success !== 'boolean'
+        || (data.success && (!response.ok || typeof data[receipt] !== 'boolean')))) {
+        return {needs_verification: true};
+    }
+    return data;
+}
+
+function verificationFeedback(result) {
+    const selected = viewState.mode === 'selected';
+    return {
+        tone: 'warning',
+        message: result?.message || '操作结果尚未确认，请先刷新已选课程核对，避免重复提交。',
+        messages: result?.messages,
+        showCheckSelected: !selected,
+        showRetry: selected,
+        retryLabel: '刷新已选课程',
+    };
+}
+
+function requireVerification(result) {
+    viewState.needsVerification = true;
+    viewState.overviewDirty = true;
+    renderFeedback(verificationFeedback(result));
+    el('cs-feedback')?.scrollIntoView?.({ block: 'nearest' });
+}
+
 function syncBusyUI() {
     const busy = viewState.busy;
     ['cs-refresh-btn', 'cs-view-available', 'cs-view-selected', 'cs-scheme-select', 'cs-submit-btn', 'cs-clear-btn']
         .forEach(id => {
             const node = el(id);
-            if (node) node.disabled = busy;
+            if (node) node.disabled = busy || (id === 'cs-submit-btn' && viewState.needsVerification);
         });
     const tabs = el('cs-tabs');
     if (tabs) {
@@ -63,7 +108,7 @@ function syncBusyUI() {
     }
     const selectedContent = el('cs-selected-content');
     if (selectedContent) {
-        selectedContent.querySelectorAll('button.cs-drop-btn').forEach(btn => { btn.disabled = busy; });
+        selectedContent.querySelectorAll('button.cs-drop-btn').forEach(btn => { btn.disabled = busy || viewState.needsVerification; });
     }
 }
 
@@ -75,6 +120,7 @@ function setBusy(flag) {
 function renderFeedback(feedback) {
     const box = el('cs-feedback');
     if (!box) return;
+    if (!feedback && viewState.needsVerification) feedback = verificationFeedback();
     viewState.lastFeedback = feedback || null;
     box.className = 'cs-feedback';
     box.replaceChildren();
@@ -689,7 +735,7 @@ function renderSelectedCoursesPanel() {
                 dropBtn.type = 'button';
                 dropBtn.className = 'cs-drop-btn';
                 dropBtn.textContent = '退课';
-                dropBtn.disabled = viewState.busy;
+                dropBtn.disabled = viewState.busy || viewState.needsVerification;
                 dropBtn.setAttribute(
                     'aria-label',
                     `退选 ${course.course_name || course.course_id}${course.course_seq ? ` 课序号 ${course.course_seq}` : ''}`,
@@ -753,11 +799,9 @@ export async function loadCourseSelectionOverview(params = {}) {
     const url = qs ? `/api/course_selection/overview?${qs}` : '/api/course_selection/overview';
 
     try {
-        const response = await operation.wait(resources.fetch(url, {
-            headers: { 'X-Device-ID': getDeviceId() },
+        const result = await operation.wait(selectionRequest(url, {
             timeout: 25000,
         }));
-        const result = await operation.wait(response.json());
         if (!scope.isActive()) return;
 
         if (!result.success) {
@@ -773,6 +817,7 @@ export async function loadCourseSelectionOverview(params = {}) {
         }
 
         viewState.overview = result.data || null;
+        viewState.appliedFilter = null;
         viewState.overviewDirty = false;
         viewState.selectedKcIds.clear();
         renderAvailableCourses();
@@ -820,24 +865,16 @@ export async function runServerFilter({ page = null, reset = false } = {}) {
         viewState.serverFilterValues = values;
     }
 
+    const filter = { form_values: viewState.serverFilterValues, page };
     setBusy(true);
     renderFeedback({ loading: true, message: page ? `正在跳转到第 ${page} 页...` : '正在按条件查询可选课程...' });
 
     try {
-        const response = await operation.wait(resources.fetch('/api/course_selection/filter', {
+        const result = await operation.wait(selectionRequest('/api/course_selection/filter', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-Device-ID': getDeviceId(),
-            },
-            body: JSON.stringify({
-                ...ctx,
-                form_values: viewState.serverFilterValues,
-                page,
-            }),
+            body: JSON.stringify({ ...ctx, ...filter }),
             timeout: 25000,
         }));
-        const result = await operation.wait(response.json());
         if (!scope.isActive()) return;
 
         if (!result.success) {
@@ -851,6 +888,7 @@ export async function runServerFilter({ page = null, reset = false } = {}) {
         }
 
         viewState.overview = result.data || viewState.overview;
+        viewState.appliedFilter = filter;
         viewState.selectedKcIds.clear();
         renderAvailableCourses();
 
@@ -878,7 +916,7 @@ export async function runServerFilter({ page = null, reset = false } = {}) {
 }
 
 export async function submitSelectedCourses() {
-    if (viewState.busy || !viewState.overview?.available) return;
+    if (viewState.busy || viewState.needsVerification || !viewState.overview?.available) return;
     const kcIds = Array.from(viewState.selectedKcIds);
     if (!kcIds.length) return;
 
@@ -896,7 +934,7 @@ export async function submitSelectedCourses() {
         confirmText: '确认选课',
         cancelText: '取消',
     }));
-    if (!confirmed || !scope.isActive()) return;
+    if (!confirmed || !scope.isActive() || viewState.busy || viewState.needsVerification) return;
 
     const ctx = currentQueryContext();
     const submitMeta = viewState.overview.submit || {};
@@ -907,24 +945,21 @@ export async function submitSelectedCourses() {
     renderFeedback({ loading: true, message: `正在提交 ${kcIds.length} 门课程...` });
 
     try {
-        const response = await operation.wait(resources.fetch('/api/course_selection/submit', {
+        const result = await operation.wait(selectionRequest('/api/course_selection/submit', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-Device-ID': getDeviceId(),
-            },
             body: JSON.stringify({
                 ...ctx,
+                ...viewState.appliedFilter,
                 kc_ids: kcIds,
                 pre_action_type: submitMeta.pre_action_type || '',
                 submit_action_type: submitMeta.action_type || '9',
                 request_id: requestId,
             }),
             timeout: 30000,
-        }));
-        const result = await operation.wait(response.json());
+        }, 'selected_ok'));
         if (!scope.isActive()) return;
 
+        if (result.needs_verification) return requireVerification(result);
         if (!result.success) {
             renderFeedback({
                 tone: 'error',
@@ -952,11 +987,7 @@ export async function submitSelectedCourses() {
         el('cs-feedback')?.scrollIntoView?.({ block: 'nearest' });
     } catch (error) {
         if (error?.name === 'AbortError' || !scope.isActive()) return;
-        renderFeedback({
-            tone: 'error',
-            message: error?.message || '网络异常，提交结果待核实，请先查看已选课程避免重复提交。',
-            showCheckSelected: true,
-        });
+        requireVerification();
     } finally {
         if (scope.isActive()) {
             setBusy(false);
@@ -972,11 +1003,9 @@ export async function loadSelectedCourses() {
     renderFeedback({ loading: true, message: '正在查询当前已选课程...' });
 
     try {
-        const response = await operation.wait(resources.fetch('/api/course_selection/selected', {
-            headers: { 'X-Device-ID': getDeviceId() },
+        const result = await operation.wait(selectionRequest('/api/course_selection/selected', {
             timeout: 25000,
         }));
-        const result = await operation.wait(response.json());
         if (!scope.isActive()) return;
 
         if (!result.success) {
@@ -991,7 +1020,11 @@ export async function loadSelectedCourses() {
             return;
         }
 
-        viewState.selectedData = result.data || { sections: [], total_count: 0, total_credits: '' };
+        if (!Array.isArray(result.data?.sections) || result.data.verified === false) {
+            throw new Error('无法确认已选课程列表，请稍后刷新核对。');
+        }
+        viewState.needsVerification = false;
+        viewState.selectedData = result.data;
         renderSelectedCoursesPanel();
         if (Array.isArray(viewState.selectedData.messages) && viewState.selectedData.messages.length) {
             renderFeedback({ tone: 'warning', messages: viewState.selectedData.messages });
@@ -1011,7 +1044,7 @@ export async function loadSelectedCourses() {
 }
 
 export async function dropSelectedCourse(course) {
-    if (viewState.busy || !course?.droppable || !course?.drop_href) return;
+    if (viewState.busy || viewState.needsVerification || !course?.droppable || !course?.drop_href) return;
     const operation = resources.capture();
     const scope = resources.capture();
     const label = course.course_seq
@@ -1025,29 +1058,26 @@ export async function dropSelectedCourse(course) {
         cancelText: '取消',
         danger: true,
     }));
-    if (!confirmed || !scope.isActive()) return;
+    if (!confirmed || !scope.isActive() || viewState.busy || viewState.needsVerification) return;
 
     const requestId = makeRequestId();
     setBusy(true);
     renderFeedback({ loading: true, message: `正在退选「${course.course_name || course.course_id}」...` });
 
     try {
-        const response = await operation.wait(resources.fetch('/api/course_selection/drop', {
+        const result = await operation.wait(selectionRequest('/api/course_selection/drop', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-Device-ID': getDeviceId(),
-            },
             body: JSON.stringify({
                 drop_href: course.drop_href,
                 course_id: course.course_id || '',
+                course_seq: course.course_seq || '',
                 request_id: requestId,
             }),
             timeout: 30000,
-        }));
-        const result = await operation.wait(response.json());
+        }, 'dropped_ok'));
         if (!scope.isActive()) return;
 
+        if (result.needs_verification) return requireVerification(result);
         if (!result.success) {
             renderFeedback({
                 tone: 'error',
@@ -1075,12 +1105,7 @@ export async function dropSelectedCourse(course) {
         el('cs-feedback')?.scrollIntoView?.({ block: 'nearest' });
     } catch (error) {
         if (error?.name === 'AbortError' || !scope.isActive()) return;
-        renderFeedback({
-            tone: 'error',
-            message: error?.message || '退课请求异常，请先刷新已选课程核对是否已退课，避免重复操作。',
-            showRetry: true,
-            retryLabel: '刷新已选课程',
-        });
+        requireVerification();
     } finally {
         if (scope.isActive()) setBusy(false);
     }
@@ -1130,6 +1155,7 @@ function bindEvents() {
 
 export function mountCourseSelection() {
     resetViewState();
+    viewState.owner = state.currentUsername;
     const search = el('cs-local-search');
     if (search) search.value = '';
     const onlyRem = el('cs-only-remaining');

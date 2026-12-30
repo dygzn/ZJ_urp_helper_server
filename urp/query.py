@@ -1490,6 +1490,8 @@ class URP_query:
         tab_href='',
         pre_action_type='',
         submit_action_type='',
+        form_values=None,
+        page=None,
     ):
         from urp.course_selection import submit_course_selection
         return submit_course_selection(
@@ -1500,12 +1502,14 @@ class URP_query:
             tab_href=tab_href,
             pre_action_type=pre_action_type,
             submit_action_type=submit_action_type,
+            form_values=form_values,
+            page=page,
         )
 
     def course_selection_selected(self):
         from urp.course_selection import fetch_selected_courses
         return fetch_selected_courses(self)
 
-    def course_selection_drop(self, *, drop_href='', course_id=''):
+    def course_selection_drop(self, *, drop_href='', course_id='', course_seq=''):
         from urp.course_selection import drop_selected_course
-        return drop_selected_course(self, drop_href=drop_href, course_id=course_id)
+        return drop_selected_course(self, drop_href=drop_href, course_id=course_id, course_seq=course_seq)

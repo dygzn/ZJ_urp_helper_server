@@ -24,7 +24,7 @@ def _expired_login_response(user, details=None):
     return jsonify({'success': False, 'message': message})
 
 
-def _run_with_urp_session(user, urp_url, action):
+def _run_with_urp_session(user, urp_url, action, *, verify_on_return=True):
     username = user['username']
     password = user['password']
     is_logged_in, login_details = check_login_status(
@@ -45,7 +45,8 @@ def _run_with_urp_session(user, urp_url, action):
 
     try:
         result = action()
-        if probe_uncertain:
+        # 写操作可能返回去重记录或未确认结果，不能据此恢复已失效的登录。
+        if probe_uncertain and verify_on_return:
             mark_login_verified(username, urp_url)
         return result
     except URPSessionExpiredError as error:
@@ -210,7 +211,7 @@ def require_grade_login(level='basic'):
         return decorated_function
     return decorator
 
-def require_member_login(level='basic'):
+def require_member_login(level='basic', *, verify_on_return=True):
     """会员权限 + URP 登录状态检查装饰器，level: 'basic' 或 'advanced'"""
     def decorator(f):
         @wraps(f)
@@ -230,6 +231,7 @@ def require_member_login(level='basic'):
                 user,
                 urp_url,
                 lambda: f(user=user, *args, **kwargs),
+                verify_on_return=verify_on_return,
             )
 
         return decorated_function

@@ -68,6 +68,9 @@ Thumbs.db
 !/tests/browser_lazy_pages.cjs
 !/tests/test_app_error_handling.py
 !/tests/test_course_selection_ui.js
+!/tests/test_course_write_guard.py
+!/tests/test_course_selection_results.py
+!/tests/browser_course_writes.cjs
 !/tests/test_home_events.js
 !/tests/browser_home_agenda.cjs
 !/tests/browser_workspace_layout.cjs

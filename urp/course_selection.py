@@ -3,16 +3,31 @@
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+import requests
 from bs4 import BeautifulSoup
+
+from urp.login import URPSessionExpiredError
+
+
+class CourseWriteUnconfirmed(ValueError):
+    """已发出选退课操作，必须先重新核对已选列表。"""
+
 
 _FORBIDDEN_ACTION_TYPES = frozenset({'10'})
 _MUTATING_ACTION_TYPES = frozenset({'9', '10'})
 _KC_ID_RE = re.compile(r'^[A-Za-z0-9_-]{2,64}$')
 _CHECK_DEL_RE = re.compile(r"""checkDel\s*\(\s*['"][^'"]*['"]\s*,\s*['"]([^'"]+)['"]\s*\)""", re.I)
-_XS_CALL_RE = re.compile(r"""\bxs\s*\(\s*(['"])(.*?)\1\s*\)""", re.S)
+_NOTICE_CALL = re.compile(r"""\s*(?:xs|(?:window\.)?alert)\s*\(\s*(['"])(.*?)\1\s*\)\s*(?:;|$)""", re.S)
 _PAGE_TOTAL_RE = re.compile(r'共\s*(\d+)\s*页')
 _PAGE_CURRENT_RE = re.compile(r'第\s*(\d+)\s*页')
 _CREDITS_TOTAL_RE = re.compile(r'共\s*([0-9]+(?:\.[0-9]+)?)\s*学分')
+_REJECTION = re.compile(r'未(?:能|曾|被)?(?:选课|退课|退选)?成功|(?:没有|不|未能|无法|未)(?:选课|退选|退课)|'
+                        r'失败|不允许|不能|不可退|未开放|非[选退]课|冲突|余量不足|名额已满')
+_TECHNICAL_ERROR = re.compile(r'错误|异常|维护|超时|系统忙|未保存|未提交|未生效|请稍后')
+_PAGE_FAILURE = re.compile(r'(?:系统|正在|服务器|教务)(?:正在)?维护|维护中|(?:系统|服务器|数据库)(?:内部|连接)?(?:错误|异常)|'
+                           r'(?:选课|退课|退选|提交|保存|操作|处理)(?:提交)?(?:失败|不成功|未成功)|'
+                           r'(?:未能?|无法|没有)(?:(?:选课|退选|退课)成功|(?:成功)?(?:保存|提交|生效))')
+_SUBMIT_SUCCESS = re.compile(r'(?:恭喜(?:您|你)?[，,]?)?(?:(?:您|你)(?:已)?)?选课成功[！!。.]?')
 
 _FIELD_LABEL_FALLBACKS = {
     'jhxn': '计划学年学期',
@@ -136,6 +151,8 @@ def _normalize_header(value):
 
 def decode_urp_html(response):
     """按 GB18030/UTF-8 安全解码 URP 响应，避免 Resin 缺省编码导致中文乱码。"""
+    if getattr(response, 'status_code', 200) != 200:
+        raise ValueError('教务系统未返回完整页面，请刷新核对。')
     content = getattr(response, 'content', None)
     encoding = (getattr(response, 'encoding', None) or '').strip().lower()
     if isinstance(content, (bytes, bytearray)):
@@ -223,13 +240,23 @@ def _dedupe_messages(items):
     return result
 
 
+def _complete_tables(html):
+    """解析器会自动补上缺失的结束标签，写入核验必须检查原始返回内容。"""
+    markup = re.sub(r'<!--.*?-->|<script\b[^>]*>.*?</script\s*>', '', html, flags=re.I | re.S)
+    return all(len(re.findall(fr'<{tag}\b', markup, re.I)) == len(re.findall(fr'</{tag}\s*>', markup, re.I))
+               for tag in ('form', 'table'))
+
+
 def extract_urp_messages(soup):
     """提取选课提交结果、页面顶部提示或隐藏 #msg 提示，按纯文本去重返回。"""
     messages = []
 
     for script in soup.find_all('script'):
         body = script.string or script.get_text() or ''
-        for match in _XS_CALL_RE.finditer(body):
+        # 只认直接输出的提示。注释或未执行的函数体中的成功文案不能作为回执。
+        pos = 0
+        while match := _NOTICE_CALL.match(body, pos):
+            pos = match.end()
             text = _strip_html(match.group(2))
             if text:
                 messages.append(text)
@@ -258,6 +285,12 @@ def extract_urp_messages(soup):
             messages.append(text)
 
     return _dedupe_messages(messages)
+
+
+def _has_page_error(soup, messages):
+    return bool(soup.select_one('.errorTop, .error')
+                or _PAGE_FAILURE.search(soup.get_text(strip=True))
+                or any(_TECHNICAL_ERROR.search(m) for m in messages))
 
 
 def parse_scheme_page(html):
@@ -584,7 +617,7 @@ def _parse_course_table(table, *, allow_select=True, allow_drop=False):
                 continue
             if key == '_select':
                 if allow_select:
-                    checkbox = cell.find('input', attrs={'type': 'checkbox', 'name': 'kcId'}) or cell.find('input', attrs={'type': 'checkbox'})
+                    checkbox = cell.find('input', attrs={'type': 'checkbox', 'name': 'kcId'})
                     if checkbox is not None:
                         kc_val = _clean_text(checkbox.get('value', ''))
                         if kc_val:
@@ -605,6 +638,12 @@ def _parse_course_table(table, *, allow_select=True, allow_drop=False):
             elif raw_header and text:
                 item['extra'][raw_header] = text
 
+        if allow_drop and (not item['course_id'] or not item['course_name']):
+            # 维护通知、被截断的课程行不能作为“名单已空”的证据。
+            text = _normalize_header(tr.get_text(' ', strip=True))
+            if len(cells) == 1 and re.fullmatch(r'(?:暂无|没有|无)(?:已选)?(?:课程|记录|数据)[。！!]?', text):
+                continue
+            return [], []
         if not item['course_id'] and not item['course_name']:
             continue
 
@@ -641,6 +680,7 @@ def parse_course_list_page(html):
 
     pre_action_type = ''
     submit_action_type = '9'
+    act = None
     if submit_form:
         pre = submit_form.find('input', attrs={'name': 'preActionType'})
         act = submit_form.find('input', attrs={'name': 'actionType'})
@@ -664,9 +704,22 @@ def parse_course_list_page(html):
     filter_form = _parse_filter_form(soup)
     pagination = _parse_pagination(soup)
 
-    has_selection_surface = bool(submit_form or table or filter_form)
+    columns = {_HEADER_MAP.get(h) for h in raw_headers}
+    recognized = {'course_id', 'course_name'} <= columns
+    has_selection_surface = bool(recognized or (filter_form and filter_form['fields']))
+    # 表头、提交表单与可选项须属于同一页面。
+    page_error = _has_page_error(soup, messages)
+    can_submit = bool(
+        recognized and submit_form and table.find_parent('form') is submit_form
+        and '_select' in columns
+        and normalize_xk_relative_url(submit_form.get('action') or 'xkAction.do', allow_mutating=True)
+        and (not act or _clean_text(act.get('value')) == submit_action_type)
+        and not page_error
+    )
     return {
         'has_selection_surface': has_selection_surface,
+        'can_submit': can_submit,
+        'page_error': page_error,
         'page_title': title,
         'messages': messages,
         'courses': courses,
@@ -689,6 +742,10 @@ def parse_selected_courses_page(html):
     # URP actionType=7 依次以 tblHead 标题 + titleTop2 表格呈现：选中课程 / 志愿课程 / 待抽签课程
     heads = soup.find_all('table', id='tblHead')
     tables = soup.find_all('table', id='user')
+    verified = (bool(tables) and not _has_page_error(soup, messages)
+                and not any(_REJECTION.search(m) for m in messages)
+                and _complete_tables(html))
+    has_main = False
     for idx, table in enumerate(tables):
         label = ''
         if idx < len(heads):
@@ -697,7 +754,15 @@ def parse_selected_courses_page(html):
                 label = _clean_text(bold.get_text(' ', strip=True))
         if not label:
             label = f'已选分组 {idx + 1}'
-        courses, _ = _parse_course_table(table, allow_select=False, allow_drop=True)
+        if (('选中课程' in label or '已选课程' in label) and not re.search('志愿|抽签', label)
+                or (len(tables) == 1 and label == '已选分组 1')):
+            has_main = True
+        courses, headers = _parse_course_table(table, allow_select=False, allow_drop=True)
+        columns = {_HEADER_MAP.get(h) for h in headers}
+        if (not {'course_id', 'course_name'} <= columns or '_select' in columns
+                or not ('_action' in columns or 'selection_status' in columns
+                        or any(word in label for word in ('选中', '已选课程', '志愿', '抽签')))):
+            verified = False
         sections.append({
             'title': label,
             'courses': courses,
@@ -708,6 +773,7 @@ def parse_selected_courses_page(html):
     total_credits = credits_match.group(1) if credits_match else ''
 
     return {
+        'verified': verified and has_main,
         'messages': messages,
         'total_credits': total_credits,
         'sections': sections,
@@ -797,7 +863,19 @@ def _open_selection_context(query, fajhh='', xdlxdm=''):
     }
 
 
-def fetch_course_selection_overview(query, *, fajhh='', xdlxdm='', tab_href='', page=None):
+def _check_list_page(result, parsed, html, submit_ids):
+    if not parsed['has_selection_surface'] or parsed['page_error']:
+        result.update(available=False, courses=[], filter_form=None,
+                      message=_extract_unavailable_reason(html, parsed['messages']))
+    elif submit_ids is not None:
+        active = {row['kc_id'] for row in parsed['courses'] if row['selectable'] and not row['disabled']}
+        if not (parsed['can_submit'] and _complete_tables(html) and active.issuperset(submit_ids)):
+            result.update(available=False, courses=[],
+                          message='选课表单或可选课程已变化，本次未提交，请刷新可选列表。')
+    return result
+
+
+def fetch_course_selection_overview(query, *, fajhh='', xdlxdm='', tab_href='', page=None, submit_ids=None):
     """动态加载当前开放的网上选课默认页（或指定方案/分类 Tab/页码）。"""
     ctx = _open_selection_context(query, fajhh=fajhh, xdlxdm=xdlxdm)
     shell = parse_shell_page(ctx['document'])
@@ -853,31 +931,16 @@ def fetch_course_selection_overview(query, *, fajhh='', xdlxdm='', tab_href='', 
                     [('pageNumber1', str(int(page))), ('actionType', at)],
                     referer=list_url,
                 )
-                parsed = parse_course_list_page(decode_urp_html(page_resp))
+                list_html = decode_urp_html(page_resp)
+                parsed = parse_course_list_page(list_html)
+    else:
+        target_href = ''
+        list_html = ctx['html']
+        parsed = parse_course_list_page(ctx['document'])
 
-        return _format_overview_response(ctx, shell, target_href, parsed)
-
-    # 入口直接返回课程列表页或非选课时间提示页
-    parsed = parse_course_list_page(ctx['document'])
-    if not parsed['has_selection_surface']:
-        return {
-            'available': False,
-            'message': _extract_unavailable_reason(ctx['html'], parsed['messages']),
-            'schemes': ctx['schemes'],
-            'active_scheme': ctx['active_scheme'],
-            'term_title': '',
-            'scheme_title': '',
-            'tabs': [],
-            'active_tab_href': '',
-            'page_title': parsed['page_title'],
-            'messages': parsed['messages'],
-            'courses': [],
-            'filter_form': None,
-            'pagination': parsed['pagination'],
-            'submit': parsed['submit'],
-        }
-
-    return _format_overview_response(ctx, None, '', parsed)
+    # 直接返回的页面与 iframe 必须执行相同检查。仅查询时也允许只有筛选器的页面。
+    result = _format_overview_response(ctx, shell, target_href, parsed)
+    return _check_list_page(result, parsed, list_html, submit_ids)
 
 
 def _format_overview_response(ctx, shell, active_tab_href, parsed):
@@ -900,7 +963,7 @@ def _format_overview_response(ctx, shell, active_tab_href, parsed):
     }
 
 
-def _post_gbk_form(query, relative_action, pairs, *, referer):
+def _post_gbk_form(query, relative_action, pairs, *, referer, write=False):
     safe_action = normalize_xk_relative_url(relative_action, allow_mutating=True)
     if not safe_action:
         raise ValueError('无效的选课请求路径。')
@@ -912,12 +975,13 @@ def _post_gbk_form(query, relative_action, pairs, *, referer):
         f'{query.url}{safe_action}',
         data=encoded.encode('ascii'),
         headers=headers,
+        allow_redirects=not write,
         verify=False,
         timeout=15,
     )
 
 
-def filter_course_selection(query, *, fajhh='', xdlxdm='', tab_href='', form_values=None, page=None):
+def filter_course_selection(query, *, fajhh='', xdlxdm='', tab_href='', form_values=None, page=None, submit_ids=None):
     """按当前页面动态提供的筛选表单或页码执行查询（仅只读查询，严禁提交/退课）。"""
     overview = fetch_course_selection_overview(query, fajhh=fajhh, xdlxdm=xdlxdm, tab_href=tab_href)
     if not overview['available']:
@@ -943,7 +1007,10 @@ def filter_course_selection(query, *, fajhh='', xdlxdm='', tab_href='', form_val
                 raise ValueError('不允许的查询动作。')
             pairs.append((hname, '' if hval is None else str(hval)))
         resp = _post_gbk_form(query, filter_form['action'], pairs, referer=referer)
-        parsed = parse_course_list_page(decode_urp_html(resp))
+        html = decode_urp_html(resp)
+        parsed = parse_course_list_page(html)
+        if not parsed['has_selection_surface'] or parsed['page_error']:
+            return _check_list_page(overview, parsed, html, submit_ids)
 
     if page is not None:
         try:
@@ -958,12 +1025,15 @@ def filter_course_selection(query, *, fajhh='', xdlxdm='', tab_href='', form_val
             if not at or not at.isdigit() or at in _MUTATING_ACTION_TYPES:
                 raise ValueError('当前页面不支持翻页查询。')
             resp = _post_gbk_form(query, 'xkAction.do', [('pageNumber1', str(page_num)), ('actionType', at)], referer=referer)
-            parsed = parse_course_list_page(decode_urp_html(resp))
+            html = decode_urp_html(resp)
+            parsed = parse_course_list_page(html)
 
     if parsed is None:
+        if submit_ids is not None:
+            raise ValueError('选课筛选条件已变化，本次未提交，请刷新可选列表。')
         return overview
 
-    return {
+    result = {
         **overview,
         'page_title': parsed['page_title'] or overview['page_title'],
         'messages': parsed['messages'],
@@ -972,6 +1042,7 @@ def filter_course_selection(query, *, fajhh='', xdlxdm='', tab_href='', form_val
         'pagination': parsed['pagination'],
         'submit': parsed['submit'],
     }
+    return _check_list_page(result, parsed, html, submit_ids)
 
 
 def submit_course_selection(
@@ -983,6 +1054,8 @@ def submit_course_selection(
     tab_href='',
     pre_action_type='',
     submit_action_type='',
+    form_values=None,
+    page=None,
 ):
     """提交选课（POST /xkAction.do），自动保障方案 Session 并返回教务提示与最新列表。"""
     if not isinstance(kc_ids, list) or not kc_ids:
@@ -1000,8 +1073,17 @@ def submit_course_selection(
     if len(normalized_ids) > 20:
         raise ValueError('单次最多同时提交 20 门课程。')
 
-    # 先建立同 Session 下的方案与目标列表上下文，避免跨请求/重登录后 Session 丢失方案状态
-    overview = fetch_course_selection_overview(query, fajhh=fajhh, xdlxdm=xdlxdm, tab_href=tab_href)
+    # 此时尚未提交，读失败和写入结果不明要区分处理。
+    try:
+        context = dict(fajhh=fajhh, xdlxdm=xdlxdm, tab_href=tab_href, submit_ids=normalized_ids)
+        if page is not None or form_values is not None:
+            overview = filter_course_selection(query, form_values=form_values, page=page, **context)
+        else:
+            overview = fetch_course_selection_overview(query, **context)
+    except URPSessionExpiredError:
+        raise
+    except requests.RequestException as exc:
+        raise ValueError('无法读取可选课程，本次未提交，请刷新可选列表。') from exc
     if not overview['available']:
         return {
             'selected_ok': False,
@@ -1018,6 +1100,9 @@ def submit_course_selection(
     resolved_action = str(submit_action_type or '').strip() or overview['submit'].get('action_type', '') or '9'
     if not resolved_action.isdigit() or resolved_action in _FORBIDDEN_ACTION_TYPES:
         raise ValueError('选课提交参数无效，禁止执行非选课操作。')
+    if (resolved_action != (overview['submit'].get('action_type') or '9')
+            or (overview['submit'].get('pre_action_type') and resolved_pre != overview['submit']['pre_action_type'])):
+        raise ValueError('当前选课表单已变化，本次未提交，请刷新可选列表。')
 
     referer = f"{query.url}{overview['active_tab_href']}" if overview['active_tab_href'] else f'{query.url}xkAction.do'
     pairs = [('kcId', kc_id) for kc_id in normalized_ids]
@@ -1025,12 +1110,25 @@ def submit_course_selection(
         pairs.append(('preActionType', resolved_pre))
     pairs.append(('actionType', resolved_action))
 
-    resp = _post_gbk_form(query, 'xkAction.do', pairs, referer=referer)
-    parsed = parse_course_list_page(decode_urp_html(resp))
+    from services.course_write_guard import check_write_binding
+    check_write_binding()
+    try:
+        resp = _post_gbk_form(query, 'xkAction.do', pairs, referer=referer, write=True)
+        html = decode_urp_html(resp) if resp.status_code == 200 else ''
+        parsed = parse_course_list_page(html)
+    except URPSessionExpiredError as exc:
+        # 已发送写请求，不能由通用登录装饰器重复提交。
+        raise CourseWriteUnconfirmed('选课结果尚未确认，请重新登录后刷新已选课程核对。') from exc
+    except ValueError as exc:
+        raise CourseWriteUnconfirmed('无法解析选课结果，请先刷新已选课程核对。') from exc
     messages = parsed['messages']
-    selected_ok = any('选课成功' in msg for msg in messages)
-    if not messages:
-        messages = ['教务系统未返回明确提示，请切换到已选课程核对选课结果。']
+    rejected = any(_REJECTION.search(m) for m in messages)
+    positive = any(_SUBMIT_SUCCESS.fullmatch(_normalize_header(m)) for m in messages)
+    ambiguous = parsed['page_error'] or not _complete_tables(html)
+    selected_ok = positive and not rejected and not ambiguous
+    needs_verification = not selected_ok and (ambiguous or not rejected or positive or len(normalized_ids) > 1)
+    if needs_verification:
+        messages = ['选课结果尚未确认，请先查看已选课程核对。', *messages]
 
     refreshed_overview = {
         **overview,
@@ -1043,8 +1141,9 @@ def submit_course_selection(
     }
     return {
         'selected_ok': selected_ok,
+        'needs_verification': needs_verification,
         'messages': messages,
-        'overview': refreshed_overview,
+        'overview': refreshed_overview if parsed['has_selection_surface'] else None,
     }
 
 
@@ -1059,21 +1158,26 @@ def fetch_selected_courses(query):
         timeout=15,
     )
     html = decode_urp_html(resp)
-    return parse_selected_courses_page(html)
+    selected = parse_selected_courses_page(html)
+    if not selected['verified']:
+        raise ValueError('未能读取有效的已选课程列表，请稍后刷新核对。')
+    return selected
 
 
-def _find_matching_droppable(selected_data, *, drop_href='', course_id=''):
+def _find_matching_droppable(selected_data, *, drop_href='', course_id='', course_seq=''):
+    matches = []
     for section in selected_data.get('sections') or []:
         for course in section.get('courses') or []:
             if not course.get('droppable') or not course.get('drop_href'):
                 continue
-            if drop_href and course['drop_href'] == drop_href:
-                return course
-            if not drop_href and course_id and (
-                course.get('course_id') == course_id or course.get('kc_id') == course_id
-            ):
-                return course
-    return None
+            if drop_href and course['drop_href'] != drop_href:
+                continue
+            if course_id and course_id not in (course['course_id'], course['kc_id']):
+                continue
+            if course_seq and course_seq != course['course_seq']:
+                continue
+            matches.append(course)
+    return matches[0] if len(matches) == 1 else None
 
 
 def _course_still_selected(selected_data, target):
@@ -1085,13 +1189,13 @@ def _course_still_selected(selected_data, target):
             if target_href and course.get('drop_href') == target_href:
                 return True
             if target_id and course.get('course_id') == target_id and (
-                not target_seq or course.get('course_seq') == target_seq
+                not target_seq or not course.get('course_seq') or course['course_seq'] == target_seq
             ):
                 return True
     return False
 
 
-def drop_selected_course(query, *, drop_href='', course_id=''):
+def drop_selected_course(query, *, drop_href='', course_id='', course_seq=''):
     """执行退课：先拉取实时 actionType=7 做白名单核对，再发起 actionType=10 并核验结果。"""
     normalized_href = normalize_drop_relative_url(drop_href) if drop_href else ''
     clean_course_id = str(course_id or '').strip()
@@ -1100,43 +1204,56 @@ def drop_selected_course(query, *, drop_href='', course_id=''):
     if not normalized_href and (not clean_course_id or not _KC_ID_RE.match(clean_course_id)):
         raise ValueError('请指定需要退选的课程。')
 
-    before = fetch_selected_courses(query)
+    try:
+        before = fetch_selected_courses(query)
+    except URPSessionExpiredError:
+        raise
+    except requests.RequestException as exc:
+        raise ValueError('未能读取已选课程，本次未执行退课，请刷新已选课程。') from exc
     target = _find_matching_droppable(
         before,
         drop_href=normalized_href,
         course_id=clean_course_id,
+        course_seq=course_seq,
     )
     if target is None:
         raise ValueError('该课程当前不可退选或已不在已选列表中，请刷新已选课程核对。')
 
+    from services.course_write_guard import check_write_binding
+    check_write_binding()
     referer = f'{query.url}xkAction.do?actionType=7&yzxh={query.account}'
-    resp = query._request(
-        'GET',
-        f"{query.url}{target['drop_href']}",
-        headers=_build_headers(referer),
-        verify=False,
-        timeout=15,
-    )
-    after = parse_selected_courses_page(decode_urp_html(resp))
+    try:
+        resp = query._request(
+            'GET',
+            f"{query.url}{target['drop_href']}",
+            headers=_build_headers(referer),
+            allow_redirects=False,
+            verify=False,
+            timeout=15,
+        )
+        after = parse_selected_courses_page(decode_urp_html(resp) if resp.status_code == 200 else '')
+    except URPSessionExpiredError as exc:
+        # 已发送写请求，不能由通用登录装饰器重复提交。
+        raise CourseWriteUnconfirmed('退课结果尚未确认，请重新登录后刷新已选课程核对。') from exc
+    except ValueError as exc:
+        raise CourseWriteUnconfirmed('无法解析退课结果，请先刷新已选课程核对。') from exc
     messages = list(after.get('messages') or [])
-    has_sections = bool(after.get('sections'))
-    has_error_msg = any(
-        any(token in msg for token in ('失败', '不能', '不允许', '非退课', '错误', '未开放'))
-        for msg in messages
-    )
-    still_present = _course_still_selected(after, target) if has_sections else True
-    dropped_ok = has_sections and (not still_present) and (not has_error_msg)
+    # 只返回志愿课程、缺少目标分组，或错把维护页当成空表，都不能证明退课成功。
+    group = next((s['title'] for s in before.get('sections', []) if target in s['courses']), None)
+    verified = after['verified'] and any(s['title'] == group for s in after['sections'])
+    rejected = any(_REJECTION.search(msg) for msg in messages)
+    dropped_ok = verified and not _course_still_selected(after, target) and not rejected
 
     course_label = target.get('course_name') or target.get('course_id') or '该课程'
     if dropped_ok:
         if not messages:
             messages = [f'已成功退选「{course_label}」。']
-    else:
-        if not messages:
-            messages = ['未能确认退课是否生效，请刷新已选课程或到教务系统核对。']
+    elif not verified or not rejected:
+        messages.insert(0, '未能确认退课是否生效，请先刷新已选课程核对。')
 
     return {
         'dropped_ok': dropped_ok,
+        'needs_verification': not verified or (not dropped_ok and not rejected),
         'messages': messages,
-        'selected': after if has_sections else before,
+        'selected': after if verified else before,
     }

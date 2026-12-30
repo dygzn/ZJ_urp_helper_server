@@ -175,7 +175,7 @@ const { mountChat, unmountChat } = lazyPage('chat', () => import('./modules/chat
     'mountChat', [], ['unmountChat']);
 const lab = lazyPage('lab', () => import('./modules/lab.js?v=13'), 'mountLab',
     ['initializeLab', 'loadLabPage'], ['unmountLab', 'resetLabState']);
-const courseSelection = lazyPage('course-selection', () => import('./modules/course-selection.js'), 'mountCourseSelection',
+const courseSelection = lazyPage('course-selection', () => import('./modules/course-selection.js?v=20261229'), 'mountCourseSelection',
     ['switchCourseSelectionView', 'loadCourseSelectionOverview', 'runServerFilter', 'submitSelectedCourses',
         'loadSelectedCourses', 'dropSelectedCourse'], ['unmountCourseSelection']);
 const { mountClassrooms } = lazyPage('classrooms', () => import('./modules/classrooms.js?v=20261229'), 'mountClassrooms');
