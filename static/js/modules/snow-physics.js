@@ -1,7 +1,13 @@
 // 坐标和半径按视口 CSS 像素计，时间按秒计。
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
-const packing = .6, maxRadius = 22, maxArea = Math.PI * maxRadius ** 2 / packing;
-const floorImpact = 840, wallImpact = 800, pairImpact = 900;
+const minRadius = 10, maxRadius = 22, maxArea = 5000;
+const floorImpact = 840, wallImpact = 450, rollingImpact = 300, glancingImpact = 800, pairImpact = 900;
+
+function pack(ball, area) {
+    // 将实际雪量映射到可见截面积，最小显示半径不计入碎裂时的返还量。
+    ball.collected = Math.min(maxArea, ball.collected + area);
+    ball.r = Math.sqrt(minRadius ** 2 + (maxRadius ** 2 - minRadius ** 2) * ball.collected / maxArea);
+}
 
 export function createSnowPlay({ onBreak } = {}) {
     const balls = [], men = [];
@@ -12,17 +18,33 @@ export function createSnowPlay({ onBreak } = {}) {
         return clamp(x, bounds.left + margin, bounds.right - margin);
     }
 
-    function shatter(ball) {
+    function shatter(ball, side) {
         const { x, y, r, vx, vy, collected } = ball;
         balls.splice(balls.indexOf(ball), 1);
-        onBreak?.({ x, y, r, vx, vy, collected });
+        onBreak?.({ x, y, r, vx, vy, collected, side });
+    }
+
+    function grounded(ball) {
+        // 按下和拖动会先抖落少量松雪，容许帧间雪面略微降低。
+        return ball.y + ball.r >= bounds.floorAt(ball.x) - 2;
+    }
+
+    function rollAlongGround(ball, fromX) {
+        const toX = fitX(ball.x, ball.r);
+        if (fromX !== toX && ball.collected < maxArea && bounds.collect) {
+            const area = bounds.collect(fromX, toX, ball.r, maxArea - ball.collected);
+            if (area > 0) pack(ball, area);
+        }
+        // 采雪会挖低脚下的雪面，按新半径和新雪深贴地，避免被当作起跳或下砸。
+        ball.y = bounds.floorAt(fitX(ball.x, ball.r)) - ball.r;
     }
 
     function confine(ball, dt = 0) {
         const x = fitX(ball.x, ball.r);
         const floor = bounds.floorAt(x) - ball.r;
         const y = clamp(ball.y, bounds.top + ball.r, floor);
-        const side = x !== ball.x, ceiling = y > ball.y, landed = y === floor && ball.vy >= 0;
+        const side = x === ball.x ? null : (x > ball.x ? 'left' : 'right');
+        const ceiling = y > ball.y, landed = y === floor && ball.vy >= 0;
         const below = ball.y > floor + .5;
         ball.x = x;
         ball.y = y;
@@ -39,9 +61,14 @@ export function createSnowPlay({ onBreak } = {}) {
             }
             return;
         }
-        // 只计算撞向表面的分量，沿雪面快速滚动仍能减速、弹开。
-        if ((side && Math.abs(ball.vx) >= wallImpact) || (ceiling && -ball.vy >= wallImpact)
-            || (landed && ball.vy >= floorImpact)) return shatter(ball);
+        if (side) {
+            // 地面阻尼会消耗横甩速度，擦墙斜抛则让球继续飞行。
+            const speed = Math.abs(ball.vx);
+            const threshold = landed ? rollingImpact : speed < Math.abs(ball.vy) ? glancingImpact : wallImpact;
+            if (speed >= threshold) return shatter(ball, side);
+        }
+        if (ceiling && -ball.vy >= glancingImpact) return shatter(ball, 'top');
+        if (landed && ball.vy >= floorImpact) return shatter(ball, 'floor');
         if (side) ball.vx *= -.52;
         if (landed) {
             ball.thrown = false;
@@ -58,9 +85,7 @@ export function createSnowPlay({ onBreak } = {}) {
         }
         held = ball;
         grip = null;
-        // 最小显示半径不计入实际雪量，碎裂时最多返还收集的部分。
-        ball.collected = Math.min(maxArea, ball.collected + area);
-        ball.r = clamp(Math.sqrt(ball.collected * packing / Math.PI), 10, maxRadius);
+        pack(ball, area);
         // 只在滚雪球时为新球腾出地面，窄屏上至少保留一对。
         let width = balls.reduce((sum, b) => sum + 2 * b.r, 0);
         while (balls.length > 8 || (balls.length > 2 && width > bounds.right - bounds.left)) {
@@ -76,7 +101,7 @@ export function createSnowPlay({ onBreak } = {}) {
 
     function grab(ball, x, y) {
         held = ball;
-        grip = { dx: ball.x - x, dy: ball.y - y, idle: 0 };
+        grip = { dx: ball.x - x, dy: ball.y - y, groundY: grounded(ball) ? y : null, idleX: 0, idleY: 0 };
         ball.vx = ball.vy = 0;
         ball.thrown = false;
     }
@@ -84,13 +109,22 @@ export function createSnowPlay({ onBreak } = {}) {
     function drag(x, y, dt) {
         if (!grip) return;
         const prevX = held.x, prevY = held.y;
+        const rolling = grip.groundY !== null && y >= grip.groundY - 3 && grounded(held);
         held.x = x + grip.dx;
         held.y = y + grip.dy;
+        if (rolling) rollAlongGround(held, prevX);
         confine(held);
-        grip.idle = 0;
+        if (!rolling) grip.groundY = grounded(held) ? y : null;
         const seconds = Math.max(dt, 1 / 120);
-        held.vx = clamp((held.x - prevX) / seconds, -850, 850);
-        held.vy = clamp((held.y - prevY) / seconds, -850, 850);
+        // 指针越过墙后保留短时的横甩速度，沿墙竖直拖动不续期。
+        const atWall = held.x <= bounds.left + held.r || held.x >= bounds.right - held.r;
+        if (held.x !== prevX || !atWall) {
+            const vx = clamp((x + grip.dx - prevX) / seconds, -850, 850);
+            if (!atWall || vx * held.vx <= 0 || Math.abs(vx) > Math.abs(held.vx)) held.vx = vx;
+            grip.idleX = 0;
+        }
+        held.vy = rolling ? 0 : clamp((held.y - prevY) / seconds, -850, 850);
+        grip.idleY = 0;
         held.angle += (held.x - prevX) / held.r;
     }
 
@@ -143,8 +177,8 @@ export function createSnowPlay({ onBreak } = {}) {
                 const shift = (span - distance) / 2;
                 const approach = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
                 if (approach >= pairImpact) {
-                    shatter(a);
-                    shatter(b);
+                    shatter(a, 'pair');
+                    shatter(b, 'pair');
                     return;
                 }
                 const impulse = .74 * Math.max(0, approach);
@@ -166,7 +200,8 @@ export function createSnowPlay({ onBreak } = {}) {
         bounds = nextBounds;
         for (const man of men) placeMan(man);
         for (const ball of balls) confine(ball);
-        if (grip && (grip.idle += dt) >= .1) held.vx = held.vy = 0;
+        if (grip && (grip.idleX += dt) >= .1) held.vx = 0;
+        if (grip && (grip.idleY += dt) >= .1) held.vy = 0;
         // 短步进避免低帧率下高速雪球穿透。零步长只刷新视口。
         if (!dt) return;
         const count = Math.ceil(dt * 120);
@@ -176,10 +211,12 @@ export function createSnowPlay({ onBreak } = {}) {
                 const ball = balls[j];
                 if (ball === held) continue;
                 const start = ball.x;
+                const rolling = ball.vx !== 0 && ball.vy === 0 && grounded(ball);
                 // 日程卡初次滚落、视口拉高等非手动抛落保留一次安全着陆。
                 ball.vy = Math.min(ball.thrown ? 1200 : 760, ball.vy + 1500 * h);
                 ball.x += ball.vx * h;
                 ball.y += ball.vy * h;
+                if (rolling) rollAlongGround(ball, start);
                 confine(ball, h);
                 ball.angle += (ball.x - start) / ball.r;
             }

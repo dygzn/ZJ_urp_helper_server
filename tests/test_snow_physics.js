@@ -20,12 +20,12 @@ test('扫开的面积让同一雪球长大并沿雪面转动，停手后原地�
     const play = await scene();
     const ball = play.roll(null, 80, 150);
     const start = ball.r;
-    assert.equal(start, 10);
+    assert.ok(start >= 10 && start < 11);
     assert.equal(ball.collected, 150);
     assert.equal(play.roll(ball, 130, 450), ball);
     assert.ok(ball.angle > 0 && ball.r > start);
     assert.equal(ball.collected, 600);
-    assert.equal(ball.r, Math.sqrt(600 * .6 / Math.PI));
+    assert.ok(ball.r > start + 1);
     play.roll(ball, 200, 10000);
     assert.equal(ball.r, 22);
     const full = ball.collected;
@@ -36,6 +36,99 @@ test('扫开的面积让同一雪球长大并沿雪面转动，停手后原地�
     assert.equal(ball.x, 200);
     assert.equal(ball.y + ball.r, 400);
     assert.equal(play.balls.length, 1);
+});
+
+test('小雪球沿地面拖动时收集真实雪量，反向经过缺口和静止时不再长大', async () => {
+    const play = await scene();
+    const track = [];
+    let depth = 5;
+    const snow = {
+        ...bounds, floorAt: x => x < 120 ? 400 - depth : 400,
+        collect(from, to, radius, remaining) {
+            track.push([from, to]);
+            assert.ok(radius >= 10 && remaining > 0);
+            const area = depth * Math.abs(to - from);
+            depth = 0;
+            return area;
+        }
+    };
+    play.step(0, snow);
+    const ball = place(play, 80);
+    const start = ball.r, y = ball.y;
+    play.grab(ball, 80, y);
+    play.drag(140, y, .2);
+    assert.ok(ball.r > start + 1);
+    assert.equal(ball.collected, 450);
+    assert.equal(ball.y + ball.r, 400);
+    const grown = ball.r;
+    play.drag(80, y, .2);
+    play.drag(80, y, .1);
+    play.release(true);
+    play.step(.1, snow);
+    assert.equal(ball.r, grown);
+    assert.deepEqual(track, [[80, 140], [140, 80]]);
+});
+
+test('松手后沿起伏雪面惯性滚动，连续路段只收集一次，到上限时停止扣雪', async () => {
+    const play = await scene();
+    let next = 80, remaining, calls = 0;
+    const snow = {
+        ...bounds, floorAt: x => 390 + Math.sin(x / 8) * 8,
+        collect(from, to, radius, capacity) {
+            assert.equal(from, next);
+            assert.ok(to > from && radius < 22);
+            if (calls++) assert.ok(Math.abs(capacity - remaining) < 1e-8);
+            next = to;
+            const taken = Math.min((to - from) * 10, capacity);
+            remaining = capacity - taken;
+            return taken;
+        }
+    };
+    play.step(0, snow);
+    const ball = play.roll(null, 80, 4200);
+    play.release();
+    play.grab(ball, 80, ball.y);
+    play.drag(110, ball.y, .08);
+    const size = ball.r;
+    play.release();
+    play.step(.1, snow);
+    assert.ok(ball.r > size);
+    assert.equal(ball.y + ball.r, snow.floorAt(ball.x));
+    assert.equal(next, ball.x);
+    play.step(.3, snow);
+    assert.equal(ball.r, 22);
+    assert.equal(remaining, 0);
+    assert.ok(next < ball.x);
+});
+
+test('提起、空中移动、落地和缩小视口都不会隔空收集雪', async () => {
+    const play = await scene();
+    const snow = { ...bounds, collect: () => assert.fail('没有贴地滚动') };
+    play.step(0, snow);
+    const ball = place(play, 80);
+    play.grab(ball, 80, ball.y);
+    play.drag(180, 280, .25);
+    play.drag(240, 280, .3);
+    play.release();
+    play.step(.1, snow);
+    play.grab(ball, ball.x, ball.y);
+    play.drag(350, 400, .5);
+    play.release(true);
+    play.step(.1, { ...snow, right: 300 });
+    assert.equal(ball.collected, 150);
+});
+
+test('按下时松雪消耗使地面略微降低，仍可从当前落点继续滚动', async () => {
+    const play = await scene();
+    let floor = 370;
+    const snow = { ...bounds, floorAt: () => floor, collect: () => 100 };
+    play.step(0, snow);
+    const ball = place(play, 80);
+    floor += 1.5;
+    play.grab(ball, 80, ball.y);
+    play.drag(100, ball.y, .1);
+    assert.equal(ball.collected, 250);
+    assert.equal(ball.y + ball.r, floor);
 });
 
 test('日程卡上滚出的雪球只在松手后离开卡边', async () => {
@@ -93,8 +186,54 @@ test('高处松手或低处用力下砸只碎一次，回调拿到落点和反�
         assert.equal(pieces.length, 1);
         const [{ vy, ...position }] = pieces;
         assert.ok(vy > 850);
-        assert.deepEqual(position, { x: 200, y: 400 - ball.r, r: ball.r, vx: 0, collected: 150 });
+        assert.deepEqual(position, { x: 200, y: 400 - ball.r, r: ball.r, vx: 0, collected: 150, side: 'floor' });
     }
+});
+
+test('横甩撞墙、惯性滚到墙边和向上撞顶按撞击方向只碎一次', async () => {
+    for (const [x, y, dt, side] of [
+        [410, 295, .32, 'right'], [90, 390, .3, 'left'], [250, 38, .1, 'top']
+    ]) {
+        const pieces = [];
+        const play = await scene({ onBreak: hit => pieces.push(hit) });
+        const ball = place(play, 250);
+        play.grab(ball, ball.x, ball.y);
+        play.drag(x, y, dt);
+        play.release();
+        play.step(.5, bounds);
+        assert.deepEqual(play.balls, []);
+        assert.deepEqual(pieces.map(hit => hit.side), [side]);
+    }
+});
+
+test('快速拖至侧墙后立刻松手会碎，停手、慢拖和取消不会碎', async () => {
+    for (const action of ['throw', 'pause', 'slow', 'cancel']) {
+        const pieces = [];
+        const play = await scene({ onBreak: hit => pieces.push(hit) });
+        const ball = place(play, 380);
+        play.grab(ball, ball.x, ball.y);
+        play.drag(498, ball.y, action === 'slow' ? .8 : .1);
+        // 指针还在往外移动，球心已经被墙限制。
+        play.drag(500, ball.y, .01);
+        if (action === 'pause') play.step(.15, bounds);
+        play.release(action === 'cancel');
+        play.step(.1, bounds);
+        assert.deepEqual(pieces.map(hit => hit.side), action === 'throw' ? ['right'] : []);
+        assert.equal(play.balls.length, action === 'throw' ? 0 : 1);
+    }
+});
+
+test('停在墙边后沿墙竖直拖动不会产生横向撞击', async () => {
+    const play = await scene();
+    const ball = place(play, 380);
+    play.grab(ball, ball.x, ball.y);
+    play.drag(500, 330, .1);
+    play.step(.12, bounds);
+    play.drag(500, 329, .01);
+    play.release();
+    play.step(.1, bounds);
+    assert.equal(ball.vx, 0);
+    assert.deepEqual(play.balls, [ball]);
 });
 
 test('大力向上斜抛撞墙后仍会反弹，随后从高处坠落摔碎', async () => {
@@ -143,6 +282,7 @@ test('相向猛撞时两球各碎一次，不误合成，也不影响旁边的�
     assert.deepEqual(play.balls, [spare]);
     assert.equal(play.men.length, 0);
     assert.equal(pieces.length, 2);
+    assert.ok(pieces.every(hit => hit.side === 'pair'));
     assert.ok(pieces.some(hit => hit.vx > 700));
     assert.ok(pieces.some(hit => hit.vx < -700));
 });

@@ -1,11 +1,11 @@
 // 每约 2 CSS 像素保存一列真实雪深。横扫和回填的量都是截面积（CSS px²）。
 const clamp = n => Math.max(0, Math.min(1, n));
 const { sin, cos, PI } = Math;
-const START = 30, FULL = 300, REFILL = 150;
+const FULL = 300, REFILL = 150;
 
 function coverage(seconds, mobile) {
-    const progress = clamp((seconds - START) / (FULL - START));
-    return mobile ? Math.log1p(progress * 90) / Math.log(91) : progress ** .72;
+    const rate = mobile ? 14 : 8;
+    return Math.log1p(clamp(seconds / FULL) * rate) / Math.log1p(rate);
 }
 
 export function createBank(width, mobile, ledge = false, previous = null, inset = false) {
@@ -13,6 +13,7 @@ export function createBank(width, mobile, ledge = false, previous = null, inset 
     const last = Math.max(1, Math.ceil(width / 2));
     const step = width / last;
     const profile = new Float32Array(last + 1);
+    const hollows = new Float32Array(last + 1);
     const heights = new Float32Array(last + 1);
     let elapsed = previous?.elapsed ?? 0;
     for (let i = 0; i <= last; i++) {
@@ -25,6 +26,8 @@ export function createBank(width, mobile, ledge = false, previous = null, inset 
         const base = mobile ? (ledge ? 3.5 : 7) : 0;
         const peak = ledge ? 10 : 26;
         profile[i] = (base + (peak - base) * Math.max(.23, clamp(shape))) * edge * (2 - edge);
+        // 最初是分散的小堆，低处稍晚填满，避免同时浮现一条整齐的边线。
+        hollows[i] = .5 + .31 * sin(x * .17) + .18 * cos(x * .37);
         if (previous) heights[i] = previous.heightAt(t * previous.width);
     }
 
@@ -40,8 +43,9 @@ export function createBank(width, mobile, ledge = false, previous = null, inset 
         const fresh = target - coverage(elapsed, mobile) + (seconds - elapsed) / REFILL;
         elapsed = seconds;
         if (!target) return;
+        const patchiness = clamp(1 - target / .25) ** 2;
         for (let i = 0; i <= last; i++) {
-            const natural = target * profile[i];
+            const natural = target * profile[i] * (1 - patchiness * hollows[i]);
             if (heights[i] < natural) heights[i] = Math.min(natural, heights[i] + fresh * profile[i]);
         }
     }
@@ -63,6 +67,23 @@ export function createBank(width, mobile, ledge = false, previous = null, inset 
         return taken;
     }
 
+    // 接触带覆盖球心两侧，慢滚时不在已扫空和未扫空的采样点间颠簸。
+    function collect(from, to, limit, radius = 0) {
+        if (from === to || limit <= 0) return 0;
+        const contact = Math.sign(to - from) * radius * .35;
+        const start = Math.floor(clamp((from - contact) / width) * last);
+        const end = Math.floor(clamp((to + contact) / width) * last);
+        const direction = Math.sign(end - start);
+        let taken = 0;
+        for (let i = start; i !== end && taken < limit; i += direction) {
+            const column = direction > 0 ? i + 1 : i;
+            const area = Math.min(heights[column] * step, limit - taken);
+            taken += area;
+            heights[column] = Math.max(0, heights[column] - area / step);
+        }
+        return taken;
+    }
+
     function deposit(x, area) {
         // 三角形分布按离散列归一；越过边界和达到上限的碎雪自然散失。
         const center = Math.round(x / step);
@@ -73,6 +94,6 @@ export function createBank(width, mobile, ledge = false, previous = null, inset 
         }
     }
 
-    return { width, cap, mobile, inset, heights, heightAt, advance, consume, sweep, deposit,
+    return { width, cap, mobile, inset, heights, heightAt, advance, consume, sweep, collect, deposit,
         get elapsed() { return elapsed; } };
 }

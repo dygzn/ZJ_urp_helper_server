@@ -63,7 +63,7 @@ function drawSnowman(ctx, x, floor, amount, colors, scale = 1) {
     ctx.restore();
 }
 
-function drawBank(ctx, bank, left, floor, colors, opacity = 1) {
+function drawBank(ctx, bank, left, floor, colors) {
     const { heights, width, cap } = bank;
     const ridge = new Path2D();
     let peak = 0;
@@ -77,9 +77,9 @@ function drawBank(ctx, bank, left, floor, colors, opacity = 1) {
     fill.addColorStop(0, colors.snow);
     fill.addColorStop(.72, colors.ice);
     fill.addColorStop(1, colors.base);
-    ctx.globalAlpha = clamp(peak / 2) * opacity;
+    ctx.globalAlpha = clamp(peak / 1.5);
     ctx.strokeStyle = colors.shade;
-    ctx.lineWidth = 1.3;
+    ctx.lineWidth = Math.min(1.3, peak * .5);
     ctx.stroke(ridge);
     ridge.lineTo(left + width, floor);
     ridge.lineTo(left, floor);
@@ -157,10 +157,10 @@ export function mountSnowfall() {
     const { world } = snowballs;
     let page, frame, lastFrame, colors, dirty = true;
     let width = 0, height = 0, ground, ledge, brush, finger, bounds;
-    let floor, inset, cardLeft, cardY, seconds = 0, melting;
+    let floor, inset, cardLeft, cardY, seconds = 0;
     let movement = 0, travel = 0, gesture = 0, wind = 0, powderDistance = 0;
     const flakes = [], dust = [];
-    const scrollPositions = new WeakMap();
+    let scrollPositions = new WeakMap();
 
     // 卡沿独立于固定画布。仅在布局变化时测一次，滚动由浏览器同步合成。
     function measure() {
@@ -182,8 +182,9 @@ export function mountSnowfall() {
             ground = createBank(span, mobile, false, ground, !!inset);
         }
         bounds = {
-            left: inset, right: width - inset, top: 0,
+            left: 0, right: width, top: 0,
             floorAt: x => floor - ground.heightAt(x - inset),
+            collect: (from, to, radius, remaining) => ground.collect(from - inset, to - inset, remaining, radius),
         };
 
         // 收展地址栏时保留原有雪花和速度，避免整个画面闪烁。
@@ -219,17 +220,23 @@ export function mountSnowfall() {
         }
     }
 
-    function shatter({ x, y, r, vx, vy, collected }) {
+    function shatter({ x, y, r, vx, vy, collected, side }) {
         // 碎块沿撞击切线扇形飞散。最多 35% 的原雪量在落地时堆回，不能凭最小显示半径造雪。
         const count = Math.ceil(r * 1.8);
         const area = collected * .35 / count;
+        const inward = side === 'left' ? 1 : side === 'right' ? -1 : 0;
         if (dust.length + count > MAX_POWDER) dust.splice(0, dust.length + count - MAX_POWDER);
         for (let i = 0; i < count; i++) {
             const angle = PI * (i + random()) / count;
             const speed = 90 + random() * 195;
+            // 侧墙碰撞从接触面向屏内散开，保留部分切向速度，随后受重力下落。
+            const normal = inward * (55 + speed * sin(angle) * .8);
+            const tangent = speed * cos(angle) * .8 + vy * .15;
             dust.push({
-                x: x + cos(angle) * r * .7, y: y + random() * r * .6,
-                vx: cos(angle) * speed + vx * .12, vy: -sin(angle) * speed + Math.min(0, vy) * -.08,
+                x: inward ? x - inward * r * random() * .8 : x + cos(angle) * r * .7,
+                y: y + (random() - .5) * r,
+                vx: inward ? normal : cos(angle) * speed + vx * .12,
+                vy: inward ? tangent - (floor - y < 55 ? 170 : 40) : side === 'top' ? sin(angle) * speed : -sin(angle) * speed,
                 radius: 1 + random() * r * .16, life: 2.5, area,
             });
         }
@@ -257,7 +264,7 @@ export function mountSnowfall() {
     }
 
     function consume(fraction) {
-        if (!ground || seconds <= 30 || document.hidden) return;
+        if (!ground || document.hidden) return;
         ground.consume(fraction);
         ledge?.consume(fraction);
     }
@@ -265,7 +272,7 @@ export function mountSnowfall() {
     function onScroll(event) {
         const node = event.target === document ? document.scrollingElement : event.target;
         const top = node.scrollTop;
-        const delta = (scrollPositions.get(node) ?? 0) - top;
+        const delta = (scrollPositions.get(node) ?? top) - top;
         scrollPositions.set(node, top);
         if (frame == null || !delta || (node !== document.scrollingElement && !page.contains(node))) return;
         movement += delta;
@@ -283,7 +290,7 @@ export function mountSnowfall() {
         world.shake(speed);
         consume(1 - Math.exp(-distance / 1700));
         powderDistance += distance;
-        if (seconds > 30 && powderDistance > 38) {
+        if (powderDistance > 38) {
             const count = Math.min(5, Math.floor(powderDistance / 38));
             powderDistance %= 38;
             for (let i = 0; i < count; i++) {
@@ -342,11 +349,6 @@ export function mountSnowfall() {
             const scale = Math.min(1.27, man.r / 14) * (1 - .4 * (1 - age) ** 2 * cos(age * 3 * PI));
             drawSnowman(ctx, man.x, man.y + 6, 1, colors, scale);
         }
-        if (melting) {
-            const amount = 1 - seconds / .55;
-            if (amount > 0) drawBank(ctx, melting, inset, floor + (1 - amount) * melting.cap, colors, amount);
-            else melting = null;
-        }
         drawBank(ctx, ground, inset, floor, colors);
         drawPowder(dt);
         ctx.restore();
@@ -380,6 +382,7 @@ export function mountSnowfall() {
 
     function resetMotion() {
         movement = travel = gesture = wind = powderDistance = 0;
+        scrollPositions = new WeakMap();
         scrollPositions.set(document.scrollingElement, window.scrollY);
         for (const p of flakes) p.drift = 0;
     }
@@ -397,14 +400,16 @@ export function mountSnowfall() {
         if (current !== page) {
             cancelGesture();
             resetMotion();
+            // 工作区共用一片雪景，换栏目只结束手势。离开或重新进入工作区才清空。
+            if (!page?.classList.contains('page') || !current?.classList.contains('page')) {
+                seconds = 0;
+                dust.length = 0;
+                snowballs.clear();
+                ground = ledge = null;
+            }
             page = current;
-            melting = seconds > 30 ? ground : null;
-            seconds = 0;
             lastFrame = performance.now();
-            dust.length = 0;
-            snowballs.clear();
             strip.hidden = true;
-            ground = ledge = null;
         }
         invalidate();
         if (!page || document.hidden || body.classList.contains('ui-locked') || document.querySelector('dialog[open]')) {
@@ -419,7 +424,7 @@ export function mountSnowfall() {
     }
 
     function sweep(point, pressed = false) {
-        if (!ground || frame == null || seconds <= 30 || snowballs.dragging) return;
+        if (!ground || frame == null || snowballs.dragging) return;
         const { clientX: x, clientY: y } = point;
         const cardTop = strip.hidden ? -1 : cardY - window.scrollY;
         const onCard = y < cardTop && y > cardTop - 16;

@@ -60,6 +60,7 @@ function sample(canvas, floor) {
 }
 
 const balls = page => page.locator('body > button.snowball');
+const diameter = ball => ball.evaluate(el => parseFloat(el.style.getPropertyValue('--ball-size')));
 
 async function center(ball) {
     const box = await ball.boundingBox();
@@ -144,22 +145,49 @@ async function checkConsumption(page, canvas, floor, ledge, mobile) {
     await page.clock.fastForward(180000);
 }
 
-async function rollWithMouse(page, floor, x) {
+async function rollWithMouse(page, floor, x, distance = 130) {
     await page.mouse.move(x, floor - 8);
     await page.mouse.down();
-    await page.mouse.move(x + 130, floor - 8, { steps: 10 });
+    await page.mouse.move(x + distance, floor - 8, { steps: 10 });
     await page.mouse.up();
     await page.clock.runFor(600);
     assert.equal(await balls(page).count(), 1, '按住鼠标横扫应生成一颗雪球');
 }
 
+async function throwAtWall(page, canvas, floor) {
+    const ball = balls(page);
+    const start = await center(ball);
+    const wall = page.viewportSize().width, y = Math.round(floor / 2);
+    // 碎片中心不透明，普通飘雪半透明。沿墙分两段采样，避开地面及雪人。
+    const fragments = top => canvas.evaluate((el, top) => {
+        const pixels = el.getContext('2d').getImageData(el.width - 240, top, 240, 160).data;
+        let count = 0;
+        for (let i = 3; i < pixels.length; i += 4) if (pixels[i] === 255) count++;
+        return count;
+    }, top);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(wall - 410, y);
+    await page.clock.runFor(160);
+    await page.mouse.move(wall - 40, y);
+    await page.mouse.up();
+    await page.clock.runFor(140);
+    assert.equal(await ball.count(), 0, '用力横甩的雪球应在撞墙时碎裂');
+    assert.ok(await fragments(y - 100) > 12, '墙边应出现碎雪');
+    await page.clock.runFor(550);
+    assert.ok(await fragments(y + 60) > 12, '碎雪应从撞墙处向下飘落');
+}
+
 async function dragWithMouse(page, canvas, floor) {
     const ball = balls(page);
     assert.equal(await ball.count(), 0, '鼠标悬停扫雪不应生成雪球');
-    await rollWithMouse(page, floor, 460);
+    await rollWithMouse(page, floor, 460, 45);
     const start = await center(ball);
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
+    const size = await diameter(ball);
+    await page.mouse.move(start.x + 130, floor - 8, { steps: 10 });
+    assert.ok(await diameter(ball) > size + 1, '鼠标拖着落地雪球滚过新雪应变大');
     await page.mouse.move(start.x + 80, floor - 170, { steps: 8 });
     await page.clock.runFor(200);
     const lifted = await center(ball);
@@ -202,6 +230,8 @@ async function dragWithMouse(page, canvas, floor) {
     const after = await sample(canvas, floor);
     assert.ok(after.swept > before.swept + .5, `碎雪应堆回落点 ${before.swept} → ${after.swept}`);
     await rollWithMouse(page, floor, 820);
+    await throwAtWall(page, canvas, floor);
+    await rollWithMouse(page, floor, 1060);
 }
 
 async function sweep(page, canvas, floor, before, onSnowball) {
@@ -212,10 +242,22 @@ async function sweep(page, canvas, floor, before, onSnowball) {
         : page.locator('.page.active').dispatchEvent(type.toLowerCase(), {
             touches: x ? [{ identifier: 1, clientX: x, clientY: y }] : [],
         });
-    await touch('touchStart', 90);
-    for (let x = 100; x <= (onSnowball ? 240 : 280); x += 10) await touch('touchMove', x);
+    const grow = cdp && !onSnowball;
+    const startX = grow ? 140 : 90;
+    await touch('touchStart', startX);
+    for (let x = startX + 10; x <= (grow ? 190 : 240); x += 10) await touch('touchMove', x);
     await touch('touchEnd');
     await page.clock.runFor(800);
+    if (grow) {
+        const ball = balls(page);
+        const start = await center(ball), size = await diameter(ball);
+        await touch('touchStart', start.x, start.y);
+        for (let x = 200; x <= 260; x += 10) await touch('touchMove', x, floor - 8);
+        assert.ok(await diameter(ball) > size + 1, '手指拖着落地雪球滚过新雪应变大');
+        await page.clock.runFor(200);
+        await touch('touchEnd');
+        await page.clock.runFor(600);
+    }
     assert.equal(await page.locator('.page.active').getAttribute('id'), 'page-home', '扫雪不应切换页面');
     const after = await sample(canvas, floor);
     assert.ok(after.swept < before.swept * 0.7, `扫过处应变薄 ${before.swept} → ${after.swept}`);
@@ -230,20 +272,25 @@ async function sweep(page, canvas, floor, before, onSnowball) {
             const start = await center(ball);
             await touch('touchStart', start.x, start.y);
             await touch('touchMove', start.x, floor - 120);
-            await page.clock.runFor(100);
+            await page.clock.runFor(200);
             assert.ok((await center(ball)).y < floor - 90, '靠近底栏的雪球应能抓起');
             await touch('touchEnd');
+            await page.clock.runFor(1200);
+            assert.equal(await balls(page).count(), 1, '低处松开手指后应仍有雪球');
         }
         await cdp.detach();
     }
-    await page.clock.fastForward(120000);
-    assert.ok((await sample(canvas, floor)).swept > recovering.swept + 2, '持续降雪应逐步填回缺口');
+    const count = await balls(page).count();
+    const previous = await sample(canvas, floor);
     await page.locator('#mobile-nav-more').tap();
     await page.locator('#page-more').waitFor();
     await page.clock.fastForward(800);
-    const fresh = await sample(canvas, floor);
-    assert.ok(fresh.untouched < 1 && !fresh.red, '切页后应清除积雪和雪人');
-    assert.equal(await balls(page).count(), 0, '切页后不应残留可拖拽的雪球');
+    const next = await sample(canvas, floor);
+    assert.ok(next.average > previous.average * .8 && next.swept < before.swept * .5, '切页应保留雪堆和扫开的缺口');
+    assert.ok(next.red > previous.red * .85, '切页应保留已有雪人及合成雪人');
+    assert.equal(await balls(page).count(), count, '切页后应保留可拖拽的雪球');
+    await page.clock.fastForward(120000);
+    assert.ok((await sample(canvas, floor)).swept > recovering.swept + 2, '持续降雪应逐步填回缺口');
 }
 
 async function checkScheduleGestures(page) {
@@ -310,8 +357,12 @@ async function check(browser, mobile) {
         await page.locator('.page.active').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
         assert.equal(await canvas.evaluate(el => getComputedStyle(el).pointerEvents), 'none');
         const floor = mobile ? (await page.locator('#mobile-bottom-nav').boundingBox()).y : viewport.height;
-        await page.clock.fastForward(15000);
-        assert.ok((await sample(canvas, floor)).swept < 1, '不足 30 秒不应积雪');
+        await page.clock.fastForward(5000);
+        const early = await sample(canvas, floor);
+        await page.clock.fastForward(10000);
+        const fifteen = await sample(canvas, floor);
+        assert.ok(early.average > .18 && fifteen.average > early.average + .2,
+            `前几秒就应逐渐积雪 ${early.average} → ${fifteen.average}`);
         const frame = () => canvas.evaluate(el => el.toDataURL());
         const first = await frame();
         await page.clock.fastForward(250);
@@ -332,10 +383,30 @@ async function check(browser, mobile) {
             await page.clock.fastForward(360000);
             await hide(false);
             await page.clock.fastForward(250);
-            assert.ok((await sample(canvas, floor)).swept < 1, '后台停留时间不计入积雪');
+            assert.ok(Math.abs((await sample(canvas, floor)).average - fifteen.average) < .5, '后台停留时间不计入积雪');
+            await page.locator('.appearance-trigger-header').click();
+            await page.clock.fastForward(360000);
+            await page.locator('.appearance-close').click();
+            await page.clock.fastForward(250);
+            assert.ok(Math.abs((await sample(canvas, floor)).average - fifteen.average) < .6, '外观弹窗打开时应暂停积雪');
         }
-        await page.clock.fastForward(45000);
+        await page.clock.fastForward(15000);
+        const thirty = await sample(canvas, floor);
+        assert.ok(thirty.average > fifteen.average + .2, '十五至三十秒积雪应继续增厚');
+        const nav = page.locator(mobile ? '#mobile-bottom-nav' : '#desktop-navigation');
+        for (const name of [mobile ? 'more' : 'schedule', 'home']) {
+            await nav.locator(`[data-page="${name}"]`).click();
+            await page.locator(`#page-${name}.active`).waitFor();
+            await page.clock.fastForward(500);
+            const switched = await sample(canvas, floor);
+            assert.ok(switched.average > thirty.average * .75 && switched.average < thirty.average + 1 && !switched.red,
+                `早期切换栏目应保留薄雪 ${thirty.average} → ${switched.average}`);
+        }
+        await page.locator('.home-day-plan').waitFor();
+        await page.locator('.page.active').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+        await page.clock.fastForward(29000);
         const minute = await sample(canvas, floor);
+        assert.ok(minute.average > thirty.average + .2, '三十秒至一分钟积雪应继续增厚');
         if (mobile) {
             const card = await sample(ledge);
             assert.equal(await ledge.evaluate(el => getComputedStyle(el).pointerEvents), 'none');
@@ -413,6 +484,7 @@ async function check(browser, mobile) {
             await page.locator('#more-appearance-trigger').tap();
             await toggle.tap();
             await canvas.waitFor({ state: 'detached' });
+            assert.equal(await balls(page).count(), 0, '禁用特效后应清除雪球');
             await capture('manual');
             assert.equal(await page.evaluate(() => localStorage.getItem('urp_ui_snow')), 'off');
             await page.reload();
@@ -429,6 +501,16 @@ async function check(browser, mobile) {
             assert.equal(await balls(page).count(), 0, '减少动态效果时必须清除雪球');
             await page.emulateMedia({ reducedMotion: 'no-preference' });
             await canvas.waitFor();
+            await page.clock.fastForward(310000);
+            await rollWithMouse(page, floor, 460);
+            await page.evaluate(() => window.URP.auth.openLogin());
+            await page.locator('#login-modal.active').waitFor();
+            await page.clock.fastForward(800);
+            assert.equal(await balls(page).count(), 0, '返回登录页应清除雪球');
+            const reset = await sample(canvas, floor);
+            assert.ok(reset.average < 2 && !reset.red, '登录页不应继承上一会话的积雪和雪人');
+            await page.reload();
+            await page.locator('#page-home').waitFor();
             await page.locator('.appearance-trigger-header').click();
             await page.locator('.appearance-snow-reset').click();
             await canvas.waitFor({ state: 'detached' });
@@ -437,8 +519,8 @@ async function check(browser, mobile) {
         }
         assert.deepEqual(errors, []);
         console.log('PASS', browser.browserType().name(), mobile
-            ? '手机冬季默认、扫雪、悬浮导航、课表与关闭' + (browser.browserType() === chromium ? '、竖滑、换周、手指拖拽与合成雪人' : '')
-            : '桌面非冬季默认、积雪上限、操作耗雪、鼠标拖放、回弹、摔碎、键盘移动与减少动画');
+            ? '手机冬季默认、扫雪、切页保留、悬浮导航、课表与关闭' + (browser.browserType() === chromium ? '、竖滑、换周、滚大雪球与合成雪人' : '')
+            : '桌面非冬季默认、渐进积雪、操作耗雪、滚大雪球、回弹、摔碎、撞墙落雪、键盘移动与减少动画');
     } finally { await page.close(); }
 }
 
