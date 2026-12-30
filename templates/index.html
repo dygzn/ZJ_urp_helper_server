@@ -91,6 +91,7 @@
     <link rel="icon" type="image/svg+xml" href="{{ static_versioned('icons/urp.svg') }}" data-classic-href="{{ static_versioned('icons/urp-classic.svg') }}">
     <meta name="theme-color" content="#ffffff">
     <script src="{{ static_versioned('js/appearance.js') }}"></script>
+    <script data-check-bind fetchpriority="high" src="{{ static_versioned('js/api.js') }}"></script>
     <script src="{{ static_versioned('js/liquid-glass.js') }}" defer></script>
     <script src="{{ static_versioned('js/mobile-nav.js') }}" defer></script>
     <script type="module" src="{{ static_versioned('js/main.js') }}"></script>
@@ -113,8 +114,12 @@
         <link rel="stylesheet" href="{{ static_versioned('css/study.css') }}">
         <link rel="stylesheet" href="{{ static_versioned('css/study-finder.css') }}">
     </template>
-    <link rel="stylesheet" href="{{ static_versioned('css/study-range.css') }}">
-    <link rel="stylesheet" href="{{ static_versioned('css/study-grid.css') }}">
+    <template data-page-styles="classrooms schedule">
+        <link rel="stylesheet" href="{{ static_versioned('css/study-range.css') }}">
+    </template>
+    <template data-page-styles="schedule">
+        <link rel="stylesheet" href="{{ static_versioned('css/study-grid.css') }}">
+    </template>
     <link rel="stylesheet" href="{{ static_versioned('css/home-tools.css') }}">
     <template data-page-styles="grades">
         <link rel="stylesheet" href="{{ static_versioned('css/grades.css') }}">
@@ -126,10 +131,12 @@
     <link rel="stylesheet" href="{{ static_versioned('css/appearance.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/liquid-glass.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/natural-themes.css') }}">
-    <link rel="stylesheet" href="{{ static_versioned('css/schedule-views.css') }}">
-    <link rel="stylesheet" href="{{ static_versioned('css/schedule-export.css') }}">
-    <link rel="stylesheet" href="{{ static_versioned('css/schedule-grid.css') }}">
-    <link rel="stylesheet" href="{{ static_versioned('css/schedule-exams.css') }}">
+    <template data-page-styles="schedule">
+        <link rel="stylesheet" href="{{ static_versioned('css/schedule-views.css') }}">
+        <link rel="stylesheet" href="{{ static_versioned('css/schedule-export.css') }}">
+        <link rel="stylesheet" href="{{ static_versioned('css/schedule-grid.css') }}">
+        <link rel="stylesheet" href="{{ static_versioned('css/schedule-exams.css') }}">
+    </template>
     <link rel="stylesheet" href="{{ static_versioned('css/home-agenda.css') }}">
     <link rel="stylesheet" href="{{ static_versioned('css/home-shortcuts.css') }}">
     <template data-page-styles="grades">
@@ -160,7 +167,7 @@
             <span class="sidebar-nav-group" aria-hidden="true">日常</span>
             <a href="#" class="nav-item active" data-page="home" data-desktop-slot="primary" aria-current="page"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" />
   <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg><span>首页</span></a>
-            <a href="#" class="nav-item" data-page="schedule" data-desktop-slot="primary"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M8 2v3" />
+            <a href="#" class="nav-item" data-page="schedule" data-preload-page="schedule" data-desktop-slot="primary"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M8 2v3" />
   <path d="M16 2v3" />
   <rect x="3" y="3" width="18" height="18" rx="2" />
   <path d="M3 9h18" />
@@ -1171,7 +1178,7 @@
     <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="主导航">
         <a href="#" class="nav-item mobile-nav-item active" aria-current="page" data-page="home"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" />
   <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg><span>首页</span></a>
-        <a id="mobile-nav-schedule" href="#" class="nav-item mobile-nav-item" data-page="schedule"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M8 2v3" />
+        <a id="mobile-nav-schedule" href="#" class="nav-item mobile-nav-item" data-page="schedule" data-preload-page="schedule"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false"><path d="M8 2v3" />
   <path d="M16 2v3" />
   <rect x="3" y="3" width="18" height="18" rx="2" />
   <path d="M3 9h18" />
@@ -1675,6 +1682,5 @@
     <script src="{{ static_versioned('js/service-status-ui.js') }}"></script>
     <script src="{{ static_versioned('js/ui-ux.js') }}"></script>
     <script src="{{ static_versioned('js/course-detail-transition.js') }}"></script>
-    <script src="{{ static_versioned('js/api.js') }}"></script>
 </body>
 </html>

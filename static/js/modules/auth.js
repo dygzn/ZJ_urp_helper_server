@@ -177,13 +177,19 @@ export function setOwnInvitationTokenInUrl(token) {
 
 export async function ensureOwnInvitationTokenInUrl() {
     const operation = resources.capture();
+    const { currentUsername, academicCacheGeneration } = state;
+    const active = () => currentUsername && currentUsername === state.currentUsername
+        && academicCacheGeneration === state.academicCacheGeneration && !state.isGuestMode
+        && !state.temporarySessionExpiresAt && !state.chatSessionStale;
+    if (!active()) return false;
     try {
+        const device = getDeviceId();
         const response = await operation.wait(resources.fetch('/api/invitation/link', {
             method: 'POST',
-            headers: { 'X-Device-ID': getDeviceId() },
+            headers: { 'X-Device-ID': device },
         }));
         const data = await operation.wait(response.json().catch(() => ({ success: false })));
-        if (!response.ok || !data.success || !data.data || !data.data.invite_url) {
+        if (!active() || device !== getDeviceId() || !response.ok || !data.success || !data.data?.invite_url) {
             return false;
         }
 
@@ -198,7 +204,7 @@ export async function ensureOwnInvitationTokenInUrl() {
                 clearPendingInvitationToken();
             }
         } catch (error) {
-        if (error?.name === 'AbortError') return;
+            if (error?.name === 'AbortError') return;
             // 存储不可用时不影响地址栏同步。
         }
         return true;
@@ -370,13 +376,18 @@ export async function checkBindStatus() {
     const operation = resources.capture();
     const generation = state.academicCacheGeneration;
     try {
-        const response = await operation.wait(resources.api.request('/api/check_bind', {
-            cache: 'no-store', timeout: 15000,
-        }));
-        const data = await operation.wait(response.json());
+        let data = await operation.wait(apiClient.takeInitialBinding?.(operation.signal));
+        if (!data && generation === state.academicCacheGeneration) {
+            const response = await operation.wait(resources.api.request('/api/check_bind', {
+                cache: 'no-store', timeout: 15000,
+            }));
+            data = await operation.wait(response.json());
+        }
 
         if (generation !== state.academicCacheGeneration) return;
-        if (data.success && data.bound) {
+        const expires = Number(data.expires_at) * 1000;
+        const expired = data.temporary && (!Number.isFinite(expires) || expires <= Date.now());
+        if (data.success && data.bound && !expired) {
             setTemporarySession(data.temporary ? data.expires_at : null);
             state.adminEntryAccount = data.show_admin_entry === true ? data.username : null;
             state.currentUsername = data.username;
@@ -397,10 +408,11 @@ export async function checkBindStatus() {
             rememberBoundUsername(null);
             state.isGuestMode = true;
             document.getElementById('sidebar-username').textContent = '未登录';
-            if (wasTemporary) {
+            if (wasTemporary && !expired) {
                 window.location.reload();
                 return;
             }
+            if (expired) document.getElementById('login-error').textContent = '临时登录已过期，请重新登录。';
             showLoginModal();
             const flash = consumeRebindFlash();
             if (flash) showUiToast(flash, 'success');

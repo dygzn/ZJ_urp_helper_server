@@ -34,6 +34,106 @@ test('home date shows the actual teaching week from the reminder response', asyn
     assert.doesNotMatch(today.textContent, /23/);
 });
 
+test('a binding change reported by the exams dialog clears the old home and only loads the new account once', async () => {
+    const {context, content, examList, examSection} = homeContext();
+    const previous = {success:true,event:{
+        current:{title:'原账号的课',type:'class',remaining:10,time:'09:00-10:00'},
+        upcoming_exams:[{title:'原账号的考试',type:'exam',time:'2026-10-03 11:00-12:00'}],
+        study_unchecked:true,
+    }};
+    const status = {}, source = {}, username = {}, exams = {}, evaluation = {};
+    const lookup = context.document.getElementById;
+    context.document.getElementById = id => ({
+        'home-refresh-status':status, 'home-source':source,
+        'sidebar-username':username, 'exams-content':exams, 'evaluation-result':evaluation,
+    }[id] || lookup(id));
+    context.document.querySelector = () => null;
+    context.document.querySelectorAll = () => [];
+    context.currentPage = 'home';
+    context.currentUsername = 'a';
+    context.rememberBoundUsername('a');
+    const late = Promise.withResolvers(), fresh = Promise.withResolvers();
+    const reports = [previous, late.promise, fresh.promise, {success:true,event:{
+        current:{title:'新账号的课',type:'class',remaining:10,time:'09:00-10:00'},
+    }}];
+    let calls = 0;
+    context.fetch = async url => url === '/api/urgent_event'
+        ? {json: () => reports[calls++]} : {ok:false};
+    await context.mountHome();
+    assert.match(content.innerHTML, /原账号的课/);
+    assert.match(examList.innerHTML, /原账号的考试/);
+    assert.equal(source.hidden, false);
+    assert.equal(status.hidden, false);
+    const old = context.loadUrgentEvent();
+    await new Promise(setImmediate);
+    context.apiClient = {
+        resetAuthState(){}, cancelRequest(){}, beginRequest:() => ({isCurrent:()=>true,cancel(){}}),
+        request:async () => ({ok:true,json:async () => ({success:true,account:'b',exams:[],empty_verified:true})}),
+    };
+    await context.loadExams();
+    await new Promise(setImmediate);
+    assert.equal(username.textContent, 'b');
+    assert.equal(calls, 3);
+    assert.equal(context.countdownTimer, null);
+    assert.doesNotMatch(content.innerHTML, /原账号/);
+    assert.equal(examList.innerHTML, '');
+    assert.equal(examSection.hidden, true);
+    assert.equal(source.hidden, true);
+    assert.equal(status.hidden, true);
+    fresh.resolve({success:false,message:'新账号读取失败'});
+    late.resolve(previous);
+    await old;
+    await new Promise(setImmediate);
+    assert.match(content.innerHTML, /新账号读取失败/);
+    assert.doesNotMatch(content.innerHTML, /原账号/);
+    await context.refreshUrgentEvent();
+    assert.match(content.innerHTML, /新账号的课/);
+    context.unmountHome();
+    evaluation.innerHTML = '上一次的评教结果';
+    status.textContent = '上一次的提醒';
+    context.currentUsername = 'c';
+    context.rememberBoundUsername('c');
+    await new Promise(setImmediate);
+    assert.equal(calls, 4, 'leaving home removes its account listener');
+    assert.equal(content.innerHTML, '');
+    assert.equal(evaluation.innerHTML, '');
+    assert.equal(status.textContent, '');
+});
+
+test('late own invitation responses cannot restore a switched account, device or temporary login', async () => {
+    for (const change of ['account', 'generation', 'device', 'temporary', 'guest', 'active']) {
+        const {context} = homeContext();
+        const session = new Map([['pending_invitation_token','external']]);
+        context.sessionStorage = {
+            getItem:key=>session.get(key), removeItem:key=>session.delete(key),
+            setItem:(key,value)=>session.set(key,value),
+        };
+        Object.assign(context, {URL, URLSearchParams, currentUsername:'a'});
+        const location = new URL('https://urp.test/?invite=external');
+        Object.assign(context.window, {location, history:{
+            replaceState(_state, _title, url) { location.href = new URL(url, location).href; },
+        }});
+        context.rememberBoundUsername('a');
+        const reply = Promise.withResolvers();
+        context.fetch = async () => ({ok:true,json:() => reply.promise});
+        const pending = context.ensureOwnInvitationTokenInUrl();
+        await new Promise(setImmediate);
+        if (change === 'account') {
+            context.currentUsername = 'b';
+            context.rememberBoundUsername('b');
+        }
+        if (change === 'generation') context.academicCacheGeneration++;
+        if (change === 'device') context.getDeviceId = () => 'other';
+        if (change === 'temporary') context.temporarySessionExpiresAt = Date.now()+60000;
+        if (change === 'guest') context.isGuestMode = true;
+        reply.resolve({success:true,data:{invite_url:'https://urp.test/?invite=own-a'}});
+        assert.equal(await pending, change === 'active', change);
+        assert.equal(location.searchParams.get('invite'), change === 'active' ? 'own-a' : 'external', change);
+        assert.equal(session.get('own_invitation_token'), change === 'active' ? 'own-a' : undefined, change);
+        assert.equal(session.get('pending_invitation_token'), 'external');
+    }
+});
+
 test('home does not invent a week when the semester has not started or is invalid', async () => {
     for (const [current_week, suffix] of [[0, '未开学'], [null, '周次未设置']]) {
         const { context, today } = homeContext({ success: true, event: { current_week, current: null, next: null } });

@@ -337,11 +337,12 @@ python tests/bench_paper_download.py "$PREVIOUS" --iterations 21
 python tests/bench_paper_download.py --iterations 21
 export URP_PYTHON="$(python -c 'import sys; print(sys.executable)')"
 node tests/bench_web_startup.cjs "$PREVIOUS" 11
+BIND_DELAY_MS=300 node tests/bench_web_startup.cjs "$PREVIOUS" 11
 CHAT_ENABLED=1 node tests/bench_web_startup.cjs "$PREVIOUS" 11
 GRADE_INTENT_MS=250 node tests/bench_web_startup.cjs "$PREVIOUS" 7
 ```
 
-- 首页测试交替打开两版，每次用新的浏览器上下文。回环 HTTP 服务对 HTML、JS、CSS 使用 gzip 6，模拟 40 毫秒延迟、下载 4 Mbps。记录从导航到首页空日程出现的时间，单独统计 JS、CSS 请求和字节。考试读取使用 Flask 生成的当日空表响应，更新和成绩等上游响应使用固定样本。成绩首开等待从进入页面开始算，不含提前聚焦的时间。
+- 首页测试交替打开两版，每次用新的浏览器上下文。回环 HTTP 服务对 HTML、JS、CSS 使用 gzip 6，模拟 40 毫秒延迟、下载 4 Mbps。`BIND_DELAY_MS` 仅给绑定接口增加等待时间。记录从导航到首次内容绘制、发起绑定检查及首页空日程出现的时间，单独统计 JS、CSS 请求和字节。考试读取使用 Flask 生成的当日空表响应，更新和成绩等上游响应使用固定样本。成绩首开等待从进入页面开始算，不含提前聚焦的时间。
 - 自习对照须核对每个场景的 `data_digest`。反馈脚本会遍历全部页面核对内容、回复、筛选和顺序，仅计首批响应时间。网页端按组每批 20 条，首批每帖预览最近 3 条回复。无分页参数的旧接口保留完整列表。后台待跟进会扫描判断所需的元数据，文件型 SQLite 在提交版本不变时可复用结果。
 - 试卷脚本在临时 SQLite 中分别测量审核发布和完整下载，按摘要核对内容。耗时和单次请求的 Python 分配峰值分开测量。
 - 反馈与试卷命令均可追加 `--mysql-socket /tmp/独立临时实例/test.sock` 测试本机专用 MySQL 兼容实例。反馈将切换到指定实例，试卷会同时测量 SQLite 与指定实例。只允许已关闭 TCP、数据目录位于该套接字所在临时目录内的实例。脚本会创建并清理随机命名的独立测试库。

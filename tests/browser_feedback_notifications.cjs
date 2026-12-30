@@ -31,7 +31,7 @@ async function check(browser, width, chat) {
     const html = render(chat);
     const page = await browser.newPage({viewport: {width, height: 844}, reducedMotion:'reduce',
         locale:'zh-CN', serviceWorkers:'block', hasTouch: width < 769});
-    const rows = new Map(), receipts = [], errors = [], polls = [];
+    const rows = new Map(), receipts = [], errors = [], polls = [], summaries = [];
     let failRead = false, delayDetails, delayPoll, delayList, delayRead, overrideSummary, news = 0;
     page.setDefaultTimeout(5500);
     page.on('pageerror', e => errors.push(e.message));
@@ -81,6 +81,7 @@ async function check(browser, width, chat) {
             assert.equal(headers['x-feedback-account'], encodeURIComponent(old.username));
         }
         if (['/api/chat/unread','/api/announcements'].includes(pathname)) {
+            if (headers['x-announcement-summary'] === '1') summaries.push(pathname);
             const payload = {data:{enabled:true, viewer_key:'offline', latest_id:chat ? 3 : 0},
                 announcement_summary:{success:true, unread_count:news, preview:null}};
             if (headers['x-feedback-summary'] === '1') {
@@ -124,9 +125,13 @@ async function check(browser, width, chat) {
         return send({bound:true,username:old.username,account:old.username,announcements:[],event:null,data:{}});
     });
     await page.addInitScript(() => {localStorage.setItem('urp_miniapp_notice_dismissed_v1','1');});
+    const initialSummary = page.waitForResponse(response =>
+        response.request().headers()['x-feedback-summary'] === '1');
     await page.goto('http://urp.test/');
     await page.waitForFunction(() => window.URP?.store.getState().currentPage === 'home');
-    await poll();
+    await initialSummary;
+    assert.deepEqual(summaries,[chat ? '/api/chat/unread' : '/api/announcements']);
+    assert.deepEqual(polls, summaries);
     const home = page.locator('#home-feedback-alert');
     const menu = page.locator('#mobile-nav-more');
     const inbox = page.locator('#feedback-inbox');

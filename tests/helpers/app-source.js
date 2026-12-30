@@ -11,6 +11,7 @@ function readAppSource(only = null) {
         'announcements', 'feedback', 'member', 'service'];
     const files = ['store', 'lifecycle'];
     if (modules.includes('announcements') || modules.includes('feedback')) files.push('feedback-indicators');
+    if (modules.includes('member') || modules.includes('feedback')) files.push('feedback-format');
     if (modules.includes('feedback')) files.push('feedback-inbox');
     if (modules.includes('grades') || modules.includes('grade-trend')) files.push('grade-format');
     if (modules.includes('chat')) files.push('chat-indicators');

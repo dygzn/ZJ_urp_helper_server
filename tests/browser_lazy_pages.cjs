@@ -8,6 +8,7 @@ const deferred = ['lab', 'lab-report-pdf', 'lab-reports', 'course-selection', 'c
     'study-range', 'study-finder', 'study-results'].map(file => file + '.js');
 const gradeAssets = ['grades.js', 'grade-alerts.js', 'grade-trend.js', 'notices.js', 'grades.css', 'grade-picker.css',
     'grade-workspace.css', 'grade-trend.css'];
+const feedbackAssets = ['feedback.js', 'feedback-inbox.js', 'feedback.css'];
 const pageStyles = ['lab.css', 'course-selection.css', 'study.css', 'study-finder.css', 'papers.css'];
 const rooms = {
     date:'2026-10-21', today:'2026-10-21', period:1, first:'2026-09-07', last:'2027-02-28',
@@ -40,7 +41,9 @@ async function check(browser) {
                 failed:{current:[],past:[]}},
             '/api/grades/gpa':{gpa:{学分绩点:'3.8'}},
             '/api/grades/latest_makeup':{latest_session:null,latest_published:null},
-            '/api/member/status':{data:{is_member:true,member_type:'basic'}},
+            '/api/member/status':{data:{is_member:true,member_type:'basic',expire_time:'2030-12-01T00:00:00'}},
+            '/api/member/orders':{data:[]},
+            '/api/feedback/unread':{feedback_summary:{success:true,account:'student',unread_count:0,latest_reply_id:0}},
             '/api/grade-alerts':{ok:true,state:'off'},
         };
         return route.fulfill({json:{...basic, ...mock[pathname]}});
@@ -50,7 +53,7 @@ async function check(browser) {
     await home();
     assert.deepEqual(imports(), []);
     const cold = () => requests.filter(item => [...gradeAssets, ...pageStyles, 'chat.js', 'member.js',
-        'evaluation.js', 'feedback.css'].includes(item));
+        'evaluation.js', ...feedbackAssets].includes(item));
     assert.deepEqual(cold(), [], '首页不请求成绩和未访问页面的脚本与样式');
     assert.equal(await page.evaluate(() => {
         URP.lab.resetLabState();
@@ -63,12 +66,20 @@ async function check(browser) {
         assert.equal(await page.evaluate(isGuestMode => {
             URP.store.setState({isGuestMode});
             const rows = [{course:'<课程>',score:0,credit:0}];
+            const retry = document.createElement('div');
+            let retried = false;
+            renderRetryState(retry, '<重试>', () => { retried = true; });
+            retry.querySelector('button').click();
+            URP.feedback.displayFeedbackList([{id:42,content:'<反馈>'}], []);
+            toggleReplyBox(42);
             return gradesCurrentSemesterGpa({'学分绩点':3.5}) === 3.5
                 && URP.grades.gradesCurrentSemesterGpa({semester_details:[{'学年学期':'2026秋','学分绩点':3.5}]}, '2026秋') === 3.5
                 && [gradesBuildSimpleTable(rows), gradesBuildFailedTable(rows), gradesBuildLatestSummary({passed:rows}),
                     gradesBuildMakeupTable(rows)].every(s => typeof s === 'string' && s.includes('&lt;课程&gt;'))
                 && typeof gradesBuildMakeupSummary() === 'string' && typeof gradesBuildEvaluationNotice() === 'string'
                 && formatFeedbackContent('<x>') === '&lt;x&gt;' && formatFeedbackTime('bad') === ''
+                && retried && retry.querySelector('p').textContent === '<重试>'
+                && !document.getElementById('reply-box-42').hidden
                 && URP.feedback.buildFeedbackCard({id:1,content:'<test>'}).includes('&lt;test&gt;');
         }, guest), true);
     }
@@ -79,6 +90,34 @@ async function check(browser) {
     await page.evaluate(() => { URP.store.setState({isGuestMode:false}); switchPage('home'); });
     assert.deepEqual(imports(), []);
     assert.deepEqual(cold(), [], '访客权限门不触发延迟资源');
+
+    await page.evaluate(() => switchPage('member'));
+    await page.locator('#member-status-card .member-term').waitFor();
+    assert.deepEqual(requests.filter(item => feedbackAssets.includes(item)), [], '会员页复用重试控件，无需下载反馈详情');
+
+    // 收件箱仍在下载时离页、换号，旧入口不能读取反馈或确认已读。
+    let allowInbox;
+    const inboxGate = new Promise(resolve => { allowInbox = resolve; });
+    await page.route('**/feedback-inbox.js*', async route => { await inboxGate; await route.fallback(); }, {times:1});
+    await Promise.all([page.waitForRequest('**/feedback-inbox.js*'),
+        page.evaluate(() => openHomeShortcut('feedback', {showReplies:true}))]);
+    await page.locator('#page-feedback > .loading').waitFor();
+    assert.ok(await page.locator('#feedback-form').isHidden());
+    await page.evaluate(() => { switchPage('home'); switchPage('feedback'); URP.store.setState({currentUsername:'other'}); });
+    allowInbox();
+    await page.locator('#page-feedback > .error-message').filter({hasText:'账号已切换'}).waitFor();
+    assert.deepEqual(requests.filter(item => item.startsWith('/api/feedback')), []);
+    await page.evaluate(() => {
+        URP.store.setState({currentUsername:'student'});
+        openHomeShortcut('feedback', {showReplies:true});
+    });
+    await page.locator('#feedback-inbox-status').getByText('没有未读回复了。').waitFor();
+    await page.locator('#feedback-list-content .feedback-empty').waitFor();
+    assert.equal(count('/api/feedback'), 1);
+    assert.equal(count('/api/feedback/unread'), 1);
+    await page.evaluate(() => switchPage('home'));
+    assert.equal(await page.locator('#feedback-inbox-status').textContent(), '');
+    for (const asset of feedbackAssets) assert.equal(count(asset), 1, asset);
 
     // CSS 未加载时不展示无样式控件。换号或离页后，不得再发起上个账号的查询。
     let allowStyle;

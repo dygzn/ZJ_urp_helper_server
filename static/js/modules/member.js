@@ -1,7 +1,7 @@
 import { pageResources } from './lifecycle.js';
 import { state } from './store.js';
 import { getDeviceId } from './auth.js';
-import { renderRetryState } from './feedback.js?v=3';
+import { renderRetryState } from './feedback-format.js';
 import { closeUiModal, openUiModal, requestUiConfirmation, showUiToast } from './ui.js';
 const resources = pageResources('member');
 const memberPlanNames = { basic: '基础会员', advanced: '支持版' };

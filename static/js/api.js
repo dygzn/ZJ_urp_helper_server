@@ -77,7 +77,7 @@
             : path;
     }
 
-    async function request(path, options = {}) {
+    async function request(path, options = {}, initialCheck = false) {
         const { signal: externalSignal, timeout = config.timeout, ...fetchOptions } = options;
         const controller = new root.AbortController();
         const generation = authGeneration;
@@ -111,6 +111,8 @@
             const response = await Promise.race([
                 root.fetch(url, { ...fetchOptions, headers, signal: controller.signal }), aborted,
             ]);
+            // 启动检查由登录页消费一次，不复制正文，也不能在身份核对前派发登录过期事件。
+            if (initialCheck) return await Promise.race([response.json(), aborted]);
             let data = null;
             // Inspect a clone so callers can still use json(), text(), blob(), etc.
             // JSON body download is part of the timeout; SSE is not buffered here.
@@ -155,10 +157,57 @@
         requests.delete(key);
     }
 
+    // 只在用户首页提前读取绑定。主模块尚未装好跨标签页监听器，接手前后都要核对会话。
+    let pendingBinding = null;
+    function startBinding() {
+        if (!root.document?.currentScript?.hasAttribute?.('data-check-bind') || root.document.prerendering) return;
+        try {
+            const device = getDeviceId();
+            const marker = root.localStorage.getItem('urp_chat_session_change');
+            const controller = new root.AbortController();
+            const result = request('/api/check_bind', {
+                headers: { 'X-Device-ID': device }, cache: 'no-store', referrerPolicy: 'no-referrer',
+                signal: controller.signal, timeout: 15000,
+            }, true).then(data => ({data}), error => ({error}));
+            pendingBinding = {device, marker, controller, result, generation: authGeneration, started: Date.now()};
+        } catch {
+            // 无法读取设备标识时沿用原登录页的错误处理。
+        }
+    }
+
+    async function takeInitialBinding(signal) {
+        const task = pendingBinding;
+        pendingBinding = null;
+        if (!task) return null;
+        const cancel = () => task.controller.abort();
+        const current = () => {
+            try {
+                return authGeneration === task.generation && root.localStorage.getItem('device_id') === task.device
+                    && root.localStorage.getItem('urp_chat_session_change') === task.marker;
+            } catch { return false; }
+        };
+        if (!current() || Date.now() - task.started > 15000) {
+            cancel();
+            return null;
+        }
+        signal?.addEventListener('abort', cancel, {once:true});
+        if (signal?.aborted) cancel();
+        try {
+            const {data, error} = await task.result;
+            if (signal?.aborted) throw apiError('CANCELLED', '请求已取消。', signal.reason, 'AbortError');
+            if (!current() || (data?.temporary && Number(data.expires_at) * 1000 <= Date.now())) return null;
+            if (error) throw error;
+            return data;
+        } finally {
+            signal?.removeEventListener('abort', cancel);
+        }
+    }
+
     root.apiClient = {
-        request, getDeviceId, beginRequest, cancelRequest, resetAuthState,
+        request, getDeviceId, beginRequest, cancelRequest, resetAuthState, takeInitialBinding,
         configure(options = {}) {
             Object.assign(config, options);
         },
     };
+    startBinding();
 })(globalThis);

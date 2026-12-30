@@ -1,29 +1,42 @@
 import { buildHomeAgenda, getBeijingDiffDays } from './home-agenda.js?v=3';
 import { chinaDateTime } from './schedule-time.js';
 import { pageResources } from './lifecycle.js';
-import { state, store } from './store.js';
+import { state, store, watchBoundAccount } from './store.js';
 import { getDeviceId } from './auth.js';
 import { updateScheduleTimeline } from './schedule.js';
 const resources = pageResources('home');
 const memberPreviewResources = pageResources('home-member-preview');
-let memberPreviewInitialized = false;
+let homeAccountWatcherInstalled = false;
 let memberPreviewUsername = null;
 let memberPreviewVersion = 0;
 
 export function mountHome() {
-    if (!memberPreviewInitialized) {
+    if (!homeAccountWatcherInstalled) {
         // The account card remains available after leaving home.
         store.subscribe((_state, key) => {
-            if (key === 'currentUsername' || key === 'isGuestMode') loadHomeMemberPreview();
+            const changed = key === 'currentUsername'
+                || (key === 'user' && state.currentUsername !== state.academicCacheUsername);
+            if (changed || (key === 'isGuestMode' && state.isGuestMode)) {
+                // 别的页面也可能发现换号，隐藏的首页不能保留旧账号的安排。
+                homeRequest?.controller.abort();
+                homeRequest = null;
+                clearHomeReminder();
+                clearHomeStatus();
+                document.getElementById('urgent-content').innerHTML = '';
+                setHomeRefreshing(false);
+            }
+            if (changed || key === 'isGuestMode') loadHomeMemberPreview();
             // 会员页加载期间会短暂置空状态，同账号保留已确认的结果，换号时单独清空。
             if (key === 'currentMemberStatus' && state.currentMemberStatus) {
                 memberPreviewVersion++;
                 applyMemberPreviewUi(state.currentMemberStatus);
             }
         });
-        memberPreviewInitialized = true;
+        homeAccountWatcherInstalled = true;
     }
     loadHomeMemberPreview();
+    // 考试弹窗能在不离开首页时发现换号。等账号缓存切换完成再重读一次。
+    resources.addCleanup(watchBoundAccount(loadUrgentEvent));
     resources.listen(document, 'visibilitychange', () => {
         if (document.visibilityState !== 'visible') return;
         // 回到前台时另一台设备可能刚改过计划。跨日或换室已触发的请求会自动合并。
@@ -163,6 +176,12 @@ function clearHomeReminder() {
     if (source) { source.hidden = true; source.textContent = ''; }
 }
 
+function clearHomeStatus() {
+    const status = document.getElementById('home-refresh-status');
+    if (status) { status.hidden = true; status.textContent = ''; }
+    return status;
+}
+
 export async function loadUrgentEvent() {
     const operation = resources.capture();
     const generation = state.academicCacheGeneration;
@@ -173,8 +192,7 @@ export async function loadUrgentEvent() {
         && entry.day === day && !state.isGuestMode;
     if (matches(homeRequest)) return;
     const contentDiv = document.getElementById('urgent-content');
-    const status = document.getElementById('home-refresh-status');
-    if (status) { status.hidden = true; status.textContent = ''; }
+    const status = clearHomeStatus();
     const retain = matches(homeSnapshot);
     if (!retain) clearHomeReminder();
     if (state.isGuestMode) {
@@ -184,7 +202,8 @@ export async function loadUrgentEvent() {
         return;
     }
 
-    const request = { generation, username, day };
+    const deadline = new AbortController();
+    const request = { generation, username, day, controller: deadline };
     homeRequest = request;
     const isCurrent = () => homeRequest === request && generation === state.academicCacheGeneration
         && username === state.currentUsername && !state.isGuestMode;
@@ -201,7 +220,6 @@ export async function loadUrgentEvent() {
     if (!retain) contentDiv.innerHTML = '<div class="home-events-loading" role="status" aria-label="正在读取课程、考试和自习安排"><span></span><span></span><p>正在读取安排…</p></div>';
 
     // 首页只读本地缓存。页面作用域的 fetch 会把同一个取消信号保留到正文读取结束。
-    const deadline = new AbortController();
     const timer = operation.setTimeout(() => deadline.abort(), 10000);
     try {
         const response = await operation.fetch('/api/urgent_event', {

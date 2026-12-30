@@ -5,7 +5,7 @@ import * as router from './modules/router.js';
 import * as schedule from './modules/schedule.js';
 import * as scheduleGestures from './modules/schedule-gestures.js';
 import * as gradeFormat from './modules/grade-format.js';
-import * as feedbackPage from './modules/feedback.js?v=3';
+import { buildFeedbackCard, displayFeedbackList, formatFeedbackContent, formatFeedbackTime, renderRetryState, toggleReplyBox } from './modules/feedback-format.js';
 import * as home from './modules/home.js?v=3';
 import * as exams from './modules/exams.js';
 import * as calendar from './modules/calendar.js';
@@ -22,7 +22,7 @@ import { initializeChatIndicators } from './modules/chat-indicators.js';
 const pageStyles = new WeakMap();
 function loadPageStyles(name) {
     const pending = [];
-    for (const slot of document.querySelectorAll(`template[data-page-styles="${name}"]`)) {
+    for (const slot of document.querySelectorAll(`template[data-page-styles~="${name}"]`)) {
         for (const source of slot.content.querySelectorAll('link[rel="stylesheet"]')) {
             if (!pageStyles.has(source)) {
                 const link = source.cloneNode();
@@ -166,8 +166,12 @@ const member = lazyPage('member', () => import('./modules/member.js?v=3'), 'moun
     'showPayDialog', 'closePayDialog', 'resumeMemberPay', 'confirmPay', 'showWithdrawDialog',
     'closeWithdrawDialog', 'handleWithdraw',
 ], ['unmountMember']);
-// 保留反馈格式化、卡片和重试控件的同步调用，进入页面时才下载专用样式。
-const feedback = { ...feedbackPage, ...lazyPage('feedback', () => feedbackPage, 'mountFeedback') };
+// 同步渲染接口在访客和首页也可用，反馈请求、收件箱和样式随页面加载。
+const feedback = {
+    buildFeedbackCard, displayFeedbackList, formatFeedbackContent, formatFeedbackTime, renderRetryState, toggleReplyBox,
+    ...lazyPage('feedback', () => import('./modules/feedback.js?v=4'), 'mountFeedback',
+        ['loadFeedbackPage', 'submitNewFeedback', 'submitFeedbackReply'], ['unmountFeedback']),
+};
 const evaluation = lazyPage('evaluation', () => import('./modules/evaluation.js?v=20261229'),
     'mountEvaluation', ['doFullEvaluation', 'checkUnevaluatedCourses', 'displayUnevaluatedCourses',
         'doEvaluation', 'oneClickEvaluation'], ['unmountEvaluation']);
@@ -181,6 +185,8 @@ const courseSelection = lazyPage('course-selection', () => import('./modules/cou
 const { mountClassrooms } = lazyPage('classrooms', () => import('./modules/classrooms.js?v=20261229'), 'mountClassrooms');
 const { mountPapers } = lazyPage('papers', () => import('./modules/papers.js'), 'mountPapers');
 const { mountWebpages } = lazyPage('webpages', () => import('./modules/webpages.js'), 'mountWebpages');
+// 首屏和考试弹窗共享课表计算函数，只有日程工作台需要网格、自习和导出面板样式。
+const schedulePage = lazyPage('schedule', () => schedule, 'mountSchedule', [], ['unmountSchedule']);
 
 const domains = { auth, router, schedule: { ...scheduleGestures, ...schedule }, grades, home, exams, calendar, ui, navigation,
     announcements, miniapp, feedback, member, evaluation, service, lab, courseSelection, ad };
@@ -201,7 +207,7 @@ for (const domain of Object.values(domains)) {
 }
 
 router.registerPage('home', { mount: home.mountHome, unmount: home.unmountHome });
-router.registerPage('schedule', { mount: schedule.mountSchedule, unmount: schedule.unmountSchedule });
+router.registerPage('schedule', { mount: schedulePage.mountSchedule, unmount: schedulePage.unmountSchedule });
 router.registerPage('grades', { mount: grades.mountGrades, unmount: grades.unmountGrades });
 router.registerPage('evaluation', { mount: evaluation.mountEvaluation, unmount: evaluation.unmountEvaluation });
 router.registerPage('service-status', { mount: service.mountService, unmount: service.unmountService });
@@ -237,10 +243,25 @@ function start() {
     auth.capturePendingInvitationToken();
     auth.sanitizeIndexUrl();
     state.isGuestMode = true;
-    announcements.initializeAnnouncements();
+    const binding = auth.checkBindStatus();
+    announcements.initializeAnnouncements(binding);
     initializeChatIndicators();
-    auth.checkBindStatus().finally(() => miniapp.initializeMiniAppPromo());
+    binding.finally(() => miniapp.initializeMiniAppPromo());
 }
 
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
-else start();
+function startWhenReady() {
+    if (document.prerendering) {
+        document.addEventListener('prerenderingchange', startWhenReady, { once: true });
+        return;
+    }
+    if (window.apiClient) return start();
+    const retry = document.createElement('button');
+    retry.className = 'btn-secondary';
+    retry.type = 'button';
+    retry.textContent = '加载失败，重新加载网页';
+    retry.addEventListener('click', () => window.location.reload());
+    document.querySelector('.login-pending')?.replaceChildren(retry);
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startWhenReady, { once: true });
+else startWhenReady();

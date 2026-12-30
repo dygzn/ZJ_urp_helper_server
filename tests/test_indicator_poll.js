@@ -11,7 +11,7 @@ const news = '/api/announcements';
 const summary = { success: true, unread_count: 1, preview: { id: 7, title: '已公布' } };
 const combined = { success: true, data: { enabled: true, latest_id: 9, viewer_key: 'a' }, announcement_summary: summary };
 
-async function page({ guest = false, enabled = true } = {}) {
+async function page({ guest = false, enabled = true, binding } = {}) {
     const requests = [];
     const timers = [];
     const nodes = new Map();
@@ -30,7 +30,7 @@ async function page({ guest = false, enabled = true } = {}) {
     const window = new EventTarget();
     const view = {
         handle: () => combined,
-        node, document, window, requests,
+        node, document, window, requests, headers: [],
         async tick() {
             for (const callback of timers) callback();
             await settle();
@@ -45,6 +45,7 @@ async function page({ guest = false, enabled = true } = {}) {
             assert.equal(headers.get('X-Device-ID'), 'dev');
             assert.equal(headers.has('X-Announcement-Summary') && headers.get('X-Announcement-Summary') !== '1', false);
             requests.push([url, headers.has('X-Announcement-Summary')]);
+            view.headers.push(headers);
             const { status = 200, ...payload } = await view.handle(url, options);
             return { status, json: async () => payload };
         },
@@ -55,11 +56,93 @@ async function page({ guest = false, enabled = true } = {}) {
     ctx.currentUsername = guest ? null : 'a';
     ctx.currentPage = 'more';
     ctx.initializeChatIndicators();
-    await ctx.initializeAnnouncements();
+    view.initialPoll = ctx.initializeAnnouncements(binding);
+    if (!binding) await view.initialPoll;
     assert.equal(timers.length, 1);
     view.ctx = ctx;
     return view;
 }
+
+test('startup waits for binding and sends one combined poll even with pageshow and chat state changes', async () => {
+    for (const enabled of [true, false]) {
+        const binding = Promise.withResolvers();
+        const { ctx, window, requests, headers, initialPoll } = await page({guest:true, enabled, binding:binding.promise});
+        const show = persisted => window.dispatchEvent(Object.assign(new Event('pageshow'), {persisted}));
+        show(false);
+        window.dispatchEvent(new Event('online'));
+        ctx.currentUsername = 'student';
+        ctx.isGuestMode = false;
+        ctx.loadAnnouncementIndicator();
+        assert.deepEqual(requests, []);
+        binding.resolve();
+        await initialPoll;
+        show(false);
+        await settle();
+        assert.deepEqual(requests, [[enabled ? chat : news, true]]);
+        assert.equal(headers[0].get('X-Feedback-Account'), 'student');
+        assert.equal(headers[0].get('X-Feedback-Summary'), '1');
+        show(true);
+        await settle();
+        assert.equal(requests.length, 2);
+    }
+});
+
+test('unbound and failed binding checks both fall back to one public announcement poll', async () => {
+    for (const failed of [false, true]) {
+        const binding = Promise.withResolvers();
+        const view = await page({guest:true, binding:binding.promise});
+        assert.deepEqual(view.requests, []);
+        if (failed) binding.reject(new Error('offline'));
+        else binding.resolve();
+        await view.initialPoll;
+        assert.deepEqual(view.requests, [[news, true]]);
+        assert.equal(view.headers[0].has('X-Feedback-Summary'), false);
+    }
+});
+
+test('an account switch polls once with the new identity even when chat is unavailable', async () => {
+    for (const enabled of [true, false]) {
+        const view = await page({enabled});
+        const {ctx, requests, headers, node} = view;
+        const reply = (account, count) => ({
+            ...combined, feedback_summary: { success:true, account, unread_count:count, latest_reply_id:count },
+        });
+        view.handle = () => reply('a', 1);
+        ctx.academicCacheUsername = 'a';
+        await ctx.loadAnnouncementIndicator();
+        assert.equal(ctx.getFeedbackBadge().count, 1);
+        const before = requests.length;
+        view.handle = () => reply('b', 3);
+        ctx.currentUsername = 'b';
+        ctx.academicCacheGeneration++;
+        ctx.academicCacheUsername = 'b';
+        assert.equal(ctx.getFeedbackBadge().count, 0);
+        await settle();
+        assert.deepEqual(requests.slice(before), [[enabled ? chat : news, true]]);
+        assert.equal(headers.at(-1).get('X-Feedback-Account'), 'b');
+        assert.equal(ctx.getFeedbackBadge().count, 3);
+        assert.match(node('mobile-nav-more')['aria-label'], /反馈有 3 条新回复/);
+    }
+});
+
+test('in-flight replies cannot merge across generations of the same account', async () => {
+    const view = await page({enabled:false});
+    const {ctx, requests} = view;
+    const pending = Promise.withResolvers();
+    view.handle = () => pending.promise;
+    const old = ctx.loadAnnouncementIndicator();
+    const before = requests.length;
+    ctx.academicCacheGeneration++;
+    const reply = count => ({...combined, feedback_summary:{
+        account:'a', success:true, unread_count:count, latest_reply_id:count,
+    }});
+    view.handle = () => reply(2);
+    const fresh = ctx.loadAnnouncementIndicator();
+    pending.resolve(reply(7));
+    await Promise.all([old, fresh]);
+    assert.equal(requests.length, before + 1);
+    assert.equal(ctx.getFeedbackBadge().count, 2);
+});
 
 test('one visible poll updates both badges, hidden and restored pages resume on demand', async () => {
     const { node, tick, document, window, requests, ctx } = await page();

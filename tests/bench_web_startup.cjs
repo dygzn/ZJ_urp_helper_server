@@ -1,6 +1,7 @@
 // node tests/bench_web_startup.cjs [基线源码目录] [测量轮数]。使用本地 HTTP、真实模板和全新浏览器上下文。
 // URP_PYTHON 指定已装项目依赖的解释器，PLAYWRIGHT_MODULE 指定 Playwright。CHAT_ENABLED=1 测启用聊天的首页。
 // GRADE_INTENT_MS=250 在点击前先聚焦成绩入口 250 毫秒，同时核验预取不触发查分。
+// BIND_DELAY_MS=300 模拟绑定接口多等 300 毫秒。记录首次内容绘制和首页安排就绪时间。
 const assert = require('node:assert/strict');
 const {execFileSync} = require('node:child_process');
 const fs = require('node:fs');
@@ -13,12 +14,14 @@ const root = path.resolve(__dirname, '..');
 const iterations = Number(process.argv[3] || 7);
 const chat = process.env.CHAT_ENABLED === '1';
 const intent = Number(process.env.GRADE_INTENT_MS || 0);
+const bindDelay = Number(process.env.BIND_DELAY_MS || 0);
 const network = {offline:false, latency:40, downloadThroughput:500000, uploadThroughput:125000};
 const python = process.env.URP_PYTHON || path.join(root, '.venv/bin/python');
 const types = {js:'text/javascript', css:'text/css', svg:'image/svg+xml', png:'image/png',
     webmanifest:'application/manifest+json'};
 assert(Number.isInteger(iterations) && iterations > 0);
 assert(Number.isInteger(intent) && intent >= 0);
+assert(Number.isInteger(bindDelay) && bindDelay >= 0 && bindDelay < 15000);
 
 // 配置、考试缓存和 Flask 客户端均在临时目录内创建，不加载 app.py 或实际账号。
 function fixture(source) {
@@ -103,7 +106,8 @@ function originFor(source) {
             data = Buffer.from(JSON.stringify(payload));
         }
         res.writeHead(200, {'Content-Type':type, 'Content-Length':data.length, 'Cache-Control':'no-store'});
-        res.end(data);
+        if (bindDelay && pathname === '/api/check_bind') setTimeout(() => res.end(data), bindDelay);
+        else res.end(data);
     });
     return {server,requests};
 }
@@ -141,6 +145,7 @@ async function sample(browser, endpoint) {
         });
         await page.goto(origin, {timeout:15000});
         await page.waitForFunction(() => timings.home > 0);
+        assert.equal(requests.filter(r => r.path === '/api/check_bind').length, 1);
         const assets=requests.filter(item=>item.raw);
         const totals = {js:assets.filter(item=>item.path.endsWith('.js')).length,
             css:assets.filter(item=>item.path.endsWith('.css')).length,
@@ -165,6 +170,7 @@ async function sample(browser, endpoint) {
         await page.waitForFunction(() => timings.repeat > 0);
         assert.equal(gradeQueries(), 2);
         const times=await page.evaluate(() => ({
+            fcp:performance.getEntriesByName('first-contentful-paint')[0].startTime,
             bind:performance.getEntriesByType('resource').find(e=>e.name.endsWith('/api/check_bind')).startTime,
             home:timings.home, exam:timings.exam, grade:timings.grade, repeat:timings.repeat,
         }));
@@ -204,7 +210,7 @@ function summarize(rows) {
                 if(i)rows[n].push(result);
             }
         }
-        console.log(JSON.stringify({browser:browser.version(),network,iterations,chat,grade_intent_ms:intent,
+        console.log(JSON.stringify({browser:browser.version(),network,iterations,chat,bind_delay_ms:bindDelay,grade_intent_ms:intent,
             ...(rows.length===2 && {baseline:summarize(rows[0])}),current:summarize(rows.at(-1))},null,2));
     } finally {
         for(const {server} of endpoints)server.close();

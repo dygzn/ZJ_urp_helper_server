@@ -71,3 +71,12 @@ export const store = {
     setState(patch) { Object.assign(state, patch); },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
 };
+
+// 用户名先切换，rememberBoundUsername 再重置缓存与版本。此后才可为新账号发请求。
+export function watchBoundAccount(listener) {
+    return store.subscribe((current, key) => {
+        if (key === 'academicCacheUsername' && current.currentUsername
+            && current.academicCacheUsername === current.currentUsername
+            && !current.isGuestMode && !current.chatSessionStale) listener();
+    });
+}

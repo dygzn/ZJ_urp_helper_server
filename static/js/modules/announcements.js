@@ -1,10 +1,11 @@
 import { pageResources } from './lifecycle.js';
-import { state } from './store.js';
+import { state, watchBoundAccount } from './store.js';
 import { getDeviceId } from './auth.js';
 import { closeUiModal, openUiModal } from './ui.js';
 import { initializeFeedbackIndicators, getFeedbackBadge, captureFeedbackCheck, applyFeedbackSummary } from './feedback-indicators.js';
 const resources = pageResources('announcements');
 let initialized = false;
+let waitingForBinding = false;
 let indicatorRequest = null;
 let chatIndicator = null;
 let announcementPreview = null;
@@ -24,16 +25,29 @@ function cancelIndicatorRequest() {
     indicatorRequest = null;
 }
 
-export function initializeAnnouncements() {
+export function initializeAnnouncements(binding) {
     if (!initialized) {
         initialized = true;
         initializeFeedbackIndicators(updateMoreIndicator);
+        // 反馈提醒不依赖聊天室是否启用。
+        resources.addCleanup(watchBoundAccount(loadAnnouncementIndicator));
         resources.listen(document, 'visibilitychange', loadAnnouncementIndicator);
         resources.listen(window, 'pagehide', cancelIndicatorRequest);
-        resources.listen(window, 'pageshow', loadAnnouncementIndicator);
+        resources.listen(window, 'pageshow', event => {
+            if (event.persisted !== false) loadAnnouncementIndicator();
+        });
         resources.listen(window, 'offline', cancelIndicatorRequest);
         resources.listen(window, 'online', loadAnnouncementIndicator);
         resources.setInterval(loadAnnouncementIndicator, 60_000);
+        // 绑定期间账号切换、聊天订阅和页面事件都会触发检查。等身份确定后合并首次请求。
+        if (binding) {
+            waitingForBinding = true;
+            const resume = () => {
+                waitingForBinding = false;
+                return loadAnnouncementIndicator();
+            };
+            return binding.then(resume, resume);
+        }
     }
     return loadAnnouncementIndicator();
 }
@@ -44,6 +58,7 @@ export function registerChatIndicator(indicator) {
     return () => {
         const pending = indicatorRequest?.chat;
         if (pending) cancelIndicatorRequest();
+        if (state.academicCacheUsername && state.currentUsername !== state.academicCacheUsername) return;
         if (pending || indicator.shouldPoll()) loadAnnouncementIndicator();
     };
 }
@@ -171,6 +186,7 @@ async function pollIndicators({ controller, chat, announcements, feedback, loadI
 }
 
 export function loadAnnouncementIndicator() {
+    if (waitingForBinding) return;
     if (indicatorsHidden()) return cancelIndicatorRequest();
     const chat = Boolean(chatIndicator?.shouldPoll());
     const announcements = !readingAnnouncements();
@@ -179,6 +195,7 @@ export function loadAnnouncementIndicator() {
     if (indicatorRequest) {
         if (indicatorRequest.chat === chat && indicatorRequest.announcements === announcements
             && indicatorRequest.feedback?.revision === feedback?.revision
+            && indicatorRequest.feedback?.generation === feedback?.generation
             && indicatorRequest.feedback?.device === feedback?.device
             && indicatorRequest.feedback?.account === feedback?.account
             && indicatorRequest.loadId === dialogLoadId) {
