@@ -125,6 +125,7 @@ Thumbs.db
 !/tests/browser_admin_account.cjs
 !/tests/test_admin_account.py
 !/tests/test_lab_service.py
+!/tests/test_lab_transport.py
 !/tests/test_classroom_service.py
 !/tests/test_study_service.py
 !/tests/test_study_home.py

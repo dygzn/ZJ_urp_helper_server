@@ -503,7 +503,8 @@ def _try_interactive_login(username, password, candidates, tracked, source, dead
     done, _ = wait((pending,), timeout=max(0, deadline - time.monotonic()))
     if not done:
         message = _LOGIN_TIMEOUT_MESSAGE
-        if getattr(helper, 'waiting_for_upstream', False) is True:
+        if (getattr(helper, 'waiting_for_upstream', False) is True
+                or getattr(helper, 'upstream_timed_out', False) is True):
             message = UpstreamUnavailableMessage(message, reason='timeout')
         actual_transport = _actual_session_transport(helper, lease)
         _settle_login_route(lease, False, message, release=False, transport=actual_transport)

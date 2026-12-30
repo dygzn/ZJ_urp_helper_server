@@ -184,7 +184,8 @@ class LabServiceTests(unittest.TestCase):
             upload(('student', 'device'), '0', 'report', 'report.txt', b'%PDF-1.7')
 
     def test_transport_writes_multipart_in_blocks_with_original_length(self):
-        with lab._new_state()['session'] as session:
+        with patch('services.urp_transport.get_urp_routing', return_value={'transport': 'zerotier'}), \
+                lab._new_state()['session'] as session:
             request = lab.requests.Request('POST', lab.BASE + '/report.aspx', data={'__VIEWSTATE': 'task'},
                                            files={'UpFile': ('report.pdf', b'%PDF-' + bytes(25000))})
             prepared = session.prepare_request(request)

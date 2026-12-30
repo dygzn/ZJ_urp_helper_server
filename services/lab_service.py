@@ -16,9 +16,10 @@ import requests
 from bs4 import BeautifulSoup
 from database import get_db
 from services.config_service import save_json_file
+from services.urp_transport import LAB_HOST, LabTransportAdapter
 
 
-BASE = 'http://192.168.16.235'
+BASE = f'http://{LAB_HOST}'
 LOGIN = '/gzc_index/index.aspx'
 CAPTCHA = '/gzc_index/GenerateIdentifyingCode.aspx'
 MAX_PDF = 20 * 1024 * 1024
@@ -264,7 +265,7 @@ def _discard_session(key):
 def _safe_url(url):
     absolute = urljoin(BASE, url)
     parsed = urlparse(absolute)
-    if parsed.scheme != 'http' or parsed.netloc != '192.168.16.235':
+    if parsed.scheme != 'http' or parsed.netloc != LAB_HOST:
         raise LabError('实验站返回了不安全的跳转地址')
     return absolute
 
@@ -300,7 +301,7 @@ def _fields(soup):
     return result
 
 
-class _LabUploadAdapter(requests.adapters.HTTPAdapter):
+class _LabUploadAdapter(LabTransportAdapter):
     def send(self, request, **kwargs):
         # 保留 multipart 边界和 Content-Length，让 urllib3 分块写入慢速校园网。
         # 直接传 bytes 会一次 sendall，整份报告共用一次 socket 写入超时。
@@ -311,7 +312,10 @@ class _LabUploadAdapter(requests.adapters.HTTPAdapter):
 
 def _new_state():
     session = requests.Session()
-    session.mount(BASE + '/', _LabUploadAdapter())
+    session.trust_env = False
+    adapter = _LabUploadAdapter()
+    session.mount('http://', adapter)
+    session.mount('https://', adapter)
     session.headers['User-Agent'] = 'Mozilla/5.0 (compatible; URP-Lab-Assistant/1.0)'
     return {'session': session, 'at': time.monotonic(), 'page': None, 'list_url': None, 'items': {}}
 

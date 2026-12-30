@@ -1,4 +1,4 @@
-// URP-only service using the audited V5VPN protocol package at the revision in build.sh.
+// Fixed URP and lab service using the audited V5VPN protocol package at the revision in build.sh.
 // The UI, password store, updater, general proxy and IPsec helpers are not linked.
 package main
 
@@ -49,11 +49,24 @@ type mappings struct {
 	cancel context.CancelFunc
 }
 
-var active atomic.Pointer[mappings]
+// Each service owns its own grant lifetime and connection budget. Changing
+// a lab grant must not disconnect academic traffic, or vice versa.
+type routeGroup struct {
+	atomic.Pointer[mappings]
+	capacity chan struct{}
+	paused   atomic.Bool
+}
+
+var active = routeGroup{capacity: make(chan struct{}, 64)}
+var labActive = labEndpoint{
+	routeGroup: routeGroup{capacity: make(chan struct{}, 8)},
+	statusPath: runtimeDir + "/lab.json",
+	probe:      probe,
+}
 
 // A single supervisor owns publications. A change invalidates even established connections.
-func replaceMappings(ctx context.Context, t table) {
-	prev := active.Load()
+func (group *routeGroup) replace(ctx context.Context, t table) {
+	prev := group.Load()
 	if prev != nil && maps.Equal(prev.routes, t) {
 		return
 	}
@@ -65,13 +78,21 @@ func replaceMappings(ctx context.Context, t table) {
 	if prev != nil {
 		prev.cancel()
 	}
-	active.Store(next)
+	group.Store(next)
 }
 
-var capacity = make(chan struct{}, 64)
+// The admission gate is independent of grant lifetime. Pausing new requests
+// must not cancel an upload that may already have reached the lab.
+func (group *routeGroup) accepting() *mappings {
+	t := group.Load()
+	if t == nil || group.paused.Load() || t.ctx.Err() != nil {
+		return nil
+	}
+	return t
+}
 
 func permits(spec string, port int) bool {
-	if port < 9001 || port > 9004 || len(spec) > 1024 {
+	if (port != labPort && (port < 9001 || port > 9004)) || len(spec) > 1024 {
 		return false
 	}
 	for _, item := range strings.FieldsFunc(spec, func(r rune) bool { return r == ';' || r == ',' }) {
@@ -112,7 +133,12 @@ func authorized(resources []protocol.TCPUDPResource, session string) table {
 	return result
 }
 
-func (r route) address() string { return net.JoinHostPort(campus, strconv.Itoa(r.port)) }
+func (r route) address() string {
+	if r.port == labPort {
+		return labAddress
+	}
+	return net.JoinHostPort(campus, strconv.Itoa(r.port))
+}
 
 // Same CONNECT wire format as upstream internal/proxy/tunnel.go. Both endpoints
 // are fixed here; callers cannot supply a target or access a general proxy.
@@ -144,8 +170,8 @@ func (r route) dial(ctx context.Context) (net.Conn, error) {
 	return c, nil
 }
 
-func forward(ctx context.Context, local net.Conn, r route) {
-	defer func() { local.Close(); <-capacity }()
+func (group *routeGroup) forward(ctx context.Context, local net.Conn, r route) {
+	defer func() { local.Close(); <-group.capacity }()
 	remote, err := r.dial(ctx)
 	if err != nil {
 		return
@@ -155,6 +181,10 @@ func forward(ctx context.Context, local net.Conn, r route) {
 		return
 	}
 	deadline := time.Now().Add(2 * time.Minute)
+	if r.port == labPort {
+		// Large uploads need time to send the body before the 120s read budget.
+		deadline = time.Now().Add(10 * time.Minute)
+	}
 	local.SetDeadline(deadline)
 	remote.SetDeadline(deadline)
 	done := make(chan struct{}, 2)
@@ -167,14 +197,17 @@ func forward(ctx context.Context, local net.Conn, r route) {
 	}
 }
 
-func listen(port int) net.Listener {
-	path := fmt.Sprintf("%s/%d.sock", runtimeDir, port)
+func (group *routeGroup) listen(port int, path string) (net.Listener, error) {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		log.Fatal("cannot clear stale socket")
+		return nil, err
 	}
 	ln, err := net.Listen("unix", path)
-	if err != nil || os.Chmod(path, 0660) != nil {
-		log.Fatal("cannot open private socket")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0660); err != nil {
+		ln.Close()
+		return nil, err
 	}
 	go func() {
 		for {
@@ -186,12 +219,12 @@ func listen(port int) net.Listener {
 				time.Sleep(time.Second)
 				continue
 			}
-			t := active.Load()
+			t := group.accepting()
 			if t != nil {
 				if r, ok := t.routes[port]; ok {
 					select {
-					case capacity <- struct{}{}:
-						go forward(t.ctx, c, r)
+					case group.capacity <- struct{}{}:
+						go group.forward(t.ctx, c, r)
 						continue
 					default:
 					}
@@ -200,7 +233,7 @@ func listen(port int) net.Listener {
 			c.Close()
 		}
 	}()
-	return ln
+	return ln, nil
 }
 
 func normalizedOrigin(rawURL string) (string, string, int, bool) {
@@ -376,6 +409,17 @@ func findClosingRawTag(lower string, from int, tagName string) int {
 // verifyLoginPageHTML strictly verifies an active (non-commented, non-script/style,
 // non-template/noscript) <form name="loginForm" action="...loginAction.do"> matching targetURL origin.
 func verifyLoginPageHTML(body []byte, targetURL string) bool {
+	return scanActiveTags(body, func(name string, closing bool, raw string) bool {
+		if closing || name != "form" {
+			return false
+		}
+		attrs := parseHTMLTagAttrs(raw)
+		return attrs["name"] == "loginForm" && isValidLoginAction(attrs["action"], targetURL)
+	})
+}
+
+// Visit active markup only, without decoding or storing page contents.
+func scanActiveTags(body []byte, match func(string, bool, string) bool) bool {
 	s := string(body)
 	lower := asciiLowerString(s)
 	inertDepth := 0
@@ -424,7 +468,7 @@ func verifyLoginPageHTML(body []byte, targetURL string) bool {
 		if tagEnd < 0 {
 			break
 		}
-		if !closing && (tagName == "script" || tagName == "style") {
+		if !closing && (tagName == "script" || tagName == "style" || tagName == "textarea" || tagName == "title") {
 			i = findClosingRawTag(lower, tagEnd+1, tagName)
 			continue
 		}
@@ -439,11 +483,8 @@ func verifyLoginPageHTML(body []byte, targetURL string) bool {
 			i = tagEnd + 1
 			continue
 		}
-		if !closing && inertDepth == 0 && tagName == "form" {
-			attrs := parseHTMLTagAttrs(s[j:tagEnd])
-			if attrs["name"] == "loginForm" && isValidLoginAction(attrs["action"], targetURL) {
-				return true
-			}
+		if inertDepth == 0 && match(tagName, closing, s[j:tagEnd]) {
+			return true
 		}
 		i = tagEnd + 1
 	}
@@ -451,12 +492,19 @@ func verifyLoginPageHTML(body []byte, targetURL string) bool {
 }
 
 func probe(ctx context.Context, r route) (bool, string) {
+	return probeOver(ctx, r, r.dial)
+}
+
+func probeOver(ctx context.Context, r route, dial func(context.Context) (net.Conn, error)) (bool, string) {
 	cl := http.Client{
 		Timeout:       10 * time.Second,
-		Transport:     &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) { return r.dial(ctx) }},
+		Transport:     &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) { return dial(ctx) }},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	targetURL := "http://" + r.address() + "/"
+	if r.port == labPort {
+		targetURL = labLoginURL
+	}
 	req, _ := http.NewRequestWithContext(ctx, "GET", targetURL, nil)
 	resp, err := cl.Do(req)
 	if err != nil {
@@ -472,6 +520,12 @@ func probe(ctx context.Context, r route) (bool, string) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 	if err != nil {
 		return false, "读取响应内容失败"
+	}
+	if r.port == labPort {
+		if !verifyLabLoginHTML(body) {
+			return false, "响应内容不是实验站登录页"
+		}
+		return true, ""
 	}
 	if verifyLoginPageHTML(body, targetURL) {
 		return true, ""
@@ -589,7 +643,39 @@ func wait(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func run(ctx context.Context, user, pass string) (time.Duration, bool) {
+// One session serves two distinct, independently probed and published grants.
+type grants struct {
+	academic table
+	lab      route
+}
+
+func sessionGrants(resources []protocol.TCPUDPResource, session string, labEnabled bool) grants {
+	g := grants{academic: authorized(resources, session)}
+	if labEnabled {
+		g.lab = authorizedLab(resources, session)
+	}
+	return g
+}
+
+func (g grants) empty() bool {
+	return len(g.academic) == 0 && g.lab.port == 0
+}
+
+func (g grants) refresh(ctx context.Context, sessionStartedAt int64) bool {
+	active.replace(ctx, g.academic)
+	labReady := make(chan bool, 1)
+	go func() { labReady <- labActive.refresh(ctx, g.lab) }()
+	n := health(ctx, g.academic, sessionStartedAt)
+	return <-labReady || n != 0
+}
+
+func clearGrants(ctx context.Context) {
+	active.replace(ctx, nil)
+	labActive.refresh(ctx, route{})
+	publish(nil, 0, nil, 0)
+}
+
+func run(ctx context.Context, user, pass string, labEnabled bool) (time.Duration, bool) {
 	client := protocol.NewClient(gateway, 6443, 0, nil)
 	client.HTTPClient.Timeout = 12 * time.Second
 	client.HTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -615,25 +701,23 @@ func run(ctx context.Context, user, pass string) (time.Duration, bool) {
 		log.Print("could not establish VPN session")
 		return 0, false
 	}
-	defer func() { replaceMappings(ctx, nil); publish(nil, 0, nil, 0) }()
-	t := authorized(info.ResourceList.TCPUDPResources, client.SessionID)
-	if len(t) == 0 {
-		log.Print("no eligible academic resources")
+	defer clearGrants(ctx)
+	t := sessionGrants(info.ResourceList.TCPUDPResources, client.SessionID, labEnabled)
+	if t.empty() {
+		log.Print("no eligible resources")
 		return 0, true
 	}
 	start := time.Now()
 	sessionStartedAt := start.Unix()
 	failures, stale := 0, 0
 	for {
-		replaceMappings(ctx, t)
-		count := health(ctx, t, sessionStartedAt)
-		if count == 0 {
+		if !t.refresh(ctx, sessionStartedAt) {
 			failures++
 		} else {
 			failures = 0
 		}
 		if failures >= 2 {
-			log.Print("all academic probes failed twice; renewing session")
+			log.Print("all service probes failed twice; renewing session")
 			break
 		}
 		if !wait(ctx, 60*time.Second) {
@@ -649,8 +733,8 @@ func run(ctx context.Context, user, pass string) (time.Duration, bool) {
 			}
 		} else {
 			stale = 0
-			next := authorized(refreshed.ResourceList.TCPUDPResources, client.SessionID)
-			if len(next) == 0 {
+			next := sessionGrants(refreshed.ResourceList.TCPUDPResources, client.SessionID, labEnabled)
+			if next.empty() {
 				log.Print("no authorized endpoints")
 				return 0, true
 			}
@@ -694,13 +778,23 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
-	publish(nil, 0, nil, 0)
+	clearGrants(ctx)
 	for port := 9001; port <= 9004; port++ {
-		defer listen(port).Close()
+		ln, err := active.listen(port, fmt.Sprintf("%s/%d.sock", runtimeDir, port))
+		if err != nil {
+			log.Fatal("cannot open private academic socket")
+		}
+		defer ln.Close()
+	}
+	labListener, err := labActive.listen(labPort, runtimeDir+"/lab.sock")
+	if err != nil {
+		log.Print("lab socket unavailable")
+	} else {
+		defer labListener.Close()
 	}
 	delay := 30 * time.Second
 	for ctx.Err() == nil {
-		lifetime, stop := run(ctx, user, pass)
+		lifetime, stop := run(ctx, user, pass, labListener != nil)
 		if stop {
 			os.Exit(78)
 		}

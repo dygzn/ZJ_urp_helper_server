@@ -50,6 +50,8 @@ class URPRoutingIntegrationTests(unittest.TestCase):
             'transport': 'zerotier', 'direct_urls': [{'url': url, 'enabled': True} for url in DIRECT],
         }}
         self.enterContext(patch('services.config_service.get_config', return_value=self.config))
+        # 登录线程通过 urp_service 已导入的 get_config 取快照，也应使用本用例的模式。
+        self.enterContext(patch.object(urp_service, 'get_config', return_value=self.config))
         self.app = Flask(__name__)
         self.addCleanup(urp_service.invalidate_login_cache, 'student')
 
@@ -202,6 +204,59 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         self.assertEqual(sum(row['in_flight'] for row in rows), 0)
         self.assertEqual(sum(row['success_15m'] for row in rows), 0)
         self.assertIsNone(urp_routing_store.get_affinity('student'))
+
+    def test_partial_login_body_timeout_is_distinct_from_an_unavailable_connection(self):
+        from urllib3.exceptions import ReadTimeoutError
+        from urp.login import URP_login, _LoginBudgetExhausted
+
+        helper = URP_login(DIRECT[0], 'student', 'pw', persist_cookies=False)
+        self.addCleanup(helper.x.close)
+        wrapped = requests.ConnectionError(ReadTimeoutError(None, '/', 'read timed out'))
+        for error, expected, upstream in (
+            (wrapped, requests.ReadTimeout, True),
+            (requests.ConnectionError('closed'), requests.ConnectionError, False),
+            (_LoginBudgetExhausted('local'), _LoginBudgetExhausted, False),
+        ):
+            with self.subTest(error=type(error).__name__), patch.object(helper.x, 'get', side_effect=error):
+                with self.assertRaises(expected):
+                    helper._get_login_page()
+                self.assertEqual(helper.upstream_timed_out, upstream)
+                self.assertFalse(helper.waiting_for_upstream)
+
+    def test_upstream_timeout_is_preserved_while_login_thread_closes_session(self):
+        # 可控地让读取先超时、总时限后到期，复现两者之间登录线程仍在清理的情形。
+        self.config['urp_routing']['direct_urls'] = [{'url': DIRECT[0], 'enabled': True}]
+        closing, finish, released = threading.Event(), threading.Event(), threading.Event()
+        close = requests.Session.close
+
+        def hold_session_close(session):
+            close(session)
+            closing.set()
+            finish.wait(3)
+
+        def expire_during_cleanup(futures, timeout):
+            self.assertTrue(closing.wait(2))
+            return set(), set(futures)
+
+        def on_release(lease):
+            urp_routing_store.release_login(lease)
+            released.set()
+
+        with self.app.test_request_context(), \
+                patch.object(requests.Session, 'get', side_effect=requests.ReadTimeout), \
+                patch.object(requests.Session, 'close', hold_session_close), \
+                patch.object(urp_service, 'wait', side_effect=expire_during_cleanup), \
+                patch.object(urp_service, '_release_login_route', side_effect=on_release):
+            try:
+                ok, message, _ = urp_service.urp_login('student', 'pw', persist_cookies=False)
+            finally:
+                finish.set()
+                self.assertTrue(released.wait(2))
+        self.assertFalse(ok)
+        self.assertIsInstance(message, UpstreamUnavailableMessage)
+        self.assertEqual(message.reason, 'timeout')
+        row, = urp_routing_store.get_login_metrics(self.config['urp_routing'])
+        self.assertEqual((row['timeouts_15m'], row['in_flight'], row['status']), (1, 0, 'quarantined'))
 
     def test_admin_saves_and_reads_transport_and_lines(self):
         self.app.register_blueprint(admin_bp)
@@ -557,6 +612,7 @@ class URPRoutingIntegrationTests(unittest.TestCase):
         self.addCleanup(worker.join, 3)
         self.addCleanup(release_socket.set)
 
+        existing_threads = set(threading.enumerate())
         try:
             with patch.object(urp_transport, '_RUNTIME', runtime_dir), \
                     self.app.test_request_context(), \
@@ -565,6 +621,10 @@ class URPRoutingIntegrationTests(unittest.TestCase):
                 ok, msg, cookies = urp_service.urp_login('student', 'pw', persist_cookies=False)
         finally:
             release_socket.set()
+            # 超时通知可能先于后台释放租约，等本次登录退出后再清理临时库。
+            for thread in set(threading.enumerate()) - existing_threads:
+                if thread.name == 'urp-interactive-login':
+                    thread.join(3)
 
         self.assertFalse(ok)
         self.assertIsNone(cookies)

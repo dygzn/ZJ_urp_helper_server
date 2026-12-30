@@ -14,11 +14,12 @@ from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
 
 from services.config_service import (
-    _CAMPUS_PORTS, campus_transport_port, get_urp_routing, normalize_urp_url,
+    _CAMPUS_HOST, _CAMPUS_PORTS, campus_transport_port, get_urp_routing, normalize_urp_url,
 )
 
 
 _RUNTIME = Path('/run/urp-v5vpn')
+LAB_HOST = '192.168.16.235'
 V5VPN_STATUS_TTL = 150
 STRICT_VALIDATION_LEVEL = 'strict_form'
 _FORCED_TRANSPORT = ContextVar('urp_forced_transport', default=None)
@@ -201,14 +202,40 @@ def validate_v5vpn_availability(settings, status):
             raise ValueError(f'V5VPN 端口 {port} 暂不可用，请停用这条线路或稍后重试。')
 
 
+def _lab_v5_socket():
+    """实验站只认自己的授权和登录页探活，不沿用教务端口的状态。"""
+    try:
+        status = json.loads((_RUNTIME / 'lab.json').read_bytes())
+        if (not isinstance(status, dict) or status.get('authorized') is not True
+                or status.get('online') is not True
+                or status.get('validation_level') != STRICT_VALIDATION_LEVEL):
+            return None
+        checked = status.get('checked_at')
+        now = time.time()
+        if type(checked) not in (int, float) or not now - V5VPN_STATUS_TTL < checked <= now:
+            return None
+        path = _RUNTIME / 'lab.sock'
+        return path if path.is_socket() else None
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
 class _V5Connection(HTTPConnection):
+    def _vpn_socket_path(self):
+        if self.host == LAB_HOST and self.port == 80:
+            return _lab_v5_socket()
+        if self.host == _CAMPUS_HOST and self.port in get_v5vpn_status()['ports']:
+            return _RUNTIME / f'{self.port}.sock'
+        return None
+
     def _new_conn(self):
-        if self.port not in get_v5vpn_status()['ports']:
+        path = self._vpn_socket_path()
+        if path is None:
             raise NewConnectionError(self, 'V5VPN 端口不可用或状态已过期。')
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             sock.settimeout(self.timeout)
-            sock.connect(str(_RUNTIME / f'{self.port}.sock'))
+            sock.connect(str(path))
             return sock
         except OSError as exc:
             sock.close()
@@ -223,11 +250,18 @@ class _AutoConnection(_V5Connection):
     def _new_conn(self):
         # 只有建连阶段尚未写出请求，响应超时和断开都不能重发登录表单。
         original = self.timeout
-        fallback = bool(getattr(self, 'allow_v5vpn_fallback', True)) and (self.port in get_v5vpn_status()['ports'])
+        fallback = self.allow_v5vpn_fallback and self._vpn_socket_path() is not None
         if fallback and self.vpn_selected.is_set():
             if getattr(self, 'on_vpn_selected', None) is not None:
                 self.on_vpn_selected.set()
-            return super()._new_conn()
+            try:
+                return super()._new_conn()
+            except ConnectTimeoutError:
+                # 实验站复用长会话。旧套接字可能尚未清理，连接被拒时还未写出请求。
+                if self.host != LAB_HOST:
+                    raise
+                self.vpn_selected.clear()
+                return HTTPConnection._new_conn(self)
         try:
             if fallback and (original is None or isinstance(original, (int, float))):
                 # 给备用线路保留时间，避免直连黑洞耗尽整个登录预算。
@@ -251,8 +285,17 @@ class _AutoConnection(_V5Connection):
 class _V5Pool(HTTPConnectionPool):
     ConnectionCls = _V5Connection
 
+    def _put_conn(self, conn):
+        # 实验站会话可存活半小时，不能让空闲 HTTP 长连接一直占用有限的转发名额。
+        # 读完响应只归还池容量，保留池上的通道选择和 Session 的 Cookie。
+        if (self.host == LAB_HOST and conn is not None
+                and getattr(conn.sock, 'family', None) == socket.AF_UNIX):
+            conn.close()
+            conn = None
+        super()._put_conn(conn)
 
-class _AutoPool(HTTPConnectionPool):
+
+class _AutoPool(_V5Pool):
     ConnectionCls = _AutoConnection
     _on_vpn_selected = None
     _allow_v5vpn_fallback = True
@@ -300,6 +343,43 @@ class _CampusAdapter(requests.adapters.HTTPAdapter):
             raise requests.ConnectionError('教务请求超出已启用的校园线路。', request=request)
         # 使用原始路径，禁止环境代理接收教务流量或绕开本地套接字。
         return super().send(request, **dict(kwargs, proxies={}))
+
+
+class LabTransportAdapter(requests.adapters.HTTPAdapter):
+    """实验站复用校园网建连策略，单独验证目标、授权和可用性。"""
+
+    def __init__(self):
+        super().__init__(max_retries=0)
+        self._pool_type = None
+
+    def send(self, request, **kwargs):
+        dest = urlsplit(request.url)
+        if (dest.scheme != 'http' or dest.netloc != LAB_HOST
+                or request.headers.get('Host', LAB_HOST) != LAB_HOST):
+            raise requests.ConnectionError('实验站请求超出已授权的地址。', request=request)
+
+        # 同一实验会话可能缓存 30 分钟。每次发送前确认模式和授权，切换时仅清连接池。
+        mode = get_urp_routing()['transport']
+        pool = HTTPConnectionPool
+        if mode != 'zerotier' and _lab_v5_socket() is not None:
+            pool = _V5Pool if mode == 'v5vpn' else _AutoPool
+        if pool is not self._pool_type:
+            self.poolmanager.clear()
+            self.poolmanager.pool_classes_by_scheme = {'http': pool}
+            self._pool_type = pool
+        if mode == 'v5vpn' and pool is HTTPConnectionPool:
+            raise requests.ConnectionError('实验站 V5VPN 通道暂不可用。', request=request)
+
+        try:
+            response = super().send(request, **dict(kwargs, proxies={}))
+            if not kwargs.get('stream'):
+                # requests 默认会在离开适配器后读取正文，这里一并处理正文截断。
+                _ = response.content
+            return response
+        except requests.RequestException:
+            # 丢弃失效的通道选择，下次请求再优先直连。本次请求可能已写出，不能重发。
+            self.poolmanager.clear()
+            raise
 
 
 class _BlockedTransportAdapter(requests.adapters.HTTPAdapter):

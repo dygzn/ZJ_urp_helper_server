@@ -378,6 +378,7 @@ class URP_login:
         self.login_check_uncertain = False
         self.probe_uncertain = False
         self.waiting_for_upstream = False
+        self.upstream_timed_out = False
         self.persist_cookies = persist_cookies
         self.x = requests.session()
         configure_urp_transport(self.x, self.url)
@@ -402,8 +403,19 @@ class URP_login:
 
     def _request(self, send, url, **kwargs):
         self.waiting_for_upstream = True
+        self.upstream_timed_out = False
         try:
             return _request_with_origin_guard(send, _http_origin(self.url), url, **kwargs)
+        except requests.Timeout as error:
+            # 在结束等待标记前记录网络超时，避免总时限恰好在登录线程收尾时到期。
+            self.upstream_timed_out = not isinstance(error, _LoginBudgetExhausted)
+            raise
+        except requests.ConnectionError as error:
+            # 响应头已到达后，requests 会把读取正文超时包装成 ConnectionError。
+            if error.args and isinstance(error.args[0], urllib3.exceptions.ReadTimeoutError):
+                self.upstream_timed_out = True
+                raise requests.ReadTimeout('教务响应正文读取超时') from error
+            raise
         finally:
             self.waiting_for_upstream = False
 

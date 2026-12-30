@@ -39,18 +39,18 @@ func TestAuthorized(t *testing.T) {
 func TestRevocation(t *testing.T) {
 	ctx := context.Background()
 	rules := table{9001: {9001, "id", "sess"}}
-	replaceMappings(ctx, rules)
+	active.replace(ctx, rules)
 	old := active.Load()
-	replaceMappings(ctx, table{9001: {9001, "id", "sess"}})
+	active.replace(ctx, table{9001: {9001, "id", "sess"}})
 	if old.ctx.Err() != nil {
 		t.Fatal("unchanged grant disconnected")
 	}
-	replaceMappings(ctx, table{9002: {9002, "id", "sess"}})
+	active.replace(ctx, table{9002: {9002, "id", "sess"}})
 	if old.ctx.Err() == nil {
 		t.Fatal("stale connection retained")
 	}
 	next := active.Load()
-	replaceMappings(ctx, nil)
+	active.replace(ctx, nil)
 	if next.ctx.Err() == nil || active.Load() != nil {
 		t.Fatal("logout retained grant")
 	}
