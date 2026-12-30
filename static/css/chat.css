@@ -44,8 +44,6 @@
         overflow: hidden;
     }
 
-    :where(body.urp-app) .main-content:has(.chat-page.active) > .site-footer { display: none; }
-
     :where(body.urp-app) .content-wrapper:has(> .chat-page.active) {
         flex: 1;
         max-width: 1020px;

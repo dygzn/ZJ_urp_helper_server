@@ -150,6 +150,162 @@ display: grid;
 }
 .appearance-color-mode:has(input:focus-visible) { outline: 3px solid var(--ui-accent); outline-offset: 2px; }
 
+/* 雪景不拦截操作，只有滚出的雪球能被抓取，层级低于导航、抽屉和弹窗。 */
+.snowfall-canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 9;
+    pointer-events: none;
+}
+button.snowball {
+    position: fixed;
+    inset: 0 auto auto 0;
+    z-index: 10;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    cursor: grab;
+}
+button.snowball[hidden] { display: none; }
+button.snowball:focus-visible { outline: 2px solid var(--ui-accent); }
+button.snowball[aria-pressed="true"] { z-index: 11; cursor: grabbing; }
+button.snowball::before,
+button.snowball::after {
+    content: "";
+    grid-area: 1 / 1;
+    width: var(--ball-size);
+    height: var(--ball-size);
+    border-radius: 50%;
+}
+button.snowball::before {
+    background: radial-gradient(circle at 34% 24%, #fff 12%, #eff8ff 42%, #c2def3 75%, #99c1e1);
+    box-shadow: inset 0 0 0 1px #87aad080, 0 2px 4px #476d9433;
+}
+button.snowball[aria-pressed="true"]::before {
+    box-shadow: inset 0 0 0 1px #87aad0, 0 4px 10px #476d9466;
+}
+/* 纹理随滚动转动，高光固定在左上方。 */
+button.snowball::after {
+    background:
+        radial-gradient(circle at 36% 35%, #90bada88 3%, transparent 6%),
+        radial-gradient(circle at 58% 68%, #8bbad680 4%, transparent 7%),
+        radial-gradient(circle at 71% 45%, #fff 2%, transparent 6%),
+        radial-gradient(circle at 40% 73%, #fff 2%, transparent 5%);
+    transform: rotate(var(--ball-angle));
+}
+@media print {
+    .snowfall-canvas, button.snowball { display: none; }
+}
+
+.appearance-snow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--ui-line);
+}
+.appearance-snow-option {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    min-height: 44px;
+    padding-block: 4px;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+.appearance-snow-copy {
+    display: grid;
+    gap: 2px;
+    font-size: 14px;
+    line-height: 1.45;
+}
+.appearance-snow-copy strong { font-weight: 650; }
+.appearance-snow-copy small { color: var(--ui-muted); font-size: 12px; font-weight: 400; }
+.appearance-snow-toggle {
+    position: relative;
+    display: block;
+    flex: 0 0 38px;
+    height: 22px;
+}
+.appearance-snow-toggle input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+}
+.appearance-snow-toggle > span {
+    display: grid;
+    align-items: center;
+    height: 100%;
+    padding-inline: 3px;
+    border: 1px solid var(--ui-muted);
+    border-radius: 999px;
+    background: var(--ui-surface-quiet);
+    color: var(--ui-muted);
+}
+.appearance-snow-toggle > span::before {
+    content: "";
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: currentColor;
+}
+.appearance-snow-toggle input:checked + span {
+    border-color: var(--ui-accent);
+    background: var(--ui-accent);
+    color: var(--ui-on-accent);
+}
+.appearance-snow-toggle input:checked + span::before { justify-self: end; }
+.appearance-snow-reset {
+    min-height: 44px;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: var(--ui-radius-sm);
+    background: transparent;
+    color: var(--ui-accent);
+    font: 550 13px/1.4 var(--ui-font, system-ui, sans-serif);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.appearance-snow-toggle input:focus-visible + span,
+.appearance-snow-reset:focus-visible {
+    outline: 3px solid var(--ui-accent);
+    outline-offset: 2px;
+}
+@media (forced-colors: active) {
+    .appearance-snow-toggle > span {
+        forced-color-adjust: none;
+        border-color: CanvasText;
+        background: Canvas;
+        color: CanvasText;
+    }
+    .appearance-snow-toggle input:checked + span {
+        border-color: Highlight;
+        background: Highlight;
+        color: HighlightText;
+    }
+    .appearance-snow-toggle input:focus-visible + span { outline-color: Highlight; }
+}
+
 .appearance-option {
 display: grid;
     grid-template-columns: 18px 78px minmax(0, 1fr);

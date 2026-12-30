@@ -100,11 +100,38 @@ async function checkHeader(page) {
     }
 }
 
+async function checkFooter(page) {
+    const filing = page.locator('a[href="https://beian.miit.gov.cn/"]');
+    assert.equal(await filing.count(), 1);
+    assert.equal(await page.locator('#main-content > .site-footer').count(), 0);
+    for (const [width, trigger, container] of [
+        [1440, '#desktop-more-trigger', '#desktop-nav-more .desktop-menu-items'],
+        [820, '#menu-trigger', '#sidebar .sidebar-nav'],
+        [320, '#mobile-nav-more', '#page-more'],
+    ]) {
+        await page.setViewportSize({width, height: 568});
+        await filing.waitFor({state: 'hidden'});
+        await page.locator(trigger).click();
+        await page.locator(container + ' > .site-footer:last-child a').waitFor();
+        await filing.scrollIntoViewIfNeeded();
+        const reachable = await filing.evaluate(link => {
+            const box = link.getBoundingClientRect();
+            return box.height >= 44 && document.elementFromPoint(box.left + box.width/2, box.top + box.height/2) === link;
+        });
+        assert.ok(reachable, width + 'px 备案号应在更多末尾且可以点击');
+        if (process.env.FOOTER_OUTPUT) await page.screenshot({path: path.join(process.env.FOOTER_OUTPUT, width + '.png')});
+        if (width === 320) await page.locator('#mobile-bottom-nav [data-page="home"]').click();
+        else await page.keyboard.press('Escape');
+        await filing.waitFor({state: 'hidden'});
+    }
+}
+
 async function checkDenseWeek(page) {
     // 周末、单节和晚课同时出现时要显示十节，色标不能挤掉考试地点。
     await setTheme(page, 'workspace');
     await page.setViewportSize({width:1280, height:800});
     await page.locator('#desktop-navigation [data-page="schedule"]').click();
+    assert.ok(await page.locator('.site-footer').isHidden(), '周课表继续使用全部可用高度');
     const exam = page.locator('.schedule-week-panel.is-current .schedule-exam-card');
     await exam.waitFor();
     for (const [width, height] of [[1280,800], [1440,800], [390,844]]) {
@@ -235,6 +262,7 @@ async function checkAppearance(page) {
         guest = false;
         await page.reload();
         await checkHeader(page);
+        await checkFooter(page);
         await checkAppearance(page);
         await checkDenseWeek(page);
         assert.deepEqual(errors, []);

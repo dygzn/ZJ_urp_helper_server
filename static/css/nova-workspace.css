@@ -187,9 +187,6 @@
 :where(body.urp-app) .sidebar-nav-group:first-child { padding-top: 4px; }
 :where(body.urp-app) .sidebar-footer { border-top: 1px solid var(--ui-line); }
 :where(body.urp-app) .content-wrapper { padding-block: 32px; }
-:where(body.urp-app) .site-footer { padding-block: 8px; font-size: 12px; }
-:where(body.urp-app) .site-footer a { display: inline-flex; align-items: center; min-height: 44px; color: var(--ui-subtle); }
-:where(body.urp-app) .site-footer a:hover { color: var(--ui-accent); }
 /* Home agenda */
 :where(body.urp-app) [id="page-home"].active { gap: 16px; }
 @media (prefers-reduced-motion: no-preference) {
@@ -1158,7 +1155,6 @@
     :where(body.urp-app) .grade-eval-notice { padding: 14px 16px; }
     :where(body.urp-app) :is(input:where(:not([type=checkbox]):not([type=radio])), select, textarea):where(:not(.week-select-wrap > select)) { font-size: 16px; }
     :where(body.urp-app) :where(#week-select) { min-height: 0; }
-    :where(body.urp-app) .site-footer { padding-bottom: 12px; }
 }
 @media (max-width: 360px) {
     :where(body.urp-app) :where(#page-home) .home-member-cta { width: 100%; }

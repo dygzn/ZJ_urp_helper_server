@@ -112,6 +112,87 @@
         return button;
     }
 
+    function initSnowPreference(dialog) {
+        const key = 'urp_ui_snow';
+        const toggle = dialog.querySelector('input[name="ui-snow"]');
+        const reset = dialog.querySelector('.appearance-snow-reset');
+        const description = dialog.querySelector('#appearance-snow-description');
+        const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
+        const source = document.body.dataset.snowSrc;
+        const day = 24 * 60 * 60 * 1000;
+        let preference = null;
+        let midnight, stopSnow, loading;
+
+        function shouldAnimate() {
+            return root.dataset.uiSnow === 'on' && !reducedMotion.matches;
+        }
+
+        function syncEffect() {
+            if (!shouldAnimate()) {
+                stopSnow?.();
+                stopSnow = null;
+                return;
+            }
+            if (!source || document.hidden || stopSnow || loading) return;
+            // 仅启用时加载。等待下载期间可能已经关闭开关或切换了系统偏好。
+            loading = import(source).then(({ mountSnowfall }) => {
+                if (shouldAnimate() && !document.hidden) stopSnow = mountSnowfall();
+            }).catch(() => {
+                if (shouldAnimate()) description.textContent = '暂时无法显示飘雪，请稍后重试';
+            }).finally(() => { loading = null; });
+        }
+
+        function syncSnow() {
+            const beijing = Date.now() + 8 * 60 * 60 * 1000;
+            const month = new Date(beijing).getUTCMonth() + 1;
+            const enabled = preference === 'on' || (preference === null && (month === 12 || month <= 2));
+            window.clearTimeout(midnight);
+            if (preference === null && !document.hidden) {
+                midnight = window.setTimeout(syncSnow, day - beijing % day);
+            }
+            const value = enabled ? 'on' : 'off';
+            if (root.dataset.uiSnow !== value) root.dataset.uiSnow = value;
+            toggle.checked = enabled;
+            if (preference === null && document.activeElement === reset) toggle.focus();
+            reset.hidden = preference === null;
+            description.textContent = reducedMotion.matches
+                ? '根据系统设置，飘雪暂停'
+                : enabled ? '按住横扫积雪，拖动两颗雪球堆雪人' : '12 月至次年 2 月默认开启';
+            syncEffect();
+        }
+
+        function restorePreference(event) {
+            try {
+                if (event && event.storageArea !== localStorage) return;
+                const value = localStorage.getItem(key);
+                preference = value === 'on' || value === 'off' ? value : null;
+            } catch (_) { /* 存储不可用时保留本页选择。 */ }
+            syncSnow();
+        }
+
+        toggle.addEventListener('change', () => {
+            preference = toggle.checked ? 'on' : 'off';
+            try { localStorage.setItem(key, preference); } catch (_) { /* 本页即时生效。 */ }
+            syncSnow();
+        });
+        reset.addEventListener('click', () => {
+            preference = null;
+            try { localStorage.removeItem(key); } catch (_) { /* 本页恢复季节默认。 */ }
+            syncSnow();
+        });
+        window.addEventListener('storage', event => {
+            if (event.key === key || event.key === null) restorePreference(event);
+        });
+        window.addEventListener('pageshow', syncSnow);
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) window.clearTimeout(midnight);
+            else syncSnow();
+        });
+        reducedMotion.addEventListener('change', syncSnow);
+        restorePreference();
+        return syncSnow;
+    }
+
     function initPicker() {
         const app = document.body.classList.contains('urp-app');
         const admin = document.body.classList.contains('urp-admin');
@@ -142,6 +223,20 @@
                     <label class="appearance-color-mode"><input type="radio" name="ui-color-mode" value="system"><span>跟随系统</span></label>
                 </div>
             </fieldset>
+            ${app ? `
+                <div class="appearance-snow">
+                    <label class="appearance-snow-option">
+                        <span class="appearance-snow-toggle">
+                            <input type="checkbox" role="switch" name="ui-snow" aria-labelledby="appearance-snow-label" aria-describedby="appearance-snow-description">
+                            <span aria-hidden="true"></span>
+                        </span>
+                        <span class="appearance-snow-copy">
+                            <strong id="appearance-snow-label">飘雪</strong>
+                            <small id="appearance-snow-description"></small>
+                        </span>
+                    </label>
+                    <button class="appearance-snow-reset" type="button" hidden>恢复自动</button>
+                </div>` : ''}
             <h3 class="appearance-section-title">页面模板</h3>
             <div class="appearance-options" role="radiogroup" aria-label="页面模板">
                 ${templates.map(template => `
@@ -152,6 +247,7 @@
                     </label>`).join('')}
             </div>`;
         document.body.append(dialog);
+        const syncSnow = app ? initSnowPreference(dialog) : null;
 
         let returnFocus = null;
         function closePicker() {
@@ -162,6 +258,7 @@
             dialog.classList.toggle('appearance-from-more', button.id === 'more-appearance-trigger');
             applyChoice(root.dataset.uiTemplate, false);
             applyColorMode(root.dataset.uiColorMode, false);
+            syncSnow?.();
             dialog.showModal();
             document.body.classList.add('appearance-open');
             dialog.querySelector('input:checked')?.focus();
@@ -181,7 +278,9 @@
         dialog.addEventListener('keydown', event => {
             event.stopPropagation();
             if (event.key !== 'Tab') return;
-            const focusable = Array.from(dialog.querySelectorAll('button, input:checked'));
+            const focusable = Array.from(dialog.querySelectorAll(
+                'button:not([hidden]), input[type="radio"]:checked, input[name="ui-snow"]'
+            ));
             const first = focusable[0];
             const last = focusable[focusable.length - 1];
             if (event.shiftKey && document.activeElement === first) {

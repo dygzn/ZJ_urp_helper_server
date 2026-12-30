@@ -216,6 +216,15 @@
         background: var(--mh-divider);
     }
     .mh-app .mh-admin { margin-top: 14px; }
+    .mh-app .site-footer { margin-top: 12px; }
+    .site-footer a {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        color: var(--ui-subtle);
+        font: 400 12px/1.5 var(--ui-font);
+    }
+    .site-footer a:hover { color: var(--ui-accent); }
 
     /* 同一工具面板内，四个教务入口在上，空教室查询和试卷共享并排在下。 */
     .mh-app .mh-tools { display: block; }

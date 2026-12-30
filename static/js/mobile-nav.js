@@ -106,6 +106,8 @@
             suppressClickUntil = 0;
             if (!enabled || document.querySelector('dialog[open], .modal.active, .sidebar.active')) return;
             const bounds = nav.getBoundingClientRect();
+            // 触屏会扩大命中范围，扫过胶囊上沿的雪时不要启动导航拖动。
+            if (event.clientY < bounds.top) return;
             gesture = {
                 pointerId: event.pointerId,
                 startX: event.clientX,

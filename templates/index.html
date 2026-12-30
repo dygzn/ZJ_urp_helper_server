@@ -154,7 +154,7 @@
     </template>
     <link rel="stylesheet" href="{{ static_versioned('css/more-hub.css') }}">
 </head>
-<body class="urp-app" data-auth-view="checking">
+<body class="urp-app" data-auth-view="checking" data-snow-src="{{ static_versioned('js/modules/snowfall.js') }}">
     <div class="login-pending" role="status">正在检查登录状态…<noscript>请启用 JavaScript 后刷新页面。</noscript></div>
     <a class="skip-link" href="#workspace-main">跳到主要内容</a>
 
@@ -316,6 +316,9 @@
                     </div>
                     <a href="/admin" class="mh-group mh-row mh-go mh-admin" data-admin-entry hidden>{{ admin_icon() }}<span class="mh-grow"><b>管理后台</b></span><span class="mh-secondary">用户与系统设置</span></a>
                 </section>
+                <div class="site-footer">
+                    <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">苏ICP备2025179640号</a>
+                </div>
             </div>
             <div id="page-home" class="page active">
                 <svg class="home-icon-definitions" aria-hidden="true" focusable="false"><defs>
@@ -1170,9 +1173,6 @@
                 </div>
             </div>
         </main>
-        <footer class="site-footer">
-            <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">苏ICP备2025179640号</a>
-        </footer>
     </div>
 
     <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="主导航">

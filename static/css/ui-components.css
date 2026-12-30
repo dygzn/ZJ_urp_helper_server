@@ -424,16 +424,6 @@ display: flex;
     min-height: 100dvh;
 }
 
-:where(body.urp-app) .site-footer {
-position: static;
-    flex-shrink: 0;
-    margin-top: 0;
-    padding: 8px 16px max(8px, env(safe-area-inset-bottom));
-    background: transparent;
-    line-height: 1.5;
-    z-index: auto;
-}
-
 :where(body.urp-app) .header {
 flex-shrink: 0;
     min-height: 70px;
@@ -2216,10 +2206,6 @@ position: fixed;
     display: none;
 }
 
-:where(body.urp-app) .main-content:has(:where(#page-schedule).active) > .site-footer {
-display: none;
-}
-
 :where(body.urp-app) .content-wrapper:has(> [id="page-schedule"].active) {
 flex: 1;
     min-height: 0;
@@ -3441,10 +3427,6 @@ display: flex;
 
 :where(body.urp-app) .sidebar-footer .user-info {
 text-align: left;
-}
-
-:where(body.urp-app) .site-footer {
-padding-bottom: 12px;
 }
 
 :where(body.urp-app) .main-content:has([id="page-schedule"].active) {

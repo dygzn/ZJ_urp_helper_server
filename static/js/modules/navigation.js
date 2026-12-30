@@ -71,6 +71,8 @@ export function createDesktopWorkspaceLayout(scope = resources) {
     if (!nav || !host || !navMore) return () => {};
     const navNodes = Array.from(nav.children);
     const links = Array.from(nav.querySelectorAll('.nav-item'));
+    const morePage = document.getElementById('page-more');
+    const filing = morePage?.querySelector('.site-footer');
     const menus = [navMore];
     menus.forEach(menu => {
         scope.listen(menu, 'click', event => {
@@ -104,9 +106,11 @@ export function createDesktopWorkspaceLayout(scope = resources) {
                     memberSlot.append(link);
                 }
             });
+            if (filing) menuItems.append(filing);
         } else {
             navNodes.forEach(node => nav.append(node));
             sidebar.insertBefore(nav, sidebar.querySelector('.sidebar-footer'));
+            if (filing) (isMobileWorkspace() ? morePage : nav).append(filing);
         }
     };
 }
@@ -148,6 +152,7 @@ export function initializeNavigation() {
     const desktopQuery = window.matchMedia?.('(min-width: 1100px)');
     const sync = () => syncDesktopWorkspaceLayout(Boolean(desktopQuery?.matches));
     resources.listen(desktopQuery, 'change', sync);
+    resources.listen(window.matchMedia?.('(max-width: 768px)'), 'change', sync);
     sync();
     resources.listen(document.getElementById('chat-back'), 'click', () => {
         switchPage('more');
